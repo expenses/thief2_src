@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phmod.cpp,v 1.154 2000/03/20 09:45:23 adurant Exp $
 //
@@ -187,6 +186,7 @@ cPhysModel::cPhysModel(ObjID objID, ePhysModelType type,
    MakePositionFromVectors(&m_pos.m_endposition, &m_pos.m_position.loc.vec, &m_pos.m_position.fac);
    MakePositionFromVectors(&m_pos.m_targetposition, &m_pos.m_position.loc.vec, &m_pos.m_position.fac);
 
+   m_pos.m_pModel = this;
    mx_zero_vec(&m_cog);
 
    // Check for PhysAttach links
@@ -291,9 +291,16 @@ cPhysModel::cPhysModel(ObjID objID, ePhysModelType type,
 
    if (m_flags & kPMF_Weapon)
       SetSleep(TRUE);
+
+   m_lastMantleTime = 0;
+   m_mantleTime = 0.0;
+   m_mantleDir[0] = 0.0;
+   m_mantleDir[1] = 0.0;
 }
 
 ///////////////////////////////////////
+
+static void WritePhysPos(const cPhysPos * pPos, PhysReadWrite func);
 
 cPhysModel::cPhysModel(PhysReadWrite func) :
    m_nFaceContacts(0),
@@ -399,7 +406,11 @@ cPhysModel::cPhysModel(PhysReadWrite func) :
    m_atRest = FALSE;
 
    if (g_PhysVersion >= 18)
+   {
       func((void *)&m_climbingObj, sizeof(ObjID), 1);
+      if (m_climbingObj != OBJ_NULL)
+         m_climbingObj = pObjSys->RemapOnLoad(m_climbingObj);
+   }
    else
       m_climbingObj = OBJ_NULL;
 
@@ -426,7 +437,11 @@ cPhysModel::cPhysModel(PhysReadWrite func) :
    }
 
    if (g_PhysVersion >= 31)
+   {
       func((void *)&m_referenceFrameObj, sizeof(ObjID), 1);
+      if (m_referenceFrameObj != OBJ_NULL)
+         m_referenceFrameObj = pObjSys->RemapOnLoad(m_referenceFrameObj);
+   }
    else
       m_referenceFrameObj = NULL;
 
@@ -440,7 +455,10 @@ cPhysModel::cPhysModel(PhysReadWrite func) :
    // Allocate and Read positions for each submodel
    m_pPosition = new cPhysPos[m_nSubModels];
    if (g_PhysVersion >= 9)
-      func(m_pPosition, sizeof(cPhysPos), m_nSubModels);
+   {
+      for (i=0; i<m_nSubModels; i++)
+         WritePhysPos(&m_pPosition[i], func);
+   }
    else
    {
       for (i=0; i<m_nSubModels; i++)
@@ -453,7 +471,7 @@ cPhysModel::cPhysModel(PhysReadWrite func) :
    }
 
    if (g_PhysVersion >= 9)
-      func((void *)&m_pos, sizeof(cPhysPos), 1);
+      WritePhysPos(&m_pos, func);
    else
    {
       func(&m_pos.m_position, sizeof(Position), 1);
@@ -656,15 +674,21 @@ cPhysModel::cPhysModel(PhysReadWrite func) :
             pControls->ControlRotation(GetRotation());
       }
    }
+
+   m_mantleTime = 0;
+   m_mantleDir[0] = 0;
+   m_lastMantleTime = 0;
+   m_mantleDir[1] = 0;
 }
 
 
 
 void cPhysModel::UpdateDiskInfo()
 {
+   BOOL bPathable;
    bDiskCheck = TRUE;
    // If this is an AI, or a pathable object, then set "disk" bit
-   if (g_pObjPathableProperty->IsRelevant(m_objID) ||
+   if ((g_pObjPathableProperty->Get(m_objID, &bPathable) && bPathable) ||
        g_pAIProperty->IsRelevant(m_objID))
       m_flags |= kPMF_DiskCheck;
 }
@@ -693,6 +717,23 @@ cPhysModel::~cPhysModel()
 }
 
 ///////////////////////////////////////
+
+// write field by field so the struct padding goes out as zeros
+static inline void WritePosition(const Position * pPos, PhysReadWrite func)
+{
+   func((void *)&pPos->loc, sizeof(Location), 1);
+   func((void *)&pPos->fac, sizeof(mxs_angvec), 1);
+}
+
+static __declspec(noinline) void WritePhysPos(const cPhysPos * pPos, PhysReadWrite func)
+{
+   WritePosition(&pPos->m_position, func);
+   WritePosition(&pPos->m_endposition, func);
+   WritePosition(&pPos->m_targetposition, func);
+   short pad = 0;
+   func(&pad, sizeof(pad), 1);
+   func((void *)&pPos->m_pModel, sizeof(cPhysModel *), 1);
+}
 
 void cPhysModel::Write(PhysReadWrite func) const
 {
@@ -738,10 +779,11 @@ void cPhysModel::Write(PhysReadWrite func) const
    func((void *)&m_lastSquishTime, sizeof(long), 1);
 
    // Write positions for each submodel
-   func(m_pPosition, sizeof(cPhysPos), m_nSubModels);
+   for (i = 0; i < m_nSubModels; i++)
+      WritePhysPos(&m_pPosition[i], func);
 
    // Write overall model position & cog offset
-   func((void *)&m_pos, sizeof(cPhysPos), 1);
+   WritePhysPos(&m_pos, func);
    func((void *)&m_cog, sizeof(mxs_vector), 1);
 
    for (i=0; i<m_nSubModels; i++)
@@ -1356,29 +1398,27 @@ void cPhysModel::SetSleep(BOOL state)
 
 BOOL cPhysModel::IsTranslating() const
 {
-   BOOL moving = FALSE;
-
    if (IsMoveable())
    {
       if (!IsZeroVector(GetDynamics()->GetVelocity()))
-         moving = TRUE;
+         return TRUE;
 
       if (!IsZeroVector(GetDynamics()->GetRotationalVelocity()) &&
           !IsZeroVector(m_cog))
-         moving = TRUE;
+         return TRUE;
 
       for (int i=0; i<NumSubModels(); i++)
       {
          if (!IsZeroVector(GetDynamics(i)->GetVelocity()))
-            moving = TRUE;
+            return TRUE;
 
          if (!IsZeroVector(GetDynamics(i)->GetRotationalVelocity()) &&
              !IsZeroVector(m_cog))
-            moving = TRUE;
+            return TRUE;
       }
    }
 
-   return moving;
+   return FALSE;
 }
 
 ///////////////////////////////////////
@@ -1781,7 +1821,8 @@ void cPhysModel::UpdateModel(mxs_real dt)
       for (;!query->Done(); query->Next())
       {
          cPhysModel *pAttachModel = g_PhysModels.Get(query.GetSource());
-         pAttachModel->UpdateModel(dt);
+         if (pAttachModel)
+            pAttachModel->UpdateModel(dt);
       }
    }  
 
@@ -1812,7 +1853,7 @@ void cPhysModel::UpdateTargetLocation(mxs_real dt)
    cPhysDynData *pDyn = GetDynamics();
    mxs_matrix facing, rotation, end_facing;
    mxs_vector velocity, rot_vec;
-   mxs_real   rot_mag;
+   mxs_real   rot_mag = 0.0;
 
    if (IsAttached())
    {
@@ -1928,8 +1969,6 @@ void cPhysModel::UpdateTargetLocation(mxs_real dt)
             mx_add_vec(&targ, &pAttachModel->GetTargetLocation(), &pAttachData->offset);
 
             mx_subeq_vec(&targ, &m_pos.m_targetposition.loc.vec);
-
-            mprintf("targ: %g %g %g\n", targ.x, targ.y, targ.z);
 
             Assert_(fabs(targ.x) < 5.0);
 
@@ -2143,7 +2182,7 @@ void cPhysModel::UpdateTargetLocation(tPhysSubModId i, mxs_real dt)
             return;
          }
 
-         mx_scale_vec(&submod_offset, &kGravityDir, (mxs_real)(i) * (pRopeProp->length / 8.0));
+         mx_scale_vec(&submod_offset, &kGravityDir, (mxs_real)(i) * ((g_bForceCorrectRopeLengths || pRopeProp->calc_correct_len) ? pRopeProp->length / 7.0 : pRopeProp->length / 8.0));
 
          if (i > 0)
          {
@@ -2348,15 +2387,16 @@ void cPhysModel::UpdateSpringMechanics(tPhysSubModId i, mxs_real dt)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+extern float g_fSwimChestOffset;
+
 void cPhysModel::UpdateMedium()
 {
    if (IsPlayer())
    {
-      int submod_media_trans[3] = {PLAYER_FOOT, PLAYER_BODY, PLAYER_HEAD};
+      int submod_media_trans[3] = {PLAYER_FOOT, (g_fSwimChestOffset > 0.0) ? PLAYER_HEAD : PLAYER_BODY, PLAYER_HEAD};
       int new_portal_medium[3];
       int new_portal_cell[3];
       eMediaState new_medium;
-      int new_cell;
 
       Location new_loc;
 
@@ -2367,7 +2407,9 @@ void cPhysModel::UpdateMedium()
                                       &GetLocation(submod_media_trans[i]));
 
          // @HACK: offset the player eyes by eye amount
-         if (submod_media_trans[i] == PLAYER_HEAD)
+         if ((i == 1) && (submod_media_trans[1] == PLAYER_HEAD))
+            new_loc.vec.z -= g_fSwimChestOffset;
+         else if (submod_media_trans[i] == PLAYER_HEAD)
             new_loc.vec.z += 0.8;
 
          if (CellFromLoc(&new_loc) != CELL_INVALID)
@@ -2387,32 +2429,37 @@ void cPhysModel::UpdateMedium()
          if (new_portal_medium[1] == MEDIA_WATER)
          {
             if (new_portal_medium[2] == MEDIA_WATER)
-            {
-               new_cell = new_portal_cell[2];
                new_medium = kMS_Liquid_Submerged;
-            }
             else
             {
-               new_cell = new_portal_cell[1];
+               new_portal_cell[2] = new_portal_cell[1];
                new_medium = kMS_Liquid_Wading;
             }
          }
          else
          {
-            new_cell = new_portal_cell[0];
+            new_portal_cell[2] = new_portal_cell[0];
             new_medium = kMS_Liquid_Standing;
          }
       }
       else
       {
-         new_cell = new_portal_cell[0];
+         new_portal_cell[2] = new_portal_cell[0];
          new_medium = kMS_Air;
       }
 
       if (m_medium != new_medium)
       {
-         ObjMediaTrans(GetObjID(), new_cell, (eMediaState)m_medium, new_medium);
+         ObjMediaTrans(GetObjID(), new_portal_cell[2], (eMediaState)m_medium, new_medium);
          m_medium = new_medium;
+      }
+      else if (gPlayerObj && (GetObjID() == gPlayerObj) &&
+               ((new_medium == kMS_Liquid_Submerged) || (new_medium == kMS_Liquid_Wading)) &&
+               (g_pPlayerMode->GetMode() != kPM_Swim) &&
+               ((g_pPlayerMode->GetMode() == kPM_Stand) || (g_pPlayerMode->GetMode() == kPM_Crouch) ||
+                (g_pPlayerMode->GetMode() == kPM_Jump) || (g_pPlayerMode->GetMode() == kPM_BodyCarry)))
+      {
+         g_pPlayerMode->SetMode(kPM_Swim);
       }
    }
    else
@@ -2736,6 +2783,9 @@ BOOL cPhysModel::CheckAngleLimits(mxs_angvec start, mxs_angvec end, mxs_angvec *
 
    *limit = end;
 
+   if (m_AngLimitList.Size() == 0)
+      return FALSE;
+
    mx_ang2mat(&start_mat, &start);
    mx_ang2mat(&end_mat, &end);
 
@@ -2743,6 +2793,11 @@ BOOL cPhysModel::CheckAngleLimits(mxs_angvec start, mxs_angvec end, mxs_angvec *
    {
       start_dp = mx_dot_vec(&start_mat.vec[m_AngLimitList[i]->axis], &m_AngLimitList[i]->plane_norm);
       end_dp = mx_dot_vec(&end_mat.vec[m_AngLimitList[i]->axis], &m_AngLimitList[i]->plane_norm);
+
+      if (fabs(start_dp) < 0.0001)
+         start_dp = 0;
+      if (fabs(end_dp) < 0.0001)
+         end_dp = 0;
 
       if (((start_dp * end_dp) < 0) || (end_dp == 0.0 && start_dp != 0.0))
       {
@@ -2805,3 +2860,20 @@ long cPhysModel::InternalSize() const
 #endif
 
 ///////////////////////////////////////////////////////////////////////////////
+
+#define kPMF_NotMantleSurface (kPMF_Moved|kPMF_Player|kPMF_Creature|kPMF_Rope|kPMF_Weapon|kPMF_Projectile|kPMF_Avatar)
+#define kMantleMinMass 60.0
+
+BOOL cPhysModel::IsMantleSurface(BOOL bAnyMass) const
+{
+   if (m_flags & kPMF_NonMoveable)
+      return TRUE;
+
+   if (IsDoor() && !(m_flags & kPMF_Moved))
+      return TRUE;
+
+   if (m_flags & kPMF_NotMantleSurface)
+      return FALSE;
+
+   return bAnyMass || GetDynamics()->GetMass() >= kMantleMinMass;
+}

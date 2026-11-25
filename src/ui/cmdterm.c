@@ -3,10 +3,10 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/ui/cmdterm.c,v 1.28 2000/02/19 13:28:19 toml Exp $
 
 #include <string.h>
+#include <ctype.h>
 #include <stdio.h>
 
 #include <kbcook.h>
@@ -41,9 +41,34 @@ struct _CmdTerm
    char cmdbuf[256];
    ulong flags;
    ulong statebits;
+   ulong prev_context;
 } CmdTerm;
 
+#define CMDTERM_NO_CONTEXT ((ulong)-1)
+
 void cmdterm_setup_cmds(void);
+
+static char s_szCmdArg[128];
+
+char *CmdTermGetArg(void)
+{
+   char *p;
+   if (!CmdTerm.cmdbuf[0])
+      return NULL;
+   p = strchr(CmdTerm.cmdbuf, ' ');
+   if (!p)
+      return NULL;
+   while (isspace((uchar)*p))
+      p++;
+   if (!*p)
+      return NULL;
+   strncpy(s_szCmdArg, p, sizeof(s_szCmdArg));
+   for (p = s_szCmdArg; *p; p++)
+      if (isspace((uchar)*p))
+         break;
+   *p = '\0';
+   return s_szCmdArg;
+}
 void cmdterm_focus(char* arg);
 
 ///////////////////////////
@@ -313,7 +338,7 @@ bool cmdterm_textbox_cb(LGadTextBox* box, LGadTextBoxEvent event, int evdata, vo
    
    if (event == TEXTBOX_SPECKEY)
    {
-      char *tmp=NULL, *ret;
+      char *tmp=NULL, *ret, *cmd;
       unsigned long context;
 
       switch(evdata)
@@ -330,12 +355,17 @@ bool cmdterm_textbox_cb(LGadTextBox* box, LGadTextBoxEvent event, int evdata, vo
 
          g_pInputBinder->lpVtbl->GetContext (g_pInputBinder, &context);
          if (context == HK_COMMAND_MODE && HotkeyContext == HK_GAME_MODE) {
-            g_pInputBinder->lpVtbl->SetContext (g_pInputBinder, HK_GAME_MODE, TRUE);
+            ulong restore = CmdTerm.prev_context;
+            if (restore == CMDTERM_NO_CONTEXT)
+               restore = HK_GAME_MODE;
+            g_pInputBinder->lpVtbl->SetContext (g_pInputBinder, restore, TRUE);
          }
-         if ((ret = g_pInputBinder->lpVtbl->ProcessCmd (g_pInputBinder, text)) != NULL)  // command might do status' itself
+         cmd = strdup(text);
+         if ((ret = g_pInputBinder->lpVtbl->ProcessCmd (g_pInputBinder, cmd)) != NULL)  // command might do status' itself
             Status(ret);
          else
             history_add(text);       // only add commands which succeed
+         free(cmd);
          *text = '\0';
          update = TRUE;
          clear = TRUE;
@@ -344,7 +374,10 @@ bool cmdterm_textbox_cb(LGadTextBox* box, LGadTextBoxEvent event, int evdata, vo
       case KB_FLAG_DOWN|KEY_ESC:
          g_pInputBinder->lpVtbl->GetContext (g_pInputBinder, &context);
          if (context == HK_COMMAND_MODE && HotkeyContext == HK_GAME_MODE) {
-            g_pInputBinder->lpVtbl->SetContext (g_pInputBinder, HK_GAME_MODE,TRUE);
+            ulong restore = CmdTerm.prev_context;
+            if (restore == CMDTERM_NO_CONTEXT)
+               restore = HK_GAME_MODE;
+            g_pInputBinder->lpVtbl->SetContext (g_pInputBinder, restore, TRUE);
          }
          if (text&&((*text)!='\0'))
             Status("");
@@ -499,8 +532,12 @@ void cmdterm_focus(char* prefix)
    
 
    g_pInputBinder->lpVtbl->GetContext (g_pInputBinder, &context);
-   if (context == HK_GAME_MODE)
+   CmdTerm.prev_context = CMDTERM_NO_CONTEXT;
+   if (context == HK_GAME_MODE || context == HK_GAME2_MODE)
+   {
+      CmdTerm.prev_context = context;
       g_pInputBinder->lpVtbl->SetContext (g_pInputBinder, HK_COMMAND_MODE, TRUE);
+   }
    
    CmdTerm.statebits |= kStatePaused;
 }

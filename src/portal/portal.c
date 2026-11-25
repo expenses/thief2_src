@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 //  $Header: r:/t2repos/thief2/src/portal/portal.c,v 1.140 2000/02/24 23:41:41 mahk Exp $
 //
 //  PORTAL
@@ -46,8 +45,15 @@
 #include <texmem.h>
 
 #include <wrdbrend.h> // to get access to cell texutre
+#include <wrfunc.h>
+#include <weather.h>
+#include <missrend.h>
 #include <memall.h>
 #include <dbmem.h>   // must be last header! 
+
+EXTERN BOOL r3d_using_g2;
+extern void _r3_recalc_csp(void);
+extern void _r3_recalc_world_pyr(void);
 
 #ifndef SHIP
 // write out a log of our portal traversal
@@ -69,7 +75,7 @@ static FILE *trav_file;
 #endif
 
   // max object fragments visible onscreen at once
-#define MAX_VISIBLE_OBJECTS 4096
+#define MAX_VISIBLE_OBJECTS 6144
 
   // does lighting compute light maps or at vertices?
   // We probably don't really support vertex lighting anymore
@@ -89,8 +95,14 @@ static FILE *trav_file;
 extern grs_bitmap *make_texture_map(int d);
 r3s_texture (*portal_get_texture)(int d) = make_texture_map;
 ulong portal_fog_color[3];
+r3s_xform_context portal_saved_xform;
+r3s_global_context portal_saved_glob;
+float portal_saved_near_plane;
 float portal_fog_dist = 0;
 BOOL portal_fog_on = TRUE;
+BOOL portal_fog_config_on = TRUE;
+int portal_fog_zone;
+int portal_env_zone;
 ulong fog_r3_color;
 float fog_dist_modifier = .05;
 extern mxs_vector portal_sunlight;
@@ -134,6 +146,8 @@ unsigned char pt_motion_haze_clut[256];
 
 
 mxs_vector portal_camera_loc;
+Position portal_camera_pos;
+int portal_render_depth;
 
 /////////////////////////////////////////////////////////////////////
 //
@@ -202,6 +216,14 @@ extern void portal_preload_lightmaps(int cell);
 extern void draw_region(int);
 extern void draw_region_lgd3d(int);
 extern void draw_region_lightmap_only(int);
+extern void draw_region_g2(int);
+EXTERN int GetSkyMode(void);
+EXTERN BOOL SkyRendererUseEnhanced(void);
+EXTERN void starfield_endframe(Position *campos, float zoom);
+#define kSkyModeStars 1
+EXTERN BOOL g_bRenderWaterUnlit;
+EXTERN BOOL portal_lightmapped_water;
+EXTERN BOOL g_bWRRenderZComp;
 extern int  pick_region(PortalCell *, int x, int y);
 extern bool portal_raycast_light(PortalCell *, Location *loc, uchar perm);
 extern bool portal_raycast_sunlight(PortalCell *r, uchar perm);
@@ -223,6 +245,7 @@ extern BOOL g_lgd3d;
 
 void add_region(int, ClipData *c, PortalCell *src, PortalPolygonCore *port);
 
+static int objs_to_process;
 static BOOL z_test;
 static float test_radius;
 
@@ -240,6 +263,9 @@ static BOOL poly_passes_ztest(PortalCell *r, PortalPolygonCore *p, int v)
 
 static bool flashbomb_through_door_hack=FALSE;
   // explore through the portal
+static BOOL bFoggedOut;
+static void add_fogged_region(int n, PortalCell *src, PortalPolygonCore *p);
+
 void explore_portals(PortalCell *r)
 {  PROF
    int n = r->num_portal_polys;
@@ -265,6 +291,22 @@ void explore_portals(PortalCell *r)
    */
 
    cur_ph = POINTS(r);
+
+   if (r->flags & CELL_FOGGED_OUT) {
+      bFoggedOut = TRUE;
+      r3_start_block();
+      r3_set_clipmode(NEED_CLIP(r) ? R3_CLIP : R3_NO_CLIP);
+      while (n--) {
+         STAT_INC(port_visit);
+         STAT_INC(port_traverse);
+         add_fogged_region(p->destination, r, p);
+         r3_set_clipmode(NEED_CLIP(r) ? R3_CLIP : R3_NO_CLIP);
+         ++p;
+      }
+      r3_end_block();
+      END_PROF;
+      return;
+   }
 
    r3_start_block();
    r3_set_clipmode(NEED_CLIP(r) ? R3_CLIP : R3_NO_CLIP);
@@ -329,7 +371,7 @@ PortalCell *obj_first_cell[HACK_MAX_OBJ]; // HACK: argh what a waste
 
 ObjVisibleID obj_fragment_list[HACK_MAX_OBJ];
 
-#define MAX_NEED_TESTING  (512)
+#define MAX_NEED_TESTING  (2048)
 
 ObjVisible vis_objs[MAX_VISIBLE_OBJECTS];  // 8K
 ObjVisibleID num_visible_objects;
@@ -340,7 +382,10 @@ STATIC
 int get_visobj(ObjID o, int fragment)
 {
    ObjVisibleID his = num_visible_objects++;
-   if (his >= MAX_VISIBLE_OBJECTS) return VISOBJ_NULL;
+   if (his >= MAX_VISIBLE_OBJECTS) {
+      objs_to_process = 0;
+      return VISOBJ_NULL;
+   }
    vis_objs[his].obj = o;
 hack_fragment[his] = TRUE;
    vis_objs[his].fragment = fragment;
@@ -371,7 +416,7 @@ hack_fragment[visobj] = FALSE;
 }
 
 // first time we encounter an object not split
-void deal_with_unsplit_object(PortalCell *r, ObjID o)
+__forceinline void deal_with_unsplit_object(PortalCell *r, ObjID o)
 {
    int n = get_visobj(o, OBJ_NO_SPLIT);
    queue_object_fragment_in_cell(r, n);
@@ -386,20 +431,20 @@ void deal_with_unsplit_object(PortalCell *r, ObjID o)
 }
 
 // other times we encounter an object not split
-void deal_with_object_leftover(PortalCell *r, ObjID o)
+__forceinline void deal_with_object_leftover(PortalCell *r, ObjID o)
 {
    queue_object_fragment_for_obj(r, get_visobj(o, OBJ_NO_SPLIT));
 }
 
 // first time we encounter an object to be split
-void deal_with_splitting_object(PortalCell *r, ObjID o)
+__forceinline void deal_with_splitting_object(PortalCell *r, ObjID o)
 {
    queue_object_fragment_in_cell(r, get_visobj(o, OBJ_SPLIT_FIRST));
    obj_fragment_list[o] = VISOBJ_NULL;
 }
 
 // other times we encounter an object to be split
-void deal_with_split_object(PortalCell *r, ObjID o)
+__forceinline void deal_with_split_object(PortalCell *r, ObjID o)
 {
    queue_object_fragment_in_cell(r, get_visobj(o, OBJ_SPLIT_OTHER));
 }
@@ -888,6 +933,8 @@ void process_objects(PortalCell *r)
          else
             deal_with_unsplit_object(r,o);
 
+         if (!objs_to_process)
+            return;
          obj_dealt[o] = TRUE;
          obj_hide[o] = FALSE;
 #ifdef STATS_ON
@@ -899,14 +946,22 @@ void process_objects(PortalCell *r)
          else
             deal_with_object_leftover(r, o);
 
+      if (!objs_to_process)
+         return;
       id = p->next_in_bin;
    }
 }
 
 void init_process_objects(void)
 {
+   uint n;
+
    num_visible_objects=0;
    need_testing_count = 0;
+   n = gMaxObjID;
+   if (n > HACK_MAX_OBJ)
+      n = HACK_MAX_OBJ;
+   memset(obj_dealt, 0, n);
 }
 
 ///////////////////// the rendering pipeline ///////////////////////
@@ -1046,6 +1101,64 @@ void portal_validate_lists(char *where)
 
 bool skip_clip;
 
+static int point_pool_overflow;
+static int point_pool_max_overflow;
+static int point_pool_used;
+static int point_pool_live;
+#define PORTAL_POINT_POOL_INIT 1024
+static int point_pool_size;
+static r3s_point *point_pool;
+static r3s_point *point_pool_end;
+
+static r3s_point *alloc_cell_points(int n)
+{
+   r3s_point *p;
+   int used = point_pool_used + n;
+   if (used <= point_pool_size) {
+      p = point_pool + point_pool_used;
+      point_pool_live += n;
+      point_pool_used = used;
+      return p;
+   }
+   point_pool_overflow += n;
+   if (point_pool_overflow > point_pool_max_overflow)
+      point_pool_max_overflow = point_pool_overflow;
+   return Malloc(n * sizeof(r3s_point));
+}
+
+void portal_free_point_pool(void)
+{
+   if (point_pool)
+      Free(point_pool);
+   point_pool_overflow = 0;
+   point_pool_used = 0;
+   point_pool_live = 0;
+   point_pool_size = 0;
+   point_pool = NULL;
+   point_pool_end = NULL;
+}
+
+static void free_cell_points(r3s_point *p, int n)
+{
+   if (p >= point_pool && p < point_pool_end) {
+      point_pool_live -= n;
+      if (point_pool_live)
+         return;
+      if (point_pool_max_overflow) {
+         if (point_pool)
+            Free(point_pool);
+         point_pool_size += (point_pool_max_overflow + 0x100) & ~0xff;
+         point_pool = Malloc(point_pool_size * sizeof(r3s_point));
+         point_pool_end = point_pool + point_pool_size;
+         point_pool_max_overflow = 0;
+      }
+      point_pool_used = 0;
+   } else if (p) {
+      point_pool_overflow -= n;
+      Free(p);
+   }
+}
+
 bool setup_cell(PortalCell *r)
 {  PROF
    int i;
@@ -1072,10 +1185,11 @@ bool setup_cell(PortalCell *r)
    CLUT(r).clut_id = 0;
    CLUT(r).clut_id2 = 0;
    CLUT(r).next = 0;
+   CLUT(r).fog_zone = 0;
 
    r3d_ccodes_or = 0;
 
-   POINTS(r) = Malloc(r->num_vertices * sizeof(r3s_point));
+   POINTS(r) = alloc_cell_points(r->num_vertices);
    r3_transform_block(r->num_vertices, POINTS(r), r->vpool);
    NEED_CLIP(r) = skip_clip ? r3d_ccodes_or : 1;
 
@@ -1096,7 +1210,7 @@ void free_cell(PortalCell *r)
    if (CLIP_DATA(r))
       PortalClipFree(CLIP_DATA(r));
    if (POINTS(r))
-      Free(POINTS(r));
+      free_cell_points(POINTS(r), r->num_vertices);
 
    //free_render_data(r->render_data);
    r->render_data = 0;
@@ -1151,6 +1265,8 @@ void add_region(int n, ClipData *c, PortalCell *src, PortalPolygonCore *p)
       CLEAR_VISITED(n);
       CLIP_DATA(dest) = c;
       CLUT(dest) = CLUT(src);
+      if (dest->flags & CELL_FOG)
+         CLUT(dest).fog_zone = WR_CELL_FOG_ZONE(n);
       CELL_FLAGS(dest) = CELL_FLAGS(src) | dest->flags;
       if (p->clut_id)
       {
@@ -1242,6 +1358,25 @@ void add_region(int n, ClipData *c, PortalCell *src, PortalPolygonCore *p)
    END_PROF;
 }
 
+// a fogged-out cell sees everything behind its portals, unclipped
+static void add_fogged_region(int n, PortalCell *src, PortalPolygonCore *p)
+{
+   PortalCell *dest = WR_CELL(n);
+   STAT_INC(cell_visit);
+
+   if (dest->render_data || setup_cell(dest))
+      return;
+   CLIP_DATA(dest) = PortalClipRectangle(0, 0, grd_bm.w, grd_bm.h);
+   CLUT(dest) = CLUT(src);
+   if (dest->flags & CELL_FOG)
+      CLUT(dest).fog_zone = WR_CELL_FOG_ZONE(n);
+   CELL_FLAGS(dest) = CELL_FLAGS(src) | dest->flags;
+   if (p->clut_id && pt_medium_haze_clut[dest->medium])
+      ZWATER(WR_CELL(n)) = compute_portal_z();
+   active_regions[r_total_count++] = n;
+   mark_outgoing_portals(WR_CELL(n));
+}
+
 /////////////////////// select region /////////////////////////
 
 
@@ -1302,6 +1437,7 @@ void initialize_first_region(int n)
    CLIP_DATA(cell) = PortalClipRectangle(0,0, grd_bm.w, grd_bm.h);
    CLUT(cell).clut_id = 0;
    CLUT(cell).next = 0;
+   CLUT(cell).fog_zone = WR_CELL_FOG_ZONE(n);
    CELL_FLAGS(cell) = cell->flags;
 }
 
@@ -1325,6 +1461,7 @@ void portal_traverse_scene(int cell)
    int i,j;
 
    bRenderSky = FALSE;
+   bFoggedOut = FALSE;
 
 #ifdef STATS_ON
    stat_num_traverse_ms = portal_get_time();
@@ -1372,13 +1509,13 @@ void portal_traverse_scene(int cell)
 
         // avoid us getting in an infinite loop;
         // although this may result in major sorting bugs!
-      if (++count == 1024) {
+      if (++count == 20480) {
 #ifndef SHIP
          if (trav_file)
             fprintf(trav_file, "Apparent cell cycle!\n");
 #endif
-         mprintf("Apparent cell cycle in portal_traverse_scene\n");
-         mprintf(" cell %d, center %g %g %g\n", n, WR_CELL(n)->sphere_center.x, WR_CELL(n)->sphere_center.y, WR_CELL(n)->sphere_center.z);
+         mprintf("\n");
+         mprintf("WARNING: Apparent cell cycle in portal_traverse_scene (cell %d, center %g %g %g)\n", n, WR_CELL(n)->sphere_center.x, WR_CELL(n)->sphere_center.y, WR_CELL(n)->sphere_center.z);
          r_sorted_count = r_total_count;
          break;
       }
@@ -1390,8 +1527,11 @@ void portal_traverse_scene(int cell)
    {
       pCell = WR_CELL(active_regions[i]);
       for (j = 0; (j < pCell->num_render_polys) && !bRenderSky; j++)
-         if ((!pCell->render_list[j].texture_id) || (pCell->render_list[j].texture_id >= BACKHACK_IDX))
+      {
+         int tex = pCell->render_list[j].texture_id;
+         if (!tex || (tex >= BACKHACK_IDX && tex <= TEXMEM_EXT_FIRST_IDX))
             bRenderSky = TRUE;
+      }
    }
 
 #ifdef STATS_ON
@@ -1403,7 +1543,7 @@ void portal_traverse_scene(int cell)
 }
 
 int last_r_count;
-bool project_space=TRUE;
+BOOL project_space=TRUE;
 
 #ifdef STATS_ON
 static void zero_stats(void);
@@ -1414,10 +1554,17 @@ static Position adjusted;
 
 static void portal_start_3d(Position *pos)
 {
+   portal_render_depth++;
    adjusted = *pos;
    pos = &adjusted;
    if (pos->loc.cell != CELL_INVALID)
        PortalMovePointInsideCell(&pos->loc);
+   if (!point_pool)
+   {
+      point_pool_size = PORTAL_POINT_POOL_INIT;
+      point_pool = Malloc(point_pool_size * sizeof(r3s_point));
+      point_pool_end = point_pool + point_pool_size;
+   }
 
    r3_start_frame();
    r3_set_view_angles(&pos->loc.vec, &pos->fac, R3_DEFANG);
@@ -1426,11 +1573,13 @@ static void portal_start_3d(Position *pos)
    else
       r3_set_space(R3_CLIPPING_SPACE);
    portal_camera_loc = pos->loc.vec;
+   portal_camera_pos = *pos;
 }
 
 static void portal_end_3d(void)
 {
    r3_end_frame();
+   portal_render_depth--;
 }
 
 
@@ -1627,7 +1776,7 @@ void (*portal_render_overlays_cback)(void);
 extern int num_water_polys;
 extern int portal_hack_blend;
 extern bool background_setup;
-extern bool punt_hardware_lighting;
+extern BOOL punt_hardware_lighting;
 extern void portal_do_blendtest(void);
 extern BOOL g_zbuffer;
 
@@ -1639,6 +1788,49 @@ BOOL portal_true_two_pass = TRUE;
 BOOL (*pSkyRenderCallback)(void) = 0;
 BOOL bRenderNewSky = FALSE;
 
+void portal_set_fog_zone(int zone)
+{
+   if (portal_fog_zone == zone)
+      return;
+   portal_fog_zone = zone;
+   WeatherGetZoneFog(zone, portal_fog_color, &portal_fog_dist);
+   if (!portal_fog_on) {
+      if (portal_fog_dist == 0)
+         return;
+      portal_fog_on = TRUE;
+   }
+   if (portal_fog_dist != 0) {
+      lgd3d_set_fog_color(portal_fog_color[0], portal_fog_color[1], portal_fog_color[2]);
+      lgd3d_set_linear_fog_distance(portal_fog_dist);
+      fog_r3_color = guiRGB(portal_fog_color[0], portal_fog_color[1], portal_fog_color[2]);
+   } else {
+      portal_fog_on = FALSE;
+      lgd3d_set_fog_enable(FALSE);
+   }
+}
+
+void portal_set_env_zone(int zone)
+{
+   grs_bitmap *bm;
+   if (portal_env_zone == zone)
+      return;
+   bm = (grs_bitmap *) EnvMapGetZoneBits(zone);
+   portal_env_zone = zone;
+   if (bm) {
+      lgd3d_mtl_env_texture = bm;
+      return;
+   }
+   lgd3d_mtl_env_texture = (grs_bitmap *) EnvMapGetZoneBits(0);
+}
+
+static void portal_set_cell_zones(int cell)
+{
+   PortalCell *r = WR_CELL(cell);
+   if ((r->render_data->cell_flags & CELL_FOG) && portal_fog_config_on && g_lgd3d)
+      portal_set_fog_zone(CLUT(r).fog_zone);
+   portal_set_env_zone(wr_cell_env_zone[cell]);
+}
+
 void portal_render_scene(Position *pos, float zoom)
 {  PROF
    Location *loc = &pos->loc;
@@ -1646,6 +1838,8 @@ void portal_render_scene(Position *pos, float zoom)
 #ifdef STATS_ON
    zero_stats();
 #endif
+
+   g_zbuffer = g_bRenderWaterUnlit && portal_lightmapped_water;
 
    cache_mem_this_frame = 0;
    background_setup = FALSE;
@@ -1661,11 +1855,21 @@ void portal_render_scene(Position *pos, float zoom)
    portal_start_3d(pos);
    r3_set_zoom (zoom);
 
+   r3_start_block();
+   portal_saved_xform = r3d_state.cur_con->trans;
+   portal_saved_glob = r3d_glob;
+   portal_saved_near_plane = r3d_state.cur_con->clip.near_plane;
+   r3_end_block();
+
      // tell the scene clipper to clear its clipinfo
 
    g2pt_reset_clip(0, grd_bm.w, grd_bm.h);
-
    g2pt_duv_set_size(grd_bm.w, grd_bm.h);
+
+   WeatherGetZoneFog(0, portal_fog_color, &portal_fog_dist);
+   portal_fog_zone = 0;
+   portal_env_zone = 0;
+   lgd3d_mtl_env_texture = (grs_bitmap *) EnvMapGetZoneBits(0);
 
      // if we have the special "just draw it all flag",
      // just go through it all and draw it in any order
@@ -1690,6 +1894,7 @@ void portal_render_scene(Position *pos, float zoom)
          setup_cell(WR_CELL(i));
          r3_end_block();
          CLIP_DATA(wr_cell[i]) = PortalClipRectangle(0,0, grd_bm.w, grd_bm.h);
+         portal_set_cell_zones(i);
          draw_region(i);
          free_cell(wr_cell[i]);
       }
@@ -1699,6 +1904,25 @@ void portal_render_scene(Position *pos, float zoom)
 
    // do the traversal of all visible cells
    portal_traverse_scene(cell);
+
+   if (portal_fog_config_on && !portal_fog_on && portal_fog_dist)
+      portal_fog_on = TRUE;
+   if (g_lgd3d && portal_fog_on) {
+      if (portal_fog_dist) {
+         lgd3d_set_fog_color(portal_fog_color[0], portal_fog_color[1],
+                             portal_fog_color[2]);
+         lgd3d_set_linear_fog_distance( portal_fog_dist );
+
+         fog_r3_color = guiRGB(portal_fog_color[0], portal_fog_color[1],
+                               portal_fog_color[2]);
+      } else {
+         portal_fog_on = FALSE;
+         lgd3d_set_fog_enable(FALSE);
+      }
+   }
+
+   if (bFoggedOut && g_lgd3d)
+      lgd3d_set_cull_mode(0);
 
    if (portal_pre_draw_callback != NULL)
       portal_pre_draw_callback();
@@ -1733,7 +1957,8 @@ void portal_render_scene(Position *pos, float zoom)
 
    init_process_objects();
 
-   for (i=0; i < r_sorted_count; ++i)
+   objs_to_process = r_sorted_count;
+   for (i=0; i < objs_to_process; ++i)
       process_objects(wr_cell[active_regions[i]]);
 
    if (portal_allow_object_splitting) {
@@ -1762,28 +1987,36 @@ void portal_render_scene(Position *pos, float zoom)
       for (i=0; i < r_sorted_count; i++)
          portal_preload_lightmaps(active_regions[i]);
       porthw_end_frame();
-   }
-
-   if (g_lgd3d && portal_fog_on) {
-      if (portal_fog_dist) {
-         lgd3d_set_fog_color(portal_fog_color[0], portal_fog_color[1],
-                             portal_fog_color[2]);
-         //zb//temp lgd3d_set_fog_density(fog_dist_modifier / portal_fog_dist);
-         lgd3d_set_linear_fog_distance( portal_fog_dist );
-
-         fog_r3_color = guiRGB(portal_fog_color[0], portal_fog_color[1],
-                               portal_fog_color[2]);
-      } else
-         portal_fog_on = FALSE;
+   } else if ((r3d_using_g2)&&(!punt_hardware_lighting)) {
+      for (i=0; i < r_sorted_count; i++)
+         portal_preload_lightmaps(active_regions[i]);
+      porthw_end_frame_hw2d();
    }
 
 #ifdef STATS_ON
    stat_num_render_ms = portal_get_time();
 #endif
-   if (portal_render_back_to_front()) {
-      if (g_lgd3d && portal_true_two_pass) {
+   if ((!g_lgd3d || !g_bWRRenderZComp || (!g_zbuffer && !r3d_using_g2)) && portal_render_back_to_front()) {
+      if (!g_lgd3d) {
+         if (!r3d_using_g2) {
+            for(i=r_sorted_count-1; i >= 0; --i) {
+               portal_set_cell_zones(active_regions[i]);
+               draw_region(active_regions[i]);
+               free_cell(WR_CELL(active_regions[i]));
+            }
+         } else {
+            for(i=r_sorted_count-1; i >= 0; --i) {
+               portal_set_cell_zones(active_regions[i]);
+               draw_region_g2(active_regions[i]);
+            }
+            for(i=r_sorted_count-1; i >= 0; --i) {
+               free_cell(WR_CELL(active_regions[i]));
+            }
+         }
+      } else {
          for(i=r_sorted_count-1; i >= 0; --i) {
             // render textures only if we're zbuffering to avoid state changes
+            portal_set_cell_zones(active_regions[i]);
             draw_region_lgd3d(active_regions[i]);
          }
          // now render lightmaps if we're z buffering
@@ -1796,6 +2029,7 @@ void portal_render_scene(Position *pos, float zoom)
             lgd3d_set_alpha(0.5);
 #endif
             for(i=r_sorted_count-1; i >= 0; --i) {
+               portal_set_cell_zones(active_regions[i]);
                draw_region_lightmap_only(active_regions[i]);
                free_cell(WR_CELL(active_regions[i]));
             }
@@ -1812,14 +2046,10 @@ void portal_render_scene(Position *pos, float zoom)
                free_cell(WR_CELL(active_regions[i]));
             }
          }
-      } else {
-         for(i=r_sorted_count-1; i >= 0; --i) {
-            draw_region(active_regions[i]);
-            free_cell(WR_CELL(active_regions[i]));
-         }
       }
-   } else {
+   } else if (!g_bWRRenderZComp || ((!g_lgd3d || !g_zbuffer) && !r3d_using_g2)) {
       for(i=0; i < r_sorted_count; ++i) {
+         portal_set_cell_zones(active_regions[i]);
          draw_region(active_regions[i]);
          free_cell(wr_cell[active_regions[i]]);
 #ifdef LIGHTMAP_DEBUG
@@ -1838,6 +2068,57 @@ void portal_render_scene(Position *pos, float zoom)
 #else
          render_background_hack();
 #endif
+      }
+   } else {
+      if (!g_lgd3d) {
+         if (!r3d_using_g2) {
+            for(i=0; i < r_sorted_count; ++i) {
+               portal_set_cell_zones(active_regions[i]);
+               draw_region(active_regions[i]);
+               free_cell(WR_CELL(active_regions[i]));
+            }
+         } else {
+            for(i=0; i < r_sorted_count; ++i) {
+               portal_set_cell_zones(active_regions[i]);
+               draw_region_g2(active_regions[i]);
+            }
+            for(i=0; i < r_sorted_count; ++i) {
+               free_cell(WR_CELL(active_regions[i]));
+            }
+         }
+      } else {
+         for(i=0; i < r_sorted_count; ++i) {
+            // render textures only if we're zbuffering to avoid state changes
+            portal_set_cell_zones(active_regions[i]);
+            draw_region_lgd3d(active_regions[i]);
+         }
+         // now render lightmaps if we're z buffering
+         if (g_zbuffer && !portal_multitexture && (!punt_hardware_lighting)) {
+            lgd3d_set_zcompare(TRUE);
+            lgd3d_set_zwrite(FALSE);
+            lgd3d_blend_multiply(portal_hack_blend);
+            lgd3d_set_blend(TRUE);
+#ifdef RGB_LIGHTING
+            lgd3d_set_alpha(0.5);
+#endif
+            for(i=0; i < r_sorted_count; ++i) {
+               portal_set_cell_zones(active_regions[i]);
+               draw_region_lightmap_only(active_regions[i]);
+               free_cell(WR_CELL(active_regions[i]));
+            }
+            lgd3d_blend_normal();
+            lgd3d_set_blend(FALSE);
+#ifdef RGB_LIGHTING
+            lgd3d_set_alpha(1.0);
+#endif
+            lgd3d_set_zcompare(FALSE);
+            lgd3d_set_zwrite(TRUE);
+         } else {
+            // still need to free cells...
+            for(i=0; i < r_sorted_count; ++i) {
+               free_cell(WR_CELL(active_regions[i]));
+            }
+         }
       }
    }
 #ifdef STATS_ON
@@ -1860,11 +2141,19 @@ cleanup:
    if (portal_post_render_cback)
       portal_post_render_cback();
 
-   if (g_lgd3d && portal_fog_on && portal_fog_dist)
+   if (g_lgd3d && lgd3d_is_fog_on())
       lgd3d_set_fog_enable(FALSE);
+
+   if ((GetSkyMode() == kSkyModeStars) && !SkyRendererUseEnhanced()) {
+      starfield_endframe(pos, zoom);
+      r3_set_view_angles(&pos->loc.vec, &pos->fac, R3_DEFANG);
+      r3_set_zoom(zoom);
+   }
 
    if (portal_render_overlays_cback)
       portal_render_overlays_cback();
+
+   WeatherGetZoneFog(0, portal_fog_color, &portal_fog_dist);
 
 #ifndef SHIP
    if (portal_test_blend)
@@ -1872,6 +2161,8 @@ cleanup:
 #endif
 
    portal_end_3d();
+   portal_env_zone = 0;
+   lgd3d_mtl_env_texture = NULL;
 
 #ifndef SHIP
    if (trav_file) {
@@ -1933,12 +2224,13 @@ int hack_red, hack_green, hack_blue;
 // set color tables given color 0..255 in each thing, one of them 255
 void portal_set_normalized_color(int rm, int gm, int bm)
 {
-#ifdef RGB_888
-   hack_red = (rm * 256) / 255;
-   hack_green = (gm * 256) / 255;
-   hack_blue = (bm * 256) / 255;
-#else // RGB_888
-   int r,g,b,dr,dg,db,i;
+   uint r,g,b,dr,dg,db,i;
+   if (portal_lightmap_32bit) {
+      hack_red = (rm * 256) / 255;
+      hack_green = (gm * 256) / 255;
+      hack_blue = (bm * 256) / 255;
+      return;
+   }
    hack_red = rm;
    hack_green = gm;
    hack_blue = bm;
@@ -1956,13 +2248,12 @@ void portal_set_normalized_color(int rm, int gm, int bm)
       g += dg;
       b += db;
    }
-#endif // RGB_888
 }
 
 void portal_convert_hsb_to_rgb(int *rp, int *gp, int *bp, float hue, float saturation)
 {
 #ifndef DEEPC
-   float r,g,b, isat;
+   double r,g,b, isat;
    hue *= 3;
    // compute fully saturated color
    if (hue < 1.0) {
@@ -2036,11 +2327,18 @@ void portal_convert_hsb_to_rgb(int *rp, int *gp, int *bp, float hue, float satur
 
 extern ulong pl_red_convert[32], pl_blue_convert[32], pl_green_convert[32];
 
+
 void portal_setup_light_masks(void)
 {
    grs_rgb_bitmask bm;
    if (g_lgd3d)
       lgd3d_get_opaque_texture_bitmask(&bm);
+   else if (r3d_using_g2)
+   {
+      bm.red = 0x7c00;
+      bm.green = 0x3e0;
+      bm.blue = 0x1f;
+   }
    else
       gr_get_screen_rgb_bitmask(&bm);
 
@@ -2096,7 +2394,7 @@ void portal_render_light(Position *pos, float zoom, float br,
    gr_pop_canvas();
 }
 
-#define MAX_LIT_CELLS 512
+#define MAX_LIT_CELLS 1024
 int lit_cell[MAX_LIT_CELLS], num_lit, num_culled;
 
 // store indexes of all cells reached in a given direction in lit_cell[]
@@ -2120,7 +2418,9 @@ bool portal_visit_light(Position *pos, float zoom)
 
    portal_start_3d(pos);
 
-   r3_set_zoom(zoom);
+   r3d_state.cur_con->trans.zoom = zoom;
+   _r3_recalc_csp();
+   _r3_recalc_world_pyr();
 
    portal_traverse_scene(cell);
    if (r_sorted_count == MAX_ACTIVE_REGIONS)
@@ -2138,6 +2438,7 @@ bool portal_visit_light(Position *pos, float zoom)
 
    portal_end_3d();
    gr_pop_canvas();
+   gr_close_canvas(&dum_cnv);
    return enough_active_regions;
 }
 
@@ -2420,85 +2721,85 @@ int portal_contiguous_cells(int *cell_list, int num_cells, int root_cell)
    if (num_cells == 1)
       return 1;
 
-   if (root_cell == CELL_INVALID)
-      return 0;
-
-   // find the seed cell in the list
-   i = 0;
-   while ((i < num_cells) && (cell_list[i] != root_cell))
-      ++i;
-
-#ifdef DBG_ON
-   // Is the seed cell in the list?
-   AssertMsg1(i != num_cells,
-              "Dynamic light cell list does not contain root cell %d\n",
-              root_cell);
-#endif // ~DBG_ON
-
-   // force the seed to element 0
-   cell_list[i] = cell_list[0];
-   cell_list[0] = root_cell;
-
-   // We'll mark all cells but the first, then clear each we visit as
-   // we recurse through the database from the seed cell.
-   for (i = 1; i < num_cells; ++i)
-      WR_CELL(cell_list[i])->flags |= CELL_TRAVERSED;
-
-   num_contiguous = 1;
-
-   // Now we iterate in the brute_force, ugly way, collecting all the
-   // cells we can reach in the beginning of the array.  Notice that
-   // num_contiguous may rise.
-   for (i = 0; i < num_contiguous; ++i) {
-      cell = WR_CELL(cell_list[i]);
-
-      portal_index = cell->num_portal_polys;
-      portal = cell->portal_poly_list;
-
-      while (portal_index--) {
-         adjacent_cell_index = portal->destination;
-         adjacent_cell = WR_CELL(adjacent_cell_index);
-
-         // If a cell is flagged, we know that it's within the sphere
-         // and has not yet been visited.  We swap it into the lower
-         // part of cell_list, where we're collecting the contiguous
-         // cells, and clear its flag.
-         if (adjacent_cell->flags & CELL_TRAVERSED) {
-            adjacent_cell->flags &= ~CELL_TRAVERSED;
-
-            // find our cell in the array
-            for (j = num_contiguous; j < num_cells; ++j)
-               if (cell_list[j] == adjacent_cell_index)
-                  break;
+   num_contiguous = 0;
+   if (num_cells > 0 && root_cell != CELL_INVALID) {
+      // find the seed cell in the list
+      i = 0;
+      while ((i < num_cells) && (cell_list[i] != root_cell))
+         ++i;
 
 #ifdef DBG_ON
-            AssertMsg1(j != num_cells,
-                       "light cell list does not contain marked cell %d\n",
-                       adjacent_cell_index);
+      // Is the seed cell in the list?
+      AssertMsg1(i != num_cells,
+                 "Dynamic light cell list does not contain root cell %d\n",
+                 root_cell);
 #endif // ~DBG_ON
 
-            t = cell_list[num_contiguous];
-            cell_list[num_contiguous] = cell_list[j];
-            cell_list[j] = t;
-            ++num_contiguous;
+      // force the seed to element 0
+      cell_list[i] = cell_list[0];
+      cell_list[0] = root_cell;
+
+      // We'll mark all cells but the first, then clear each we visit as
+      // we recurse through the database from the seed cell.
+      for (i = 1; i < num_cells; ++i)
+         WR_CELL(cell_list[i])->flags |= CELL_TRAVERSED;
+
+      num_contiguous = 1;
+
+      // Now we iterate in the brute_force, ugly way, collecting all the
+      // cells we can reach in the beginning of the array.  Notice that
+      // num_contiguous may rise.
+      for (i = 0; i < num_contiguous; ++i) {
+         cell = WR_CELL(cell_list[i]);
+
+         portal_index = cell->num_portal_polys;
+         portal = cell->portal_poly_list;
+
+         while (portal_index--) {
+            adjacent_cell_index = portal->destination;
+            adjacent_cell = WR_CELL(adjacent_cell_index);
+
+            // If a cell is flagged, we know that it's within the sphere
+            // and has not yet been visited.  We swap it into the lower
+            // part of cell_list, where we're collecting the contiguous
+            // cells, and clear its flag.
+            if (adjacent_cell->flags & CELL_TRAVERSED) {
+               adjacent_cell->flags &= ~CELL_TRAVERSED;
+
+               // find our cell in the array
+               for (j = num_contiguous; j < num_cells; ++j)
+                  if (cell_list[j] == adjacent_cell_index)
+                     break;
+
+#ifdef DBG_ON
+               AssertMsg1(j != num_cells,
+                          "light cell list does not contain marked cell %d\n",
+                          adjacent_cell_index);
+#endif // ~DBG_ON
+
+               t = cell_list[num_contiguous];
+               cell_list[num_contiguous] = cell_list[j];
+               cell_list[j] = t;
+               ++num_contiguous;
+            }
+
+            portal++;
          }
-
-         portal++;
       }
-   }
 
-   // Now in theory, we have num_contiguous cells for which we've
-   // cleared the CELL_TRAVERSED flags, and some others at the end of
-   // the array which are still marked.
+      // Now in theory, we have num_contiguous cells for which we've
+      // cleared the CELL_TRAVERSED flags, and some others at the end of
+      // the array which are still marked.
 #ifdef DBG_ON
-   for (i = num_contiguous; i < num_cells; ++i)
-      AssertMsg1((WR_CELL(cell_list[i])->flags & CELL_TRAVERSED) != 0,
-                 "cell we did not visit is not marked %d\n",
-                 adjacent_cell_index);
+      for (i = num_contiguous; i < num_cells; ++i)
+         AssertMsg1((WR_CELL(cell_list[i])->flags & CELL_TRAVERSED) != 0,
+                    "cell we did not visit is not marked %d\n",
+                    adjacent_cell_index);
 #endif // ~DBG_ON
 
-   for (i = num_contiguous; i < num_cells; ++i)
-      WR_CELL(cell_list[i])->flags &= ~CELL_TRAVERSED;
+      for (i = num_contiguous; i < num_cells; ++i)
+         WR_CELL(cell_list[i])->flags &= ~CELL_TRAVERSED;
+   }
 
    return num_contiguous;
 }

@@ -14,6 +14,7 @@
 #include <lg.h>
 #include <dev2d.h>
 #include <dump.h>
+#include <lg_file.h>
 
 #define  RGB_RED     0
 #define  RGB_GREEN   1
@@ -59,10 +60,9 @@ int  dmp_pcx_dump_screen(char *name)
    grs_bitmap *bmbuff;
    int fd;
 
-   fd = open(name,O_CREAT|O_BINARY|O_WRONLY,S_IREAD|S_IWRITE);
-   if (fd == -1) {
-       return 0;
-   }
+   fd = lg_open(name,O_CREAT|O_TRUNC|O_BINARY|O_WRONLY,S_IREAD|S_IWRITE);
+   if (fd == -1)
+      return 0;
 
    pcx.manufacturer = 10;
    pcx.version = 5;
@@ -78,7 +78,7 @@ int  dmp_pcx_dump_screen(char *name)
    pcx.bytes_per_line = grd_bm.w;
    pcx.palette_type = 0;
 
-   write(fd,&pcx,sizeof(dps_head));
+   lg_write(fd,&pcx,sizeof(dps_head));
 
    bytes=pcx.bytes_per_line;
 
@@ -88,58 +88,83 @@ int  dmp_pcx_dump_screen(char *name)
       ulong gmask,bshift;
       ushort *src;
       uchar *dst;
+      uchar *src8;
 
-      switch(grd_mode_info[grd_mode].bitDepth)
-      {
-         case 15:
+      if (grd_mode_info[grd_mode].bitDepth == 32) {
+         if ((p=(uchar *)Malloc(RGB_SIZE*bytes)) == NULL) return 0;
+         bmbuff = gr_alloc_bitmap(BMT_FLAT32,0,bytes,1);
+         for(i=0;i<grd_bm.h;++i) {
+            gr_get_bitmap(bmbuff,0,i);
+            src8 = bmbuff->bits;
+            dst = p+bytes;
+            for(j=0;j<grd_bm.w;++j) {
+               p[j] = src8[2];
+               *dst = src8[1];
+               dst[bytes] = src8[0];
+               src8 += 4;
+               dst++;
+            }
+            for(j=0;j<RGB_SIZE;++j) {
+               if(writepcxline(p+(j*bytes),fd,bytes) != bytes) {
+                  gr_free(bmbuff);
+                  Free(p);
+                  lg_close(fd);
+                  return 0;
+               }
+            }
+         }
+      } else {
+         switch(grd_mode_info[grd_mode].bitDepth)
          {
-            gmask = 0x1F;
-            bshift = 10;
-            break;
-         }
-         case 16:
-         {
-            gmask = 0x3F;
-            bshift = 11;
-            break;
-         }
-         default:
-         {
-            return 0;
-         }
-      }
-
-      // allocate a line buffer for pcx insanity
-      if ((p=Malloc(RGB_SIZE*bytes)) == NULL) return 0;
-
-      // allocate a bitmap for non-flat8 weirdness
-      bmbuff = gr_alloc_bitmap(BMT_FLAT16,0,bytes,1);
-   
-      for(i=0;i<grd_bm.h;++i) {
-         // split rgb into three planes
-         gr_get_bitmap(bmbuff,0,i);
-         src = (ushort *)(bmbuff->bits);
-         for(j=0;j<grd_bm.w;++j) {
-            col = *src;
-            dst = p+j;
-            // could table-ize these for speed increase
-            *dst = (((col>>bshift)&0x1F) * 0xFF)/0x1F;
-            dst += bytes;
-            *dst = (((col>>5)&gmask) * 0xFF)/gmask;
-            dst += bytes;
-            *dst = ((col&0x1F) * 0xFF)/0x1F;
-            src++;
-         }
-   
-         // We've split a line, spew to disk
-         for(j=0;j<RGB_SIZE;++j) {
-            if(writepcxline(p+(j*bytes),fd,bytes) != bytes) {
-               free(p);
+            case 15:
+               gmask = 0x1F;
+               bshift = 10;
+               break;
+            case 16:
+               gmask = 0x3F;
+               bshift = 11;
+               break;
+            default:
+               lg_close(fd);
                return 0;
+         }
+
+         // allocate a line buffer for pcx insanity
+         if ((p=(uchar *)Malloc(RGB_SIZE*bytes)) == NULL) return 0;
+
+         // allocate a bitmap for non-flat8 weirdness
+         bmbuff = gr_alloc_bitmap(BMT_FLAT16,0,bytes,1);
+
+         for(i=0;i<grd_bm.h;++i) {
+            // split rgb into three planes
+            gr_get_bitmap(bmbuff,0,i);
+            src = (ushort *)(bmbuff->bits);
+            for(j=0;j<grd_bm.w;++j) {
+               col = *src;
+               dst = p+j;
+               *dst = (((col>>bshift)&0x1F) * 0xFF)/0x1F;
+               dst += bytes;
+               *dst = (((col>>5)&gmask) * 0xFF)/gmask;
+               dst += bytes;
+               *dst = ((col&0x1F) * 0xFF)/0x1F;
+               src++;
+            }
+
+            // We've split a line, spew to disk
+            for(j=0;j<RGB_SIZE;++j) {
+               if(writepcxline(p+(j*bytes),fd,bytes) != bytes) {
+                  gr_free(bmbuff);
+                  Free(p);
+                  lg_close(fd);
+                  return 0;
+               }
             }
          }
       }
-      gr_free(bmbuff);
+      if (bmbuff != NULL) {
+         gr_close_bitmap(bmbuff);
+         gr_free(bmbuff);
+      }
       Free(p);
 
    } else {
@@ -150,20 +175,25 @@ int  dmp_pcx_dump_screen(char *name)
       for(i=0;i<grd_bm.h;++i) {
          gr_get_bitmap(bmbuff,0,i);
          if(writepcxline(bmbuff->bits,fd,bytes) != bytes) {
+            gr_free(bmbuff);
+            lg_close(fd);
             return 0;
          }
       }
 
-      gr_free(bmbuff);
+      if (bmbuff != NULL) {
+         gr_close_bitmap(bmbuff);
+         gr_free(bmbuff);
+      }
 
       // flag for people to know the palette is next
       c = 12;
-      write(fd,&c,sizeof(char));
+      lg_write(fd,&c,sizeof(char));
 
-      write(fd,grd_pal,768);
+      lg_write(fd,grd_pal,768);
    }
 
-   close(fd);
+   lg_close(fd);
 
    return 1;
 }
@@ -171,9 +201,9 @@ int  dmp_pcx_dump_screen(char *name)
 // write and encode into a PCX line
 static int writepcxline(uchar *p,int fp,int bytes)
 {
-   int n=0,i,j=0;
+   int n=0,i;
    uchar c;
-   uchar buf[10000];
+   uchar count;
 
    do {
       c = p[n++];
@@ -182,10 +212,11 @@ static int writepcxline(uchar *p,int fp,int bytes)
          ++i;
          ++n;
       }
-      if ( (i>1) || (c>0x3f) )
-         buf[j++] = (0xc0 + i);
-      buf[j++] = c;
+      if ( (i>1) || (c>0x3f) ) {
+         count = (0xc0 + i);
+         lg_write(fp,&count,1);
+      }
+      lg_write(fp,&c,1);
    } while(n < bytes);
-   write(fp,buf,j);
    return n;
 }

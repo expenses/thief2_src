@@ -80,6 +80,7 @@ typedef struct _TextGadg
 #define TEXTGADG_FOCUS_FLAG      0x0004   // should the gadget grab focus on click? 
 #define TEXTGADG_MOUSE_DOWNS     0x0008   // should we send mouse downs
 #define TEXTGADG_PRESCREEN_FLAG  0x0010   // Prescreen the events
+#define TEXTGADG_OVERFLOW_FLAG   0x0020   // allow typing past the end of the box
 
 #define TEXTGADG_ALIGN_MASK      0xF000   // text alignment
 #define TEXTGADG_ALIGN_LEFT      0x1000   // left alignment

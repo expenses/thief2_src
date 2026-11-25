@@ -33,7 +33,9 @@ typedef struct _invRendState invRendState;
 #define INVREND_HARDWARE_IMMEDIATE (1<<5)  // break pipeline to render immediately
 #define INVREND_HARDWARE_QUEUE     (1<<6)  // queue and render efficiently on next frame
 #define INVREND_CLEAR        (1<<7)        // clear canvas before rendering
-#define INVREND_USERFLAGS    (0xff)
+#define INVREND_NOMIPMAP     (1<<14)
+#define INVREND_NEARER       (1<<15)
+#define INVREND_USERFLAGS    (0xc0ff)
 
 EXTERN invRendState *invRendBuildState(int flags, ObjID o_id, const Rect *r, grs_canvas *draw_cnv);
 EXTERN invRendState *invRendBuildStateFromType(int flags, struct sInvRenderType*, const Rect *r, grs_canvas* canv); 

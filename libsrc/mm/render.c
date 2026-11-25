@@ -7,9 +7,15 @@
 #include <r3d.h>
 #include <mmd.h>
 #include <lgd3d.h>
+#include <md.h>
+#include <primfunc.h>
+
+EXTERN void r3_hw2d_reset_alpha(void);
+EXTERN void r3_hw2d_set_alpha(float alpha);
 
 // global variables
 int current_smatr_id=-1;
+float mm_object_scale=1.0;
 mmf_joint_pos_cback joint_pos_cback;   
 mmf_stretchy_joint_cback stretchy_joint_cback;
 mmf_block_render_cback block_render_cback;
@@ -54,12 +60,36 @@ static int buff_spgon_off; // where sorted polygons start
 static int buff_polysort_off;
 mms_polysort_elt *_mmd_polysort_elts;
 int _mmd_num_polysort;
+
+#define MM_TEMP_BUFF_GRAIN 0x4000
+
+static void *mmd_temp_buff;
+static ulong mmd_temp_buff_size;
+static BOOL mmd_temp_buff_in_use;
+
+static void *mm_alloc_temp_buff(ulong size)
+{
+   if (!mmd_temp_buff_in_use)
+   {
+      mmd_temp_buff_in_use = TRUE;
+      if (size > mmd_temp_buff_size)
+      {
+         if (mmd_temp_buff)
+            Free(mmd_temp_buff);
+         size = (size + MM_TEMP_BUFF_GRAIN) & ~(MM_TEMP_BUFF_GRAIN - 1);
+         mmd_temp_buff = Malloc(size);
+         mmd_temp_buff_size = size;
+      }
+      return mmd_temp_buff;
+   }
+   return Malloc(size);
+}
 static int buff_attach_off;// transforms for attachments
 
 // other misc globals
 static BOOL use_debug=FALSE;
 bool mmd_rgb_lighting;
-bool mmd_indexed = FALSE;
+BOOL mmd_indexed = FALSE;
 static ulong mm_version;
 
 // alpha stuff
@@ -69,7 +99,7 @@ int mm_bGlobalGlowUsed = FALSE;
 float mm_fGlobalGlowLevel = 0.0;
 static float mm_fMatGlowFactor = 1.0;
 static int mm_bMatGlowUsed = FALSE;
-static float mm_fMatGlowLevel = 0.0;
+float mm_fMatGlowLevel = 0.0;
 static float mm_fMatAlphaFactor;
 static int mm_bMatAlphaUsed;
 
@@ -253,6 +283,7 @@ void mm_init()
    // set defaults
    mm_set_render_pipeline(MM_RPIPE_POLYSORT);
    mm_set_joint_pos_cback(dummy_joint_pos_cback);
+   mm_object_scale = 1.0;
    mm_set_stretchy_joint_cback(dummy_stretchy_joint_cback);
    mm_set_light_callback(dummy_light_cback);
    mm_set_block_render_cback(mm_render_pgon_block);
@@ -261,6 +292,13 @@ void mm_init()
 
 void mm_close()
 {
+   if (mmd_temp_buff)
+   {
+      Free(mmd_temp_buff);
+      mmd_temp_buff = NULL;
+      mmd_temp_buff_size = 0;
+   }
+   md_free_temp_buff();
 }
 
 // returns previous one
@@ -362,6 +400,7 @@ void mm_set_render_pipeline(ubyte pipe)
 void mm_render_model(mms_model *m, mms_custom_data *d, ulong flags)
 {
    void *buff;
+   int bOldBlend;
 
 
 
@@ -380,11 +419,12 @@ void mm_render_model(mms_model *m, mms_custom_data *d, ulong flags)
       mmd_indexed = TRUE;
       r3_start_indexed_block();
    }
+   bOldBlend = lgd3d_is_alpha_blending_on();
 
    // The real work, as you can see, varies by pipeline.
    {
       // allocate space for the buffer
-      buff = (void *)Malloc(render_pipeline->buffsize(m, d));
+      buff = mm_alloc_temp_buff(render_pipeline->buffsize(m, d));
       render_pipeline->set_buff(m, d, buff);
       _mm_set_globals(m, d);
 
@@ -398,7 +438,10 @@ void mm_render_model(mms_model *m, mms_custom_data *d, ulong flags)
 
       // call appropriate render func
       if (!mm_punt_render)
+      {
          render_pipeline->render(m);
+         lgd3d_set_texture_wrapping(0, TRUE);
+      }
    }
 
    if (mmd_indexed)
@@ -410,7 +453,9 @@ void mm_render_model(mms_model *m, mms_custom_data *d, ulong flags)
    if (mm_bGlobalAlphaUsed || mm_bMatAlphaUsed)
    {
       lgd3d_set_alpha(1.0);
-      lgd3d_set_blend(FALSE);
+      lgd3d_set_blend(bOldBlend);
+      if (r3d_using_g2)
+         r3_hw2d_reset_alpha();
       mm_bMatAlphaUsed = 0;
    }
    if (mm_bMatGlowUsed)
@@ -419,7 +464,10 @@ void mm_render_model(mms_model *m, mms_custom_data *d, ulong flags)
       mm_fMatGlowLevel = 0;
    }
 
-   Free(buff);
+   if (buff == mmd_temp_buff)
+      mmd_temp_buff_in_use = FALSE;
+   else
+      Free(buff);
 }
 
 
@@ -568,9 +616,7 @@ static int _mm_poly_buffsize(mms_model *m, mms_custom_data *d)
    size+=sizeof(mms_pgon)*(m->pgons);
 
    buff_polysort_off = size;
-   max_sort_elems = m->pgons;
-   if (d)
-      max_sort_elems += d->num_attachments;
+   max_sort_elems = d ? m->pgons + d->num_attachments : m->pgons;
    size += sizeof(mms_polysort_elt) * max_sort_elems;
 
    buff_attach_off = size;
@@ -674,15 +720,18 @@ float mm_set_global_alpha(float fNewGlobalAlpha)
 
    fRet = mm_fGlobalAlphaFactor;
    mm_fGlobalAlphaFactor = fNewGlobalAlpha;
-   if (fNewGlobalAlpha >= 1.0f)
+   if (fNewGlobalAlpha < 1.0f)
+   {
+      if (fNewGlobalAlpha > 0.0f)
+         mm_bGlobalAlphaUsed = 1;
+      else
+         mm_fGlobalAlphaFactor = 0.0f;
+   }
+   else
    {
       mm_fGlobalAlphaFactor = 1.0f;
       mm_bGlobalAlphaUsed = 1;
    }
-   else if (fNewGlobalAlpha <= 0.0f)
-      mm_fGlobalAlphaFactor = 0.0f;
-   else
-      mm_bGlobalAlphaUsed = 1;
    return fRet;
 }
 
@@ -692,15 +741,18 @@ float mm_set_global_glow_level(float fNewGlowLevel)
 
    fRet = mm_fGlobalGlowLevel;
    mm_fGlobalGlowLevel = fNewGlowLevel;
-   if (fNewGlowLevel >= 1.0f)
+   if (fNewGlowLevel < 1.0f)
+   {
+      if (fNewGlowLevel > 0.0f)
+         mm_bGlobalGlowUsed = 1;
+      else
+         mm_fGlobalGlowLevel = 0.0f;
+   }
+   else
    {
       mm_fGlobalGlowLevel = 1.0f;
       mm_bGlobalGlowUsed = 1;
    }
-   else if (fNewGlowLevel <= 0.0f)
-      mm_fGlobalGlowLevel = 0.0f;
-   else
-      mm_bGlobalGlowUsed = 1;
    return fRet;
 }
 
@@ -757,6 +809,7 @@ static void mm_setup_material(int index)
       {
          r3_set_polygon_context(gouraud | R3_PL_POLYGON | mmd_tmap_mode);
          r3_set_texture((r3s_texture)r->handle);
+         lgd3d_set_texture_wrapping_for_bitmap((grs_bitmap*)r->handle);
       } else
       {
          r3_set_polygon_context(gouraud | R3_PL_POLYGON);
@@ -772,6 +825,7 @@ static void mm_setup_material(int index)
       {
          r3_set_polygon_context(gouraud | R3_PL_POLYGON | mmd_tmap_mode);
          r3_set_texture((r3s_texture)r->handle);
+         lgd3d_set_texture_wrapping_for_bitmap((grs_bitmap*)r->handle);
       } else
       {
          r3_set_polygon_context(gouraud | R3_PL_POLYGON);
@@ -802,11 +856,15 @@ static void mm_setup_material(int index)
    {
       lgd3d_set_alpha(1.0f);
       lgd3d_set_blend(FALSE);
+      if (r3d_using_g2)
+         r3_hw2d_reset_alpha();
    }
    else
    {
       lgd3d_set_alpha(mm_fGlobalAlphaFactor * mm_fMatAlphaFactor);
       lgd3d_set_blend(TRUE);
+      if (r3d_using_g2)
+         r3_hw2d_set_alpha(mm_fGlobalAlphaFactor * mm_fMatAlphaFactor);
    }
    current_smatr_id=index;
 }
@@ -839,7 +897,7 @@ void mm_render_pgon_block(mms_pgon *pgons, int num)
          continue;
     
       // set context if material has changed
-      if(p->smatr_id!=(ushort)current_smatr_id)
+      if(p->smatr_id!=current_smatr_id)
       {
          mm_setup_material(p->smatr_id);
       }
@@ -864,11 +922,7 @@ void mm_render_pgon_block(mms_pgon *pgons, int num)
       if (mm_bMatGlowUsed)
       {
          int j;
-#ifdef SHIP
-         float fGlow = mm_fMatGlowFactor * mm_fMatGlowLevel;
-#else
-         float fGlow = mm_fMatGlowLevel * mm_fMatGlowFactor;
-#endif
+         float fGlow = mm_fMatGlowLevel;
 
          memcpy(verta[2], mmd_buff_point(p->v[0]), MM_GLOW_PT_SIZE);
          memcpy(verta[1], mmd_buff_point(p->v[1]), MM_GLOW_PT_SIZE);
@@ -1115,6 +1169,7 @@ BOOL mm_ray_hit_detect(mms_model *model,
 {
    mms_segment *segment;
    int i, num_segments;
+   BOOL scaled;
 
    mx_sub_vec(&g_ray, detect_info->end, detect_info->start);
    g_ray_length = mx_norm_vec(&g_ray_normal, &g_ray);
@@ -1136,9 +1191,17 @@ BOOL mm_ray_hit_detect(mms_model *model,
    num_segments = model->segs;
 
    segment = mmd_segs;
-   for (i = 0; i < num_segments; ++segment, ++i)
-      if (!(segment->flags & MMSEG_FLAG_STRETCHY))
-         (*o2w_seg)(segment);
+   if (mm_object_scale != 1.0) {
+      scaled = TRUE;
+      for (i = 0; i < num_segments; ++segment, ++i)
+         if (!(segment->flags & MMSEG_FLAG_STRETCHY))
+            mm_o2w_seg_any_scaled(segment);
+   } else {
+      scaled = FALSE;
+      for (i = 0; i < num_segments; ++segment, ++i)
+         if (!(segment->flags & MMSEG_FLAG_STRETCHY))
+            (*o2w_seg)(segment);
+   }
 
    segment = mmd_segs;
    for (i = 0; i < num_segments; ++segment, ++i)
@@ -1151,9 +1214,15 @@ BOOL mm_ray_hit_detect(mms_model *model,
          }
 
    segment = mmd_segs;
-   for (i = 0; i < num_segments; ++segment, ++i)
-      if (segment->flags & MMSEG_FLAG_STRETCHY)
-         (*o2w_seg)(segment);
+   if (scaled) {
+      for (i = 0; i < num_segments; ++segment, ++i)
+         if (segment->flags & MMSEG_FLAG_STRETCHY)
+            mm_o2w_seg_any_scaled(segment);
+   } else {
+      for (i = 0; i < num_segments; ++segment, ++i)
+         if (segment->flags & MMSEG_FLAG_STRETCHY)
+            (*o2w_seg)(segment);
+   }
 
    segment = mmd_segs;
    for (i = 0; i < num_segments; ++segment, ++i)

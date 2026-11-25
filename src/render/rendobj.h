@@ -21,6 +21,7 @@ EXTERN mxs_vector *rendobjScaleVec;
 
 // publicly available what obj we last saw
 EXTERN int  rendobj_seen;
+EXTERN BOOL rqd_order_reverse;
 
 // show names in objects - if color != 0 show names in that color
 EXTERN int   rendobj_name_color;
@@ -43,6 +44,7 @@ EXTERN int  rendobj_proxy_name_color;
 EXTERN void render_wedge(uchar color, uchar *clut);
 
 EXTERN void rendobj_render_object(ObjID obj, uchar *clut, ulong fragment);
+EXTERN void rendobj_render_object_attached(ObjID obj, BOOL bZComp);
 
 EXTERN model_funcs *rendobj_get_model_funcs(ObjID obj_id, int *idx);
 

@@ -29,6 +29,8 @@ extern "C" {
    ((gdupix_expose_func *)(gdd_canvas_table[GDC_UPIX16_EXPOSE]))
 #define gd_upix24_expose \
    ((gdupix_expose_func *)(gdd_canvas_table[GDC_UPIX24_EXPOSE]))
+#define gd_upix32_expose \
+   ((gdupix_expose_func *)(gdd_canvas_table[GDC_UPIX32_EXPOSE]))
 
 extern void gd_upoint(int x, int y);
 extern void gd_upoint_opt(int x, int y, gdupix_func *upix_func);
@@ -50,6 +52,8 @@ extern int gd_point(int x, int y);
    ((gdgpix_expose_func *)(gdd_canvas_table[GDC_UGPIX8_EXPOSE]))
 #define gd_ugpix16_expose \
    ((gdgpix_expose_func *)(gdd_canvas_table[GDC_UGPIX16_EXPOSE]))
+#define gd_ugpix32_expose \
+   ((gdgpix_expose_func *)(gdd_canvas_table[GDC_UGPIX32_EXPOSE]))
 #define gd_ugpix24_expose \
    ((gdgpix_expose_func *)(gdd_canvas_table[GDC_UGPIX24_EXPOSE]))
 
@@ -76,6 +80,8 @@ extern int gd_gpix24(int x, int y);
    ((gdlpix_expose_func *)(gdd_canvas_table[GDC_LPIX16_EXPOSE]))
 #define gd_lpix24_expose \
    ((gdlpix_expose_func *)(gdd_canvas_table[GDC_LPIX24_EXPOSE]))
+#define gd_lpix32_expose \
+   ((gdlpix_expose_func *)(gdd_canvas_table[GDC_LPIX32_EXPOSE]))
 
 #ifdef __cplusplus
 };

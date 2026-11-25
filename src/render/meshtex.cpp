@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/meshtex.cpp,v 1.1 2000/01/14 10:40:19 MAT Exp $
 
 /* --<<= -+-/-/-/=/=/\/- <<< ((( ((( / \ ))) ))) >>> -\/\=\=\-\-\-+- =>>-- *\
@@ -46,6 +45,7 @@
 // the custom mesh textures can be in the same directories as the
 // regular ones.
 EXTERN ISearchPath *MeshModelTexturesPath;
+EXTERN int g_nMipmapMode;
 
 
 /* --<<= -+-/-/-/=/=/\/- <<< ((( ((( / \ ))) ))) >>> -\/\=\=\-\-\-+- =>>-- *\
@@ -310,31 +310,27 @@ static void SetUpRemap(ObjID Obj, mms_model *pModel, sMeshTexRemap *pRemap)
 
       // find material which matches our string
       for (iMat = 0; iMat < pModel->smatrs; ++iMat)
-         if (!stricmp(pMaterial[iMat].name,
+         if (!_stricmp(pMaterial[iMat].name,
                       pRemap->m_Texture[iTexSub].m_aszDefault))
             break;
 
-#ifndef SHIP
       if (iMat == pModel->smatrs) {
          Warning(("meshtex: Can't find texture %s for object %s.\n",
                   pRemap->m_Texture[iTexSub].m_aszDefault,
                   AppGetObj(IObjectSystem)->GetName(Obj)));
-         break;
+         continue;
       }
-#endif // ~SHIP
 
       sTextureSubst Subst;
       Subst.m_iMaterialIndex = iMat;
       Subst.m_pBitmap=MeshTexGetBitmap(pRemap->m_Texture[iTexSub].m_aszCustom);
 
-#ifndef SHIP
       if (Subst.m_pBitmap == 0) {
          Warning(("meshtex: Can't find texture %s for object %s.\n",
                   pRemap->m_Texture[iTexSub].m_aszCustom,
                   AppGetObj(IObjectSystem)->GetName(Obj)));
-         break;
+         continue;
       }
-#endif // ~SHIP
 
       pRemap->m_TextureSubst.Append(Subst);
    }
@@ -382,9 +378,17 @@ grs_bitmap *MeshTexGetBitmap(char *pszName)
       if (!strcmp(g_Textures[i].m_aszName, pszName))
          return g_Textures[i].m_pBitmap;
 
-   IRes *pRes = g_pResMan->Bind(pszName, RESTYPE_IMAGE, MeshModelTexturesPath);
+   IRes *pRes = g_pResMan->Bind(pszName, RESTYPE_IMAGE, MeshModelTexturesPath, NULL, RES_BIND_IMAGE_FLAGS);
    if (!pRes)
       return 0;
+
+   if (g_nMipmapMode)
+   {
+      grs_bitmap *pbm = (grs_bitmap *) pRes->Lock();
+      if (pbm)
+         pbm->flags |= BMF_MIPMAP;
+      pRes->Unlock();
+   }
 
    // @HACK: This bit here where we distinguish regular textures
    // from palletized ones is copied directly from objmodel, and
@@ -392,26 +396,32 @@ grs_bitmap *MeshTexGetBitmap(char *pszName)
    // on a constant shared by both modules.  Ain't I a bum.
    IStore *pCanonStore = pRes->GetCanonStore();
    if (!stricmp(pCanonStore->GetName(), "txt16\\")) {
-      // Okay. Get the palette...
-      IRes *pPallRes = g_pResMan->Retype(pRes, RESTYPE_PALETTE, 0);
-      if (pPallRes) {
-         void *pPall = pPallRes->Lock();
-         grs_bitmap *pbm = (grs_bitmap *) pRes->Lock();
+      grs_bitmap *pbm = (grs_bitmap *) pRes->Lock();
+      if (pbm) {
+         if (pbm->type > BMT_FLAT8)
+            pRes->Unlock();
+         else {
+            // Okay. Get the palette...
+            IRes *pPallRes = g_pResMan->Retype(pRes, RESTYPE_PALETTE, 0);
+            if (pPallRes) {
+               void *pPall = pPallRes->Lock();
 
-         uchar b = pbm->align;
-         pbm->align = palmgr_alloc_pal((uchar *) pPall);
-         if (b != pbm->align)
-            if ((g_tmgr != NULL) && (pbm->flags & BMF_LOADED)) {
-               lgd3d_unload_texture(pbm);
-               lgd3d_load_texture(pbm);
+               uchar b = pbm->align;
+               pbm->align = palmgr_alloc_pal((uchar *) pPall);
+               if (b != pbm->align)
+                  if ((g_tmgr != NULL) && (pbm->flags & BMF_LOADED)) {
+                     lgd3d_unload_texture(pbm);
+                     lgd3d_load_texture(pbm);
+                  }
+
+               pPallRes->Unlock();
+               // We're done with the palette; the palette manager will now
+               // take charge of it.  So we can drop it from memory.
+               pPallRes->Drop();
+               pPallRes->Release();
             }
-
-         pRes->Unlock();
-         pPallRes->Unlock();
-         // We're done with the palette; the palette manager will now
-         // take charge of it.  So we can drop it from memory.
-         pPallRes->Drop();
-         pPallRes->Release();
+            pRes->Unlock();
+         }
       }
    }
    pCanonStore->Release();

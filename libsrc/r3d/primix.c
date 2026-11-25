@@ -16,19 +16,16 @@ int r3ix_check_clip_any(int n, short *vi, r3s_texture bm)
    r3ixs_info *info;
 
    vp = r3_get_vpl_from_index(n, vi);
-   if (r3_check_facing_n(n, vp)) {
-      m = r3_raw_clip_polygon(n, vp, &cvp);
-      if (m) {
-         r3_force_texture(bm);
-         if (vp == cvp)
-            info = r3_get_info_from_index(n, vi);
-         else
-            info = r3_get_clipped_info_from_index(n, vp, m, cvp, vi);
-         retval = r3d_glob.prim_tab.convert_poly_indexed(m, cvp, info);
-         temp_free(info);
-      } else
-         retval = CLIP_ALL;
-   }
+   if (r3_check_facing_n(n, vp) && (m = r3_raw_clip_polygon(n, vp, &cvp)) != 0) {
+      r3_force_texture(bm);
+      if (vp == cvp)
+         info = r3_get_info_from_index(n, vi);
+      else
+         info = r3_get_clipped_info_from_index(n, vp, m, cvp, vi);
+      retval = r3d_glob.prim_tab.convert_poly_indexed(m, cvp, info);
+      temp_free(info);
+   } else
+      retval = CLIP_ALL;
    temp_free(vp);
    return retval;
 }
@@ -95,18 +92,15 @@ int r3ix_check_clip_implicit_any(int n, short *vi)
    r3ixs_info *info;
 
    vp = r3_get_vpl_from_index(n, vi);
-   if (r3_check_facing_n(n, vp)) {
-      m = r3_raw_clip_polygon(n, vp, &cvp);
-      if (m) {
-         if (vp == cvp)
-            info = r3_get_info_from_index(n, vi);
-         else
-            info = r3_get_clipped_info_from_index(n, vp, m, cvp, vi);
-         retval = r3d_glob.prim_tab.convert_poly_indexed(m, cvp, info);
-         temp_free(info);
-      } else
-         retval = CLIP_ALL;
-   }
+   if (r3_check_facing_n(n, vp) && (m = r3_raw_clip_polygon(n, vp, &cvp)) != 0) {
+      if (vp == cvp)
+         info = r3_get_info_from_index(n, vi);
+      else
+         info = r3_get_clipped_info_from_index(n, vp, m, cvp, vi);
+      retval = r3d_glob.prim_tab.convert_poly_indexed(m, cvp, info);
+      temp_free(info);
+   } else
+      retval = CLIP_ALL;
    temp_free(vp);
    return retval;
 }

@@ -43,9 +43,11 @@ private:
     // Query/Set mouse position, relative to game display surface
     STDMETHOD_(BOOL, GetMouseState)(int * x, int * y, int * pButtons);
     STDMETHOD_(BOOL, SetMousePos)(int x, int y);
+    STDMETHOD_(BOOL, GetMousePosF)(float * x, float * y);
 
     ///////////////////////////////////
     
+    BOOL DispatchMouseEvent(sInpMouseEvent & Event);
     BOOL DispatchMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam);
 
     BOOL WinKeyToLGKey(UINT msg, WPARAM wParam, LPARAM lParam, sInpKeyEvent & Result);

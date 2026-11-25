@@ -160,6 +160,8 @@ static limb g_aDefLimbs[]= {\
 
 static int g_FootJoints[]={ r1finger, l1finger };
 
+static char g_aJointUsesOrient[39];
+
 const sCreatureDesc sCrSpiderSmallDesc = \
 {
      kDATYPE_Spider, // actor type
@@ -180,4 +182,6 @@ const sCreatureDesc sCrSpiderSmallDesc = \
      &g_WeaponPhysTable, // weapon physics model offsets
      FALSE,    // always ballistic
      FALSE,    // uses head tracking
+     FALSE,    // special physics
+     g_aJointUsesOrient, // per-joint orient flags
 };

@@ -20,6 +20,7 @@
 //
 
 EXTERN void ScalePropInit(void);
+EXTERN void ScalePropFixNonFinite(void);
 
 
 

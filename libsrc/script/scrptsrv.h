@@ -106,6 +106,42 @@ struct sScrSrvRegData
    const GUID *         pGuid;
 };
 
+// Services with a Thief 1 interface variant, chosen when the game is selected
+#define IMPLEMENT_SCRIPT_SERVICE_IMPL_DARK1(impl, implT1, iface_root, select_func) \
+   DEFINE_LG_GUID_UNCONDITIONAL(IID_I##iface_root##ScriptService, kIID_I##iface_root##ScriptService); \
+   DEFINE_LG_GUID_UNCONDITIONAL(IID_I##iface_root##T1ScriptService, kIID_I##iface_root##T1ScriptService); \
+   static impl * g_p##impl##ScriptService; \
+   static implT1 * g_p##implT1##ScriptService; \
+   static sScrSrvRegData * g_p##impl##ScrSrvRegData; \
+   void select_func(void) \
+   { \
+      BOOL bDark1 = g_bDark1; \
+      if (g_p##impl##ScrSrvRegData) \
+      { \
+         unsigned i; \
+         for (i = 0; i < g_ScrSrvRegData.Size(); i++) \
+            if (g_ScrSrvRegData[i] == g_p##impl##ScrSrvRegData) \
+               break; \
+         g_ScrSrvRegData.FastDeleteItem(i); \
+         delete g_p##impl##ScrSrvRegData; \
+         g_p##impl##ScrSrvRegData = NULL; \
+      } \
+      delete g_p##impl##ScriptService; \
+      g_p##impl##ScriptService = NULL; \
+      delete g_p##implT1##ScriptService; \
+      g_p##implT1##ScriptService = NULL; \
+      if (bDark1) \
+      { \
+         g_p##implT1##ScriptService = new implT1; \
+         g_p##impl##ScrSrvRegData = new sScrSrvRegData(g_p##implT1##ScriptService, &IID_I##iface_root##T1ScriptService); \
+      } \
+      else \
+      { \
+         g_p##impl##ScriptService = new impl; \
+         g_p##impl##ScrSrvRegData = new sScrSrvRegData(g_p##impl##ScriptService, &IID_I##iface_root##ScriptService); \
+      } \
+   }
+
 ///////////////////////////////////////////////////////////////////////////////
 
 #endif /* !__SCRPTSRV_H */

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/libsrc/script/multparm.h,v 1.13 1999/12/01 13:24:39 Justin Exp $
 //
@@ -292,11 +291,11 @@ public:
             pszResult = gm_scratch.szBuf;
             break;
          case kMT_Int:
-            itoa(i, gm_scratch.szBuf, 10);
+            _itoa(i, gm_scratch.szBuf, 10);
             pszResult = gm_scratch.szBuf;
             break;
          case kMT_Obj:
-            itoa(o, gm_scratch.szBuf, 10);
+            _itoa(o, gm_scratch.szBuf, 10);
             pszResult = gm_scratch.szBuf;
             break;
          case kMT_Float:
@@ -308,7 +307,7 @@ public:
             break;
          case kMT_Vector:
             VecToTempString();
-            break;
+            return gm_scratch.szBuf;
       }
       return pszResult;
    }

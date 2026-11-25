@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aipatrol.h,v 1.9 1998/10/14 22:53:40 TOML Exp $
 //
@@ -26,6 +25,8 @@
 
 BOOL AIInitPatrolAbility(IAIManager *);
 BOOL AITermPatrolAbility();
+ObjID AIGetCurrentPatrolObj(ObjID aiObj);
+void AISetCurrentPatrolObj(ObjID aiObj, ObjID patrolObj);
 
 ///////////////////////////////////////////////////////////////////////////////
 //

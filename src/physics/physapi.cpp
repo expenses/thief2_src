@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 //////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/physapi.cpp,v 1.179 2000/03/20 09:44:15 adurant Exp $
 //
@@ -689,6 +688,19 @@ extern BOOL net_cap_physics;
 //
 // Init the system
 //
+EXTERN BOOL g_bDark1;
+
+float g_fJumpSpeedBoost = 1.05;
+BOOL  g_bPhysKeepOutOfWorldAI = TRUE;
+int   g_NewMantle;
+float g_fNewMantleFwd = 0.5;
+float g_fSwimChestOffset;
+
+static Command g_PhysicsShipCommands[] =
+{
+   {"unstick_player", FUNC_VOID, UnstickPlayer, "Attempt to free player when stuck", HK_ALL},
+};
+
 void PhysInit()
 {
    AutoAppIPtr_(PropertyManager, pPropMan);
@@ -701,6 +713,38 @@ void PhysInit()
 #else
    net_cap_physics = !config_is_defined("phys_no_net_cap");
 #endif
+
+   if (g_bDark1)
+      g_fJumpSpeedBoost = 1.4;
+   if (config_get_float("jump_speed_boost", &g_fJumpSpeedBoost) && (g_fJumpSpeedBoost < 1.0))
+      g_fJumpSpeedBoost = 1.0;
+
+   g_NewMantle = config_is_nonzero("new_mantle");
+   if (g_NewMantle)
+   {
+      char buf[8];
+      config_get_raw("new_mantle", buf, sizeof(buf));
+      if (!strcmp(buf, "2"))
+         g_NewMantle = 2;
+   }
+
+   if (config_get_float("new_mantle_fwd", &g_fNewMantleFwd))
+   {
+      if (g_fNewMantleFwd <= 0.5)
+         g_fNewMantleFwd = 0.5;
+      else if (g_fNewMantleFwd > 1.0)
+         g_fNewMantleFwd = 1.0;
+   }
+
+   if (config_get_float("swim_chest_offset", &g_fSwimChestOffset))
+   {
+      if (g_fSwimChestOffset > 1.15)
+         g_fSwimChestOffset = 1.15;
+      else if (g_fSwimChestOffset < 0.0)
+         g_fSwimChestOffset = 0.0;
+   }
+
+   g_bPhysKeepOutOfWorldAI = !config_is_nonzero("phys_deactivate_outofworld_ai");
 
    sim_frames = 0;
    phys_frames = 0;
@@ -715,6 +759,16 @@ void PhysInit()
 
    kMaxFrameLen = 80;
    config_get_int("phys_max_frame_len", &kMaxFrameLen);
+
+   g_iPhysFreq = 0;
+   config_get_int("phys_freq", &g_iPhysFreq);
+   if (g_iPhysFreq > 0)
+   {
+      if (g_iPhysFreq < PHYS_FREQ_MIN)
+         g_iPhysFreq = PHYS_FREQ_MIN;
+      else if (g_iPhysFreq > PHYS_FREQ_MAX)
+         g_iPhysFreq = PHYS_FREQ_MAX;
+   }
 
    mx_mk_vec(&kGravityDir, 0, 0, -1);
    mx_normeq_vec(&kGravityDir);
@@ -767,6 +821,7 @@ void PhysInit()
 #ifndef SHIP
    COMMANDS(g_PhysicsCommands, HK_ALL);
 #endif
+   COMMANDS(g_PhysicsShipCommands, HK_ALL);
 }
 
 //
@@ -1147,6 +1202,19 @@ void PhysGetSubModRotation(ObjID objID, tPhysSubModId subModId, mxs_angvec *ang)
    mx_mk_angvec(ang, g_pModel->GetRotation(subModId).tx,   
                      g_pModel->GetRotation(subModId).ty,    
                      g_pModel->GetRotation(subModId).tz);
+}
+
+void PhysGetSubModLocAndRot(ObjID objID, tPhysSubModId subModId, mxs_vector *loc, mxs_angvec *ang)
+{
+   if (!CheckMoveable(objID, "PhysGetSubModLocAndRot"))
+   {
+      mx_zero_vec(loc);
+      mx_mk_angvec(ang, 0, 0, 0);
+      return;
+   }
+
+   mx_copy_vec(loc, (mxs_vector *) &g_pModel->GetLocationVec(subModId));
+   *ang = g_pModel->GetRotation();
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -2016,7 +2084,8 @@ BOOL PhysObjOnGround(ObjID objID)
             {
                cFaceContact faceContact((cPhysSphereModel *)pSubMod, ((cPhysSphereModel *)pSubMod)->GetRadius(0));
 
-               if (mx_dot_vec(&faceContact.GetNormal(), &kGravityDir) < 0.0)
+               const mxs_vector *pNormal = &faceContact.GetNormal();
+               if (pNormal && mx_dot_vec(pNormal, &kGravityDir) < 0.0)
                   return TRUE;
             }
             else
@@ -2065,7 +2134,7 @@ BOOL PhysObjOnPlatform(ObjID objID)
                cFaceContact faceContact((cPhysOBBModel *)pSubMod, pSubModel->GetSubModId());
 
                if (faceContact.GetNormal().z > 0)
-                  return TRUE;
+                  return pSubMod->IsPlatformFriction() ? 2 : 1;
             }
 
             pSubModel = pSubModel->GetNext();
@@ -2746,6 +2815,22 @@ void PhysCreateDefaultPlayer(ObjID objID)
 //
 // Remove a model
 //
+static BOOL g_bDeregisteringAll = FALSE;
+
+int g_nPhysFrameDepth = 0;
+static cPhysModelList g_DeferredDeleteModels;
+
+void PhysDeleteDeferredModels(void)
+{
+   cPhysModel *pModel;
+
+   while ((pModel = g_DeferredDeleteModels.GetFirst()) != NULL)
+   {
+      g_DeferredDeleteModels.Remove(pModel);
+      delete pModel;
+   }
+}
+
 void PhysDeregisterModel(ObjID objID)
 {
    int i;
@@ -2759,7 +2844,8 @@ void PhysDeregisterModel(ObjID objID)
        PhysBroadcastDeregister(objID);
 #endif
 
-   PhysMessageMadeNonPhysical(objID);
+   if (!g_bDeregisteringAll)
+      PhysMessageMadeNonPhysical(objID);
 
    PHYSICS_REGISTER_SPEW(objID, ("Destroyed model for obj %d\n", objID));
 
@@ -2804,7 +2890,14 @@ void PhysDeregisterModel(ObjID objID)
    while ((pModel = g_PhysModels.Get(objID)) != NULL)
    {
       g_PhysModels.Remove(pModel);
-      delete pModel;
+      if (g_nPhysFrameDepth)
+      {
+         // the frame may still hold pointers to it
+         g_DeferredDeleteModels.Append(pModel);
+         pModel->SetFlagState(kPMF_Deleted, TRUE);
+      }
+      else
+         delete pModel;
 
       g_pPhysTypeProp->Delete(objID);
       g_pPhysAttrProp->Delete(objID);
@@ -2820,6 +2913,8 @@ void PhysDeregisterModel(ObjID objID)
 void PhysDeregisterAllModels(void)
 {
    cPhysModel *pModel;
+
+   g_bDeregisteringAll = TRUE;
 
    pModel = g_PhysModels.GetFirstActive();
    while (g_PhysModels.GetFirstActive() != NULL)
@@ -2848,6 +2943,8 @@ void PhysDeregisterAllModels(void)
 
       pModel = g_PhysModels.GetFirstInactive();
    }
+
+   g_bDeregisteringAll = FALSE;
 }
 
 //
@@ -3037,7 +3134,7 @@ void PhysPlayerJump(ObjID player, mxs_real jump_speed)
 
       mx_scale_vec(&grav_comp, &kGravityDir, mx_dot_vec(&kGravityDir, &velocity));
       mx_subeq_vec(&velocity, &grav_comp);
-      mx_scaleeq_vec(&velocity, 1.05);
+      mx_scaleeq_vec(&velocity, g_fJumpSpeedBoost);
       mx_scale_addeq_vec(&velocity, &kGravityDir, -jump_speed);
 
       if (friction <= 1.0)
@@ -3045,7 +3142,8 @@ void PhysPlayerJump(ObjID player, mxs_real jump_speed)
 
       pModel->GetDynamics()->SetVelocity(velocity);
 
-      if ((g_pPlayerMode->GetMode() == kPM_Stand) || (g_pPlayerMode->GetMode() == kPM_Crouch))
+      if ((g_pPlayerMode->GetMode() == kPM_Stand) || (g_pPlayerMode->GetMode() == kPM_Crouch) ||
+          (g_pPlayerMode->GetMode() == kPM_BodyCarry))
          g_pPlayerMode->SetMode(kPM_Jump);
 
       pModel->DestroyAllTerrainContacts(PLAYER_FOOT);
@@ -3058,9 +3156,9 @@ void PhysPlayerJump(ObjID player, mxs_real jump_speed)
       CheckClimb(player);
 
    if (pModel->IsMantling())
-      BreakMantle(player);
+      BreakMantle(player, FALSE);
    else
-      CheckMantle(player);
+      CheckMantle(player, FALSE);
 }
 
 // 
@@ -3094,6 +3192,37 @@ BOOL PhysIsProjectile(ObjID objID)
 //
 // Wake up all sleeping physics models
 //
+EXTERN BOOL ObjIsAI(ObjID obj);
+
+static BOOL PhysObjNearValidPos(ObjID objID)
+{
+   mxs_vector offsets[] =
+   {
+      { 0.0,   0.0,   0.25 },
+      { -0.25, 0.0,   0.0 },
+      { 0.25,  0.0,   0.0 },
+      { 0.0,   0.25,  0.0 },
+      { 0.0,   -0.25, 0.0 },
+      { 0.0,   0.0,   -0.25 },
+      { -0.25, 0.0,   0.3 },
+      { 0.25,  0.0,   0.3 },
+      { 0.0,   0.25,  0.3 },
+      { 0.0,   -0.25, 0.3 },
+   };
+
+   for (int i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++)
+   {
+      if (PhysObjValidPos(objID, &offsets[i]))
+         return TRUE;
+   }
+   return FALSE;
+}
+
+static BOOL PhysAINearValidPos(ObjID objID)
+{
+   return ObjIsAI(objID) && PhysObjNearValidPos(objID);
+}
+
 void PhysWakeUpAll()
 {
    cPhysModel *pModel;
@@ -3119,8 +3248,17 @@ void PhysWakeUpAll()
       if (!pModel->IsLocationControlled() && 
           !PhysObjValidPos(pModel->GetObjID(), NULL) &&
           !pModel->IsPlayer() && !pModel->IsRope() &&
-          !pModel->IsMovingTerrain())
+          !pModel->IsMovingTerrain() &&
+          !(g_bPhysKeepOutOfWorldAI && PhysAINearValidPos(pModel->GetObjID())))
+      {
+         ObjID objID = pModel->GetObjID();
+         for (int i=0; i<pModel->NumSubModels(); i++)
+         {
+            pModel->DestroyAllTerrainContacts(i);
+            DestroyAllObjectContacts(objID, i, pModel);
+         }
          pModel->Deactivate();
+      }
 
       pModel = pModelNext;
    }

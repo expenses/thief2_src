@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/ai.cpp,v 1.117 2000/03/21 12:24:11 bfarquha Exp $
 //
@@ -135,6 +134,7 @@ ObjID g_AIBreakID        = OBJ_NULL;
 cAI::cAI()
  : m_SimStartTimer(0, 2000)
 {
+   m_TimeLastRendered = 0;
    m_pSenses = NULL;
    m_pMoveEnactor = NULL;
    m_pSoundEnactor = NULL;
@@ -978,9 +978,12 @@ eAIMode cAI::UpdateEfficiency()
 
    pEfficiency = GetEfficiency();
 
+   if (mode == kAIM_Combat && !(pEfficiency->flags & kAIEF_AllowWhileCombat))
+      return mode;
+
    // If we don't support efficiency modes, make sure we're not in one, else
    // compute the distance to the closest player
-   if (WasRendered(kMinTimeNormalAfterRender) || !pEfficiency->fEnabled || (m_pCurGoal && m_pCurGoal->GetType() == kAIGT_Die))
+   if ((!(pEfficiency->flags & kAIEF_AllowWhileVisible) && WasRendered(kMinTimeNormalAfterRender)) || !pEfficiency->fEnabled || (m_pCurGoal && m_pCurGoal->GetType() == kAIGT_Die))
    {
       if (mode > kAIM_Asleep && mode < kAIM_Normal)
       {
@@ -1857,7 +1860,6 @@ void cAI::DecideAction()
       m_CurActions.SetSize(0);
       if (m_pCurGoal->pOwner->SuggestActions(m_pCurGoal, old, &m_CurActions) == S_OK)
       {
-         cStr str;
          for (int i = 0; i < m_CurActions.Size(); i++)
             NotifyActionChange(old.Size() ? old[0] : NULL, m_CurActions[i]); // Not right, but servicable as long as abilities are only suggesting single actions, which is the case right now (toml 05-23-98)
       }

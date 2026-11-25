@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/version.c,v 1.24 2000/03/27 12:31:19 adurant Exp $
 
 #include <lgsprntf.h>
@@ -51,7 +50,7 @@ static Version appVersion =
    "Final",
    {
       1,    // major
-      18,   // minor
+      27,   // minor
    },
    COMPILER_NAME " " FLAVOR " " SUFFIX,  // suffix
 };
@@ -77,9 +76,14 @@ const Version* AppVersion(void)
 const char* Version2String(const Version* v)
 {
    static char buf[64];
+   int len;
 
    const char* vn = VersionNum2String(&v->num);
    lg_sprintf(buf,"%s %s %s",v->phase,vn,v->suffix);
+   len = strlen(buf);
+   while (buf[len - 1] == ' ')
+      len--;
+   buf[len] = '\0';
    return buf;
 }
 

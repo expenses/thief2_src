@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sound/schema.cpp,v 1.89 2000/01/14 10:44:35 MAT Exp $
 
 #include <stdlib.h>
@@ -780,7 +779,10 @@ void SchemaParamsSetup(ObjID schemaID, sfx_parm *parm)
    parm->group = 0;
    parm->user_data = (void*)schemaID;
    parm->radius = 0;
+   parm->distance = 0;
+   parm->pSndSource = NULL;
    parm->num_loops = SFX_LOOP_INFINITE;
+   parm->blocking_factor = 0.0;
    parm->end_callback = &SchemaSampleEndCallback;
    parm->loop_callback = &SchemaSampleLoopCallback;
 

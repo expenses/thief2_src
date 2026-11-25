@@ -41,7 +41,7 @@ public:
       if (m_OwnerID != curID)
       {
          while (m_OwnerID)
-            Sleep(1);
+            ;
          m_OwnerID = curID;
       }
       m_Depth++;

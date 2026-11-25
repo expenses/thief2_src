@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkchkcd.cpp,v 1.7 2000/03/06 14:17:30 adurant Exp $
 #include <windows.h>
 #include <config.h>
@@ -148,8 +147,8 @@ void FixupCDConfigVars(char *path)
    char try_paths[MAX_PATH], old_path[MAX_PATH];
    int i;
 
-   if (!config_get_raw(path_configs[0],old_path,sizeof(old_path)))
-      strcpy(old_path,"D:\\");
+   if (!config_get_raw(path_configs[0],old_path,sizeof(old_path)) || !isalpha(old_path[0]) || old_path[1]!=':')
+      return;
    strlwr(old_path);
    strlwr(path);
    for (i=0; i<sizeof(path_configs)/sizeof(path_configs[0]); i++)

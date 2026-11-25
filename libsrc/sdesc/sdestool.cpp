@@ -1,3 +1,4 @@
+#include <vector>
 #include <algorithm>
 #include <cmath>
 
@@ -19,6 +20,7 @@ class cSdescTools : public IStructDescTools
 
 public:
 	cSdescTools(IUnknown* pOuter);
+	~cSdescTools() {}
 
 	//
 	// Lookup a field by name
@@ -37,24 +39,25 @@ public:
 	}
 	STDMETHOD(UnparseField)(const sFieldDesc* fdesc, const void* struc, char* string, int buflen)
 	{
+		if (!fdesc || !string)
+			return E_INVALIDARG;
+
 		int size = 1024;
 		if (fdesc->size > (ulong)size)
 			size = fdesc->size;
 		if (size < buflen)
 			size = buflen;
 
-		char* buf = new char[size]();
-		HRESULT retval = S_FALSE;
-		if (StructFieldToString(struc, reinterpret_cast<const sStructDesc*>(1), fdesc, buf))
+		std::vector<char> buf;
+		buf.resize(size);
+		char* p = &*buf.begin();
+		if (StructFieldToString(struc, reinterpret_cast<const sStructDesc*>(1), fdesc, p, buf.size()))
 		{
-			strncpy(string, buf, buflen);
+			strncpy(string, p, buflen);
 			string[buflen - 1] = '\0';
-			retval = S_OK;
+			return S_OK;
 		}
-
-		delete[] buf;
-
-		return retval;
+		return S_FALSE;
 	}
 
 	//
@@ -62,11 +65,16 @@ public:
 	//
 	STDMETHOD(SetIntegral)(const sFieldDesc* fdesc, long value, void* struc)
 	{
-		sd_stuff_from_long((int*)((char*)struc + fdesc->offset), value, fdesc->size);
+		if (!fdesc || !struc)
+			return E_INVALIDARG;
+		long val = value;
+		memcpy((char*)struc + fdesc->offset, &val, fdesc->size);
 		return S_OK;
 	}
 	STDMETHOD(GetIntegral)(const sFieldDesc* fdesc, const void* struc, long* value)
 	{
+		if (!fdesc || !struc || !value)
+			return E_INVALIDARG;
 		const char* p = (const char*)struc + fdesc->offset;
 		*value = sd_cast_to_long((void*)p, fdesc->size, !(fdesc->flags & kFieldFlagUnsigned));
 		return S_OK;
@@ -81,17 +89,22 @@ public:
 	}
 	STDMETHOD_(BOOL, ParseSimple)(const sStructDesc* desc, const char* string, void* struc)
 	{
+		if (!desc || !string || !struc)
+			return FALSE;
 		return StructFromSimpleString(struc, desc, (char*)string);
 	}
 	STDMETHOD_(BOOL, UnparseSimple)(const sStructDesc* desc, const void* struc, char* out, int len)
 	{
-		char* buf = new char[max(1024, len)];
-		BOOL retval = StructToSimpleString(struc, desc, buf);
+		if (!desc || !struc || !out)
+			return FALSE;
 
-		strncpy(out, buf, len);
+		std::vector<char> buf;
+		buf.resize(len >= 1024 ? len : 1024);
+		char* p = &buf[0];
+		BOOL retval = StructToSimpleString(struc, desc, p, buf.size());
+
+		strncpy(out, p, len);
 		out[len - 1] = '\0';
-
-		delete[] buf;
 
 		return retval;
 	}
@@ -112,10 +125,14 @@ public:
 
 	STDMETHOD_(BOOL, ParseFull)(const sStructDesc* sdesc, const char* string, void* struc)
 	{
+		if (!sdesc || !string || !struc)
+			return FALSE;
 		return StructFromFullString(struc, sdesc, string);
 	}
 	STDMETHOD_(BOOL, UnparseFull)(const sStructDesc* sdesc, const void* struc, char* out, int buflen)
 	{
+		if (!sdesc || !struc || !out)
+			return FALSE;
 		return StructToFullString(struc, sdesc, out, buflen);
 	}
 

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/mlight.c,v 1.18 2000/02/19 12:35:29 toml Exp $
 
 #include <stdlib.h>
@@ -56,7 +55,7 @@ float mld_multi_light_minimum = 0.95;
 
 // if a light is turned into ambient, use 50% of the max (i.e.
 // as if the dot product of the normal and light was 0.5)
-float mld_multi_far_ambient_fraction = 0.5;
+#define MLD_MULTI_FAR_AMBIENT_FRACTION 0.5f
 
 // value to which to clamp each light value
 float mld_multi_bright_max = 1.0;
@@ -74,6 +73,7 @@ static rgb_vector multi_rgb_ambient;
 static mls_multi_light light_data[MAX_LIGHTS];
 static mls_multi_light world_light_data[MAX_LIGHTS];
 static int num_near_light, num_far_light;
+static int num_neg_light;
 static BOOL light_invalid = TRUE;
 
 BOOL mld_multi_ambient_only = FALSE;
@@ -105,11 +105,11 @@ void ml_multi_light_cback(int num, float *out, ulong *norm,
    float tmp;
    int i, j;
    mls_multi_light *light;
-
+   bool rgb = mld_multi_rgb;
 
 #ifdef RGB_LIGHTING
    rgb_vector init;
-   if (mld_multi_rgb) {
+   if (rgb) {
       init.x = multi_rgb_ambient.x + mld_multi_hilight;
       init.y = multi_rgb_ambient.y + mld_multi_hilight;
       init.z = multi_rgb_ambient.z + mld_multi_hilight;
@@ -122,7 +122,7 @@ void ml_multi_light_cback(int num, float *out, ulong *norm,
    if (mld_multi_unlit)
    {
 #ifdef RGB_LIGHTING
-      if (mld_multi_rgb) {
+      if (rgb) {
          for (i=0,j=0; i < num; ++i, j += 3)
             out[j] = out[j+1] = out[j+2] = mld_multi_bright_max;
       } else
@@ -135,17 +135,394 @@ void ml_multi_light_cback(int num, float *out, ulong *norm,
    }
 
    // set ambient for all lights
-#ifdef RGB_LIGHTING
-   if (mld_multi_rgb) {
+   if (rgb) {
+      if (mld_multi_ambient_only) {
+         if (init.x < 0) init.x = 0;
+         if (init.y < 0) init.y = 0;
+         if (init.z < 0) init.z = 0;
+      }
       for (j=0,i=0; i < num; ++i) {
          out[j++] = init.x;
          out[j++] = init.y;
          out[j++] = init.z;
       }
+   } else {
+      if (mld_multi_ambient_only && tmp < 0)
+         tmp = 0;
+      for (i=0; i < num; ++i)
+         out[i] = tmp;
+   }
+
+   if (mld_multi_ambient_only) {
+      md_light_set_type(MD_LT_AMB);
+      return;
    } else
-#endif
-   for (i=0; i < num; ++i)
-      out[i] = tmp;
+      md_light_set_type(MD_LT_AMB | MD_LT_DIFF);
+
+   if (light_invalid) {
+      ml_multi_compute_lights_in_object_space();
+      rgb = mld_multi_rgb;
+   }
+
+   light = light_data;
+
+   if (pmap) {
+      if (rgb) {
+         for (i=0; i < num_near_light; ++i) {
+            for (j=0; j < num; ++j) {
+               mxs_vector light_vec;
+               float lt;
+               int n = A_ULONG_ENTRY(norm,j,norm_step);
+               int pt = A_USHORT_ENTRY(pmap,j,pmap_step);
+               light_vec.x = light->loc.x - pts[pt].x;
+               light_vec.y = light->loc.y - pts[pt].y;
+               light_vec.z = light->loc.z - pts[pt].z;
+               lt = (X_NORM(n) * light_vec.x +
+                     Y_NORM(n) * light_vec.y +
+                     Z_NORM(n) * light_vec.z);
+               if (lt > 0) {
+                  lt = lt /  mx_mag2_vec(&light_vec);
+                  if (lt > 1.0) {
+                     out[j*3+0] += light->bright.x;
+                     out[j*3+1] += light->bright.y;
+                     out[j*3+2] += light->bright.z;
+                  } else {
+                     out[j*3+0] += lt * light->bright.x;
+                     out[j*3+1] += lt * light->bright.y;
+                     out[j*3+2] += lt * light->bright.z;
+                  }
+               }
+            }
+            ++light;
+         }
+      } else {
+         for (i=0; i < num_near_light; ++i) {
+            float bright = MAG_VEC(light->bright);
+            for (j=0; j < num; ++j) {
+               mxs_vector light_vec;
+               float lt;
+               int n = A_ULONG_ENTRY(norm,j,norm_step);
+               int pt = A_USHORT_ENTRY(pmap,j,pmap_step);
+               light_vec.x = light->loc.x - pts[pt].x;
+               light_vec.y = light->loc.y - pts[pt].y;
+               light_vec.z = light->loc.z - pts[pt].z;
+               lt = (X_NORM(n) * light_vec.x +
+                     Y_NORM(n) * light_vec.y +
+                     Z_NORM(n) * light_vec.z);
+               if (lt > 0) {
+                  lt = lt /  mx_mag2_vec(&light_vec);
+                  if (lt > 1.0)
+                     out[j] += bright;
+                  else
+                     out[j] += lt * bright;
+               }
+            }
+            ++light;
+         }
+      }
+   } else {
+      if (rgb) {
+         for (i=0; i < num_near_light; ++i) {
+            for (j=0; j < num; ++j) {
+               mxs_vector light_vec;
+               float lt;
+               int n = A_ULONG_ENTRY(norm,j,norm_step);
+               light_vec.x = light->loc.x - pts[j].x;
+               light_vec.y = light->loc.y - pts[j].y;
+               light_vec.z = light->loc.z - pts[j].z;
+               lt = (X_NORM(n) * light_vec.x +
+                     Y_NORM(n) * light_vec.y +
+                     Z_NORM(n) * light_vec.z);
+               if (lt > 0) {
+                  lt = lt /  mx_mag2_vec(&light_vec);
+                  if (lt > 1.0) {
+                     out[j*3+0] += light->bright.x;
+                     out[j*3+1] += light->bright.y;
+                     out[j*3+2] += light->bright.z;
+                  } else {
+                     out[j*3+0] += lt * light->bright.x;
+                     out[j*3+1] += lt * light->bright.y;
+                     out[j*3+2] += lt * light->bright.z;
+                  }
+               }
+            }
+            ++light;
+         }
+            } else {
+         for (i=0; i < num_near_light; ++i) {
+            float bright = MAG_VEC(light->bright);
+            for (j=0; j < num; ++j) {
+               mxs_vector light_vec;
+               float lt;
+               int n = A_ULONG_ENTRY(norm,j,norm_step);
+               light_vec.x = light->loc.x - pts[j].x;
+               light_vec.y = light->loc.y - pts[j].y;
+               light_vec.z = light->loc.z - pts[j].z;
+               lt = (X_NORM(n) * light_vec.x +
+                     Y_NORM(n) * light_vec.y +
+                     Z_NORM(n) * light_vec.z);
+               if (lt > 0) {
+                  lt = lt /  mx_mag2_vec(&light_vec);
+                  if (lt > 1.0)
+                     out[j] += bright;
+                  else
+                     out[j] += lt * bright;
+               }
+            }
+            ++light;
+         }
+            }
+   }
+
+   if (rgb) {
+      // compute all far lights
+      for (i=0; i < num_far_light; ++i) {
+         for (j=0; j < num; ++j) {
+            int n = A_ULONG_ENTRY(norm,j,norm_step);
+            float lt = Y_NORM(n) * light->loc.y +
+                       X_NORM(n) * light->loc.x +
+                       Z_NORM(n) * light->loc.z;
+            if (lt > 0) {
+               out[j*3+0] += lt * light->bright.x;
+               out[j*3+1] += lt * light->bright.y;
+               out[j*3+2] += lt * light->bright.z;
+            }
+         }
+         ++light;
+      }
+
+      num *= 3;
+      if (!num_neg_light && init.x >= 0 && init.y >= 0 && init.z >= 0)
+         return;
+   } else {
+      // compute all far lights
+      for (i=0; i < num_far_light; ++i) {
+         float bright = MAG_VEC(light->bright);
+         for (j=0; j < num; ++j) {
+            int n = A_ULONG_ENTRY(norm,j,norm_step);
+            float lt = Y_NORM(n) * light->loc.y +
+                       X_NORM(n) * light->loc.x +
+                       Z_NORM(n) * light->loc.z;
+            if (lt > 0)
+               out[j] += lt * bright;
+         }
+         ++light;
+      }
+
+      if (!num_neg_light && tmp >= 0)
+         return;
+   }
+
+   for (j=0; j < num; ++j)
+   {
+      if (out[j] < 0)
+         out[j] = 0;
+   }
+}
+
+void ml_multi_light_points(int num, float *out, mxs_vector *norm, int norm_step, mxs_vector *pts)
+{
+   float tmp;
+   int i, j;
+   mls_multi_light *light;
+   mxs_vector *n, *p;
+   float *o;
+   rgb_vector init;
+   bool rgb = mld_multi_rgb;
+   int amb = mld_multi_ambient_only;
+
+   if (rgb) {
+      init.x = multi_rgb_ambient.x + mld_multi_hilight;
+      init.y = multi_rgb_ambient.y + mld_multi_hilight;
+      init.z = multi_rgb_ambient.z + mld_multi_hilight;
+   } else
+      tmp = MAG_VEC(multi_rgb_ambient) + mld_multi_hilight;
+
+   if (mld_multi_unlit)
+   {
+      if (rgb) {
+         for (i=0; i < num; ++i, out += 3) {
+            out[0] = 1.0;
+            out[1] = 1.0;
+            out[2] = 1.0;
+         }
+      } else {
+         for (i=0; i < num; ++i, out += 3)
+            out[0] = 1.0;
+      }
+      return;
+   }
+
+   if (rgb) {
+      if (mld_multi_ambient_only) {
+         if (init.x < 0) init.x = 0;
+         if (init.y < 0) init.y = 0;
+         if (init.z < 0) init.z = 0;
+      }
+      for (i=0; i < num; ++i) {
+         out[i*3+0] = init.x;
+         out[i*3+1] = init.y;
+         out[i*3+2] = init.z;
+      }
+   } else {
+      if (mld_multi_ambient_only && tmp < 0)
+         tmp = 0;
+      for (i=0; i < num; ++i)
+         out[i*3] = tmp;
+   }
+
+   if (amb) {
+      md_light_set_type(MD_LT_AMB);
+      return;
+   } else
+      md_light_set_type(MD_LT_AMB | MD_LT_DIFF);
+
+   if (light_invalid)
+      ml_multi_compute_lights_in_object_space();
+
+   light = light_data;
+
+   if (rgb) {
+      for (i=0; i < num_near_light; ++i) {
+         for (j=0, n=norm, p=pts, o=out; j < num; ++j, ++p, o += 3, n = (mxs_vector *)((uchar *)n + norm_step)) {
+            mxs_vector light_vec;
+            float lt;
+            light_vec.x = light->loc.x - p->x;
+            light_vec.y = light->loc.y - p->y;
+            light_vec.z = light->loc.z - p->z;
+            lt = (light_vec.x * n->x +
+                  light_vec.y * n->y +
+                  light_vec.z * n->z);
+            if (lt > 0) {
+               lt = lt /  mx_mag2_vec(&light_vec);
+               if (lt > 1.0) {
+                  o[0] += light->bright.x;
+                  o[1] += light->bright.y;
+                  o[2] += light->bright.z;
+               } else {
+                  o[0] += lt * light->bright.x;
+                  o[1] += lt * light->bright.y;
+                  o[2] += lt * light->bright.z;
+               }
+            }
+         }
+         ++light;
+      }
+
+      for (i=0; i < num_far_light; ++i) {
+         for (j=0, n=norm, p=pts, o=out; j < num; ++j, ++p, o += 3, n = (mxs_vector *)((uchar *)n + norm_step)) {
+            float lt = n->x * light->loc.x +
+                       n->y * light->loc.y +
+                       n->z * light->loc.z;
+            if (lt > 0) {
+               o[0] += lt * light->bright.x;
+               o[1] += lt * light->bright.y;
+               o[2] += lt * light->bright.z;
+            }
+         }
+         ++light;
+      }
+
+   } else {
+      for (i=0; i < num_near_light; ++i) {
+         float bright = MAG_VEC(light->bright);
+         for (j=0, n=norm, p=pts, o=out; j < num; ++j, ++p, o += 3, n = (mxs_vector *)((uchar *)n + norm_step)) {
+            mxs_vector light_vec;
+            float lt;
+            light_vec.x = light->loc.x - p->x;
+            light_vec.y = light->loc.y - p->y;
+            light_vec.z = light->loc.z - p->z;
+            lt = (light_vec.x * n->x +
+                  light_vec.y * n->y +
+                  light_vec.z * n->z);
+            if (lt > 0) {
+               lt = lt /  mx_mag2_vec(&light_vec);
+               if (lt > 1.0)
+                  o[0] += bright;
+               else
+                  o[0] += lt * bright;
+            }
+         }
+         ++light;
+      }
+
+      for (i=0; i < num_far_light; ++i) {
+         float bright = MAG_VEC(light->bright);
+         for (j=0, n=norm, p=pts, o=out; j < num; ++j, ++p, o += 3, n = (mxs_vector *)((uchar *)n + norm_step)) {
+            float lt = n->x * light->loc.x +
+                       n->y * light->loc.y +
+                       n->z * light->loc.z;
+            if (lt > 0)
+               o[0] += lt * bright;
+         }
+         ++light;
+      }
+
+   }
+
+   if (rgb) {
+      if (!num_neg_light && init.x >= 0 && init.y >= 0 && init.z >= 0)
+         return;
+
+      for (j=0; j < num; ++j)
+      {
+         float *o = &out[j*3];
+         if (o[0] < 0) o[0] = 0;
+         if (o[1] < 0) o[1] = 0;
+         if (o[2] < 0) o[2] = 0;
+      }
+   } else {
+      if (!num_neg_light && tmp >= 0)
+         return;
+
+      for (j=0; j < num; ++j)
+      {
+         float *o = &out[j*3];
+         if (o[0] < 0)
+            o[0] = 0;
+      }
+   }
+}
+
+void ml_multi_light_point(float *out, mxs_vector *pt)
+{
+   float tmp;
+   int i;
+   mls_multi_light *light;
+   rgb_vector init;
+   bool rgb = mld_multi_rgb;
+
+   if (rgb) {
+      init.x = multi_rgb_ambient.x + mld_multi_hilight;
+      init.y = multi_rgb_ambient.y + mld_multi_hilight;
+      init.z = multi_rgb_ambient.z + mld_multi_hilight;
+   } else
+      tmp = MAG_VEC(multi_rgb_ambient) + mld_multi_hilight;
+
+   if (mld_multi_unlit)
+   {
+      out[0] = 1.0;
+      if (rgb) {
+         out[1] = 1.0;
+         out[2] = 1.0;
+      }
+      return;
+   }
+
+   if (rgb) {
+      if (mld_multi_ambient_only) {
+         if (init.x < 0) init.x = 0;
+         if (init.y < 0) init.y = 0;
+         if (init.z < 0) init.z = 0;
+      }
+      out[0] = init.x;
+      out[1] = init.y;
+      out[2] = init.z;
+   } else {
+      if (mld_multi_ambient_only && tmp < 0)
+         tmp = 0;
+      out[0] = tmp;
+   }
 
    if (mld_multi_ambient_only) {
       md_light_set_type(MD_LT_AMB);
@@ -154,115 +531,68 @@ void ml_multi_light_cback(int num, float *out, ulong *norm,
       md_light_set_type(MD_LT_AMB | MD_LT_DIFF);
 
    if (light_invalid)
-      ml_multi_compute_lights_in_object_space();      
+      ml_multi_compute_lights_in_object_space();
 
    light = light_data;
 
-   // compute all near lights
-   if(pmap)
-   {
+   if (rgb) {
       for (i=0; i < num_near_light; ++i) {
-#ifdef RGB_LIGHTING
-         float bright = MAG_VEC(light->bright);
-#endif
-         for (j=0; j < num; ++j) {
-            mxs_vector light_vec;
-            float lt;
-            int n = A_ULONG_ENTRY(norm,j,norm_step);
-            int pt = A_USHORT_ENTRY(pmap,j,pmap_step);
-            light_vec.x = light->loc.x - pts[pt].x;
-            light_vec.y = light->loc.y - pts[pt].y;
-            light_vec.z = light->loc.z - pts[pt].z;
-            lt = (X_NORM(n) * light_vec.x +
-                  Y_NORM(n) * light_vec.y +
-                  Z_NORM(n) * light_vec.z);
-            if (lt > 0) {
-               lt = lt /  mx_mag2_vec(&light_vec);
-#ifdef RGB_LIGHTING
-               if (mld_multi_rgb) {
-                  out[j*3+0] += lt * light->bright.x;
-                  out[j*3+1] += lt * light->bright.y;
-                  out[j*3+2] += lt * light->bright.z;
-               } else
-                  out[j] += lt * bright;
-#else
-               out[j] += lt * light->bright;
-#endif
-            }
+         mxs_vector light_vec;
+         float mag;
+         mx_sub_vec(&light_vec, &light->loc, pt);
+         mag = mx_mag_vec(&light_vec);
+         if (mag > 1.0) {
+            float lt = 1.0 / mag;
+            out[0] += lt * light->bright.x;
+            out[1] += lt * light->bright.y;
+            out[2] += lt * light->bright.z;
+         } else {
+            out[0] += light->bright.x;
+            out[1] += light->bright.y;
+            out[2] += light->bright.z;
          }
          ++light;
       }
-   } else
-   {
-      for (i=0; i < num_near_light; ++i) {
-#ifdef RGB_LIGHTING
-         float bright = MAG_VEC(light->bright);
-#endif
-         for (j=0; j < num; ++j) {
-            mxs_vector light_vec;
-            float lt;
-            int n = A_ULONG_ENTRY(norm,j,norm_step);
-            light_vec.x = light->loc.x - pts[j].x;
-            light_vec.y = light->loc.y - pts[j].y;
-            light_vec.z = light->loc.z - pts[j].z;
-            lt = (X_NORM(n) * light_vec.x +
-                  Y_NORM(n) * light_vec.y +
-                  Z_NORM(n) * light_vec.z);
-            if (lt > 0) {
-               lt = lt /  mx_mag2_vec(&light_vec);
-#ifdef RGB_LIGHTING
-               if (mld_multi_rgb) {
-                  out[j*3+0] += lt * light->bright.x;
-                  out[j*3+1] += lt * light->bright.y;
-                  out[j*3+2] += lt * light->bright.z;
-               } else
-                  out[j] += lt * bright;
-#else
-               out[j] += lt * light->bright;
-#endif
-            }
+
+      for (i=0; i < num_far_light; ++i) {
+         float mag = mx_mag_vec(&light->loc);
+         if (mag > 1.0) {
+            out[0] += light->bright.x;
+            out[1] += light->bright.y;
+            out[2] += light->bright.z;
+         } else {
+            out[0] += light->bright.x * mag;
+            out[1] += light->bright.y * mag;
+            out[2] += light->bright.z * mag;
          }
          ++light;
       }
-   }
 
-   // compute all far lights
-   for (i=0; i < num_far_light; ++i) {
-#ifdef RGB_LIGHTING
-      float bright = MAG_VEC(light->bright);
-#endif
-      for (j=0; j < num; ++j) {
-         int n = A_ULONG_ENTRY(norm,j,norm_step);
-         float lt = X_NORM(n) * light->loc.x +
-                    Y_NORM(n) * light->loc.y +
-                    Z_NORM(n) * light->loc.z;
-         if (lt > 0)
-#ifdef RGB_LIGHTING
-            if (mld_multi_rgb) {
-               out[j*3+0] += lt * light->bright.x;
-               out[j*3+1] += lt * light->bright.y;
-               out[j*3+2] += lt * light->bright.z;
-            } else
-               out[j] += lt * bright;
-#else
-            out[j] += lt;
-#endif
+      if (num_neg_light || init.x < 0 || init.y < 0 || init.z < 0) {
+         if (out[0] < 0) out[0] = 0;
+         if (out[1] < 0) out[1] = 0;
+         if (out[2] < 0) out[2] = 0;
       }
-      ++light;
-   }
+   } else {
+      for (i=0; i < num_near_light; ++i) {
+         float bright = MAG_VEC(light->bright);
+         mxs_vector light_vec;
+         float mag;
+         mx_sub_vec(&light_vec, &light->loc, pt);
+         mag = mx_mag_vec(&light_vec);
+         if (mag > 1.0)
+            bright = bright / mag;
+         out[0] += bright;
+         ++light;
+      }
 
-#ifdef RGB_LIGHTING
-   if (mld_multi_rgb)
-      num *= 3;
-   return;
-#endif
+      for (i=0; i < num_far_light; ++i) {
+         out[0] += MAG_VEC(light->bright);
+         ++light;
+      }
 
-   for (j=0; j < num; ++j)
-   {
-      if (out[j] > mld_multi_bright_max)
-         out[j] = mld_multi_bright_max;
-      else if (out[j] < 0)
-         out[j] = 0;
+      if ((num_neg_light || tmp < 0) && out[0] < 0)
+         out[0] = 0;
    }
 }
 
@@ -287,6 +617,8 @@ static void add_far_light(mls_multi_light *light, mxs_vector *obj)
    ++num_far_light;
    world_light_data[MAX_LIGHTS-num_far_light].loc = light_dir;
    world_light_data[MAX_LIGHTS-num_far_light].bright = light->bright;
+   if (light->bright.x < 0 || light->bright.y < 0 || light->bright.z < 0)
+      ++num_neg_light;
 }
 
 static void fixup_far_lights(void)
@@ -296,11 +628,13 @@ static void fixup_far_lights(void)
       light_data[i+num_near_light].bright = world_light_data[MAX_LIGHTS-i-1].bright;
 }
 
-static void add_near_light(mls_multi_light *light, mxs_vector *obj)
+static __declspec(noinline) void add_near_light(mls_multi_light *light, mxs_vector *obj)
 {
    world_light_data[num_near_light] = *light;
    light_data[num_near_light].bright = light->bright;
    num_near_light++;
+   if (light->bright.x < 0 || light->bright.y < 0 || light->bright.z < 0)
+      ++num_neg_light;
 }
 
 static float *far_bright_ptr;
@@ -317,11 +651,17 @@ static int light_compare(const void *p, const void *q)
 float ml_multi_light_on_object(mls_multi_light *inp, mxs_vector *obj_loc)
 {
    mxs_vector light_vec;
+   float dist;
    mx_sub_vec(&light_vec, &inp->loc, obj_loc);
+   dist = mx_mag_vec(&light_vec);
 #ifdef RGB_LIGHTING
-   return MAG_VEC(inp->bright) / mx_mag_vec(&light_vec);
+   if (dist > 1.0)
+      return MAG_VEC(inp->bright) / dist;
+   return MAG_VEC(inp->bright);
 #else
-   return inp->bright / mx_mag_vec(&light_vec);
+   if (dist > 1.0)
+      return inp->bright / dist;
+   return inp->bright;
 #endif
 }
 
@@ -336,6 +676,7 @@ int ml_multi_set_lights_for_object(int num, mls_multi_light *inp,
 
    // clear existing lights
    num_near_light = num_far_light = 0;
+   num_neg_light = 0;
 
    // initialize ambient to user ambient (we may add more ambient
    // to simulate far away/faint lights)
@@ -351,29 +692,46 @@ int ml_multi_set_lights_for_object(int num, mls_multi_light *inp,
          mprintf("Too many input lights to sort, using %d of %d\n",
                   MAX_LIGHTS_CONSIDERED, num);
 #endif
+#ifdef RGB_LIGHTING
+      if (mld_multi_rgb)
+      {
+         for (i = MAX_LIGHTS_CONSIDERED; i < num; ++i) {
+            // compute the lighting for this to the object center
+            mxs_vector light_vec;
+            float mag;
+            mx_sub_vec(&light_vec, &inp[i].loc, obj_loc);
+            mag = mx_mag_vec(&light_vec);
+            mx_scale_addeq_vec(&multi_rgb_ambient, &inp[i].bright,
+               (mag > 1.0) ? MLD_MULTI_FAR_AMBIENT_FRACTION / mag : MLD_MULTI_FAR_AMBIENT_FRACTION);
+         }
+      }
+      else
+      {
+         for (i = MAX_LIGHTS_CONSIDERED; i < num; ++i) {
+            mxs_vector light_vec;
+            float mag;
+            mx_sub_vec(&light_vec, &inp[i].loc, obj_loc);
+            mag = mx_mag_vec(&light_vec);
+            multi_ambient += MLD_MULTI_FAR_AMBIENT_FRACTION *
+                             ((mag > 1.0) ? MAG_VEC(inp[i].bright) / mag : MAG_VEC(inp[i].bright));
+         }
+      }
+#else
       for (i = MAX_LIGHTS_CONSIDERED; i < num; ++i) {
-         // compute the lighting for this to the object center
          mxs_vector light_vec;
          mx_sub_vec(&light_vec, &inp[i].loc, obj_loc);
-#ifdef RGB_LIGHTING
-         if (mld_multi_rgb)
-            mx_scale_addeq_vec(&multi_rgb_ambient, &inp[i].bright,
-               mld_multi_far_ambient_fraction / mx_mag_vec(&light_vec));
-         else
-           multi_ambient += MAG_VEC(inp[i].bright) / mx_mag_vec(&light_vec)
-               * mld_multi_far_ambient_fraction;
-#else
          multi_ambient += inp[i].bright / mx_mag_vec(&light_vec)
-               * mld_multi_far_ambient_fraction;
-
-#endif
+               * MLD_MULTI_FAR_AMBIENT_FRACTION;
       }
+#endif
       num = MAX_LIGHTS_CONSIDERED;
    }
 
    // determine for what light distance squared we should use near lights
 
    near_light_dist = obj_radius * mld_multi_near_ratio;
+   if (near_light_dist < 1.0)
+      near_light_dist = 1.0;
 
    total_bright = 0;
    // now, iterate through the remaining lights, compute their far brightness
@@ -396,7 +754,9 @@ int ml_multi_set_lights_for_object(int num, mls_multi_light *inp,
 
       // "far brightness" is brightness / dist
 #ifdef RGB_LIGHTING
-      far_bright[i] = MAG_VEC(inp[i].bright)/mag;
+      far_bright[i] = MAG_VEC(inp[i].bright);
+      if (mag > 1.0)
+         far_bright[i] /= mag;
 #else
       far_bright[i] = inp[i].bright / mag;
 #endif
@@ -459,18 +819,21 @@ int ml_multi_set_lights_for_object(int num, mls_multi_light *inp,
 #endif
 
    // add remaining lights as ambient
+   if (!mld_multi_ambient_only)
    for (; i < num; ++i) {
       int j = light_list[i];
-#ifdef RGB_LIGHTINGo
+#ifdef RGB_LIGHTING
       // if we're adding a far lighting in colored mode, we need to
       // actually use a full light calculation again
       float mag = MAG_VEC(inp[j].bright);
       if (mag > 0) {
-         mx_scale_addeq_vec(&multi_rgb_ambient, &inp[j].bright,
-            far_bright[j] / mag * mld_multi_far_ambient_fraction);
+         float fScale = far_bright[j] / mag * MLD_MULTI_FAR_AMBIENT_FRACTION;
+         mx_scale_addeq_vec(&multi_rgb_ambient, &inp[j].bright, fScale);
       }
+      if (inp[j].bright.x < 0 || inp[j].bright.y < 0 || inp[j].bright.z < 0)
+         ++num_neg_light;
 #else
-      multi_ambient += far_bright[j] * mld_multi_far_ambient_fraction;
+      multi_ambient += far_bright[j] * MLD_MULTI_FAR_AMBIENT_FRACTION;
 #endif
    }
 

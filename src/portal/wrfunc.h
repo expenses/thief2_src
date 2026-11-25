@@ -36,6 +36,9 @@ extern "C"
 
 extern PortalCell *wr_cell[];
 extern int wr_num_cells;
+EXTERN uchar wr_cell_env_zone[];
+EXTERN uchar wr_cell_ext_flags[];
+#define WR_CELL_FOG_ZONE(cell) (wr_cell_ext_flags[cell] & 0xf)
 void ResetWorldRep(void);
 
 #ifndef DYNAMIC_CELLS

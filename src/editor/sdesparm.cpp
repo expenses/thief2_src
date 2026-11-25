@@ -3,9 +3,9 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/editor/sdesparm.cpp,v 1.6 1998/10/05 17:27:53 mahk Exp $
 
+#include <math.h>
 #include <comtools.h>
 #include <appagg.h>
 
@@ -14,6 +14,7 @@
 
 #include <sdesbase.h>
 #include <sdestool.h>
+#include <tmpalloc.h>
 
 // Must be last header 
 #include <dbmem.h>
@@ -65,11 +66,30 @@ cMultiParm GetParmFromField(const sFieldDesc* field, void *buf)
 
       default:
       {
-         int len = field->size < 64 ? 64 : field->size;
-         char* str = new char[len];
-         SdescTools()->UnparseField(field,buf,str,len);
-         retval = (string)str;
-         delete [] str;
+         char sbuf[2048];
+         int len = field->size;
+         if (len <= sizeof(sbuf))
+         {
+            SdescTools()->UnparseField(field,buf,sbuf,sizeof(sbuf));
+            retval = sbuf;
+         }
+         else
+         {
+            char* str = (char*)temp_malloc(len);
+            if (str != NULL)
+            {
+               SdescTools()->UnparseField(field,buf,str,len);
+               retval = str;
+               temp_free(str);
+            }
+            else
+            {
+               str = new char[len];
+               SdescTools()->UnparseField(field,buf,str,len);
+               retval = str ? str : "";
+               delete [] str;
+            }
+         }
       }
       break;
    }
@@ -97,6 +117,25 @@ void SetFieldFromParm(const sFieldDesc* field, void *buf, const cMultiParm& val)
          *(mxs_vector*)((char*)buf + field->offset) = (mxs_vector)val;
          break;
 
+      case kFieldTypeAng:
+         if (val.type == kMT_Float)
+         {
+            *(ushort*)((char*)buf + field->offset) = (ushort)floor((float)val * 32768.0 / 180.0 + 0.5);
+            break;
+         }
+         SdescTools()->ParseField(field,(const char*)val,buf);
+         break;
+
+      case kFieldTypeAngVec:
+         if (val.type == kMT_Vector)
+         {
+            const mxs_vector& v = (const mxs_vector&)val;
+            mxs_angvec* ang = (mxs_angvec*)((char*)buf + field->offset);
+            ang->tx = floor(v.x * 32768.0 / 180.0 + 0.5);
+            ang->ty = floor(v.y * 32768.0 / 180.0 + 0.5);
+            ang->tz = floor(v.z * 32768.0 / 180.0 + 0.5);
+            break;
+         }
 
       default:
          SdescTools()->ParseField(field,(const char*)val,buf);

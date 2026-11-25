@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/scrnloop.c,v 1.28 2000/02/25 16:28:37 kevin Exp $ 
 #include <windows.h>
 #include <config.h>
@@ -24,15 +23,35 @@
 #include <uiloop.h>
 #include <wrloop.h>    // for constraints
 #include <scrnloop.h>
+#include <gamescrn.h>
 #include <palmgr.h>
 #include <palette.h>
 #include <gamma.h>
 #include <mprintf.h>
 
+EXTERN void do_set_gamma(void);
+
 // Must be last header
 #include <dbmem.h>
 
 BOOL gScrnLoopSetModeFailed = FALSE; 
+
+static BOOL SetGameScreenModeSize(const sScrnMode* mode, BOOL bTryDesktop)
+{
+   BOOL bDesktop = FALSE;
+   sScrnMode game = *GetGameScreenMode();
+   game.w = mode->w;
+   game.h = mode->h;
+   if (bTryDesktop && !config_is_defined("force_windowed") && config_is_defined("single_display_mode"))
+   {
+      game.w = GetSystemMetrics(SM_CXSCREEN);
+      game.h = GetSystemMetrics(SM_CYSCREEN);
+      bDesktop = TRUE;
+   }
+   SetGameScreenMode(&game);
+   g_bScrnForceSetRes = TRUE;
+   return bDesktop;
+}
 
 eLoopMessageResult LGAPI ScrnManLoopFunc(void* context, eLoopMessage msg, tLoopMessageData hdata)
 {
@@ -64,15 +83,20 @@ eLoopMessageResult LGAPI ScrnManLoopFunc(void* context, eLoopMessage msg, tLoopM
          if (gScrnLoopSetModeFailed)
          {
             // OK, try preferred flags and bitdepth, but default dims
-            sScrnMode mode;
+            sScrnMode mode = { 0 };
             ScrnModeCopy(&mode, ScrnModeGetDefault(), kScrnModeAllValid);
             ScrnModeCopy(&mode, data->mode_params.preferred, kScrnModeBitDepthValid | kScrnModeFlagsValid);
+            SetGameScreenModeSize(&mode, FALSE);
             if (auto_fail || (!ScrnModeSet(data->mode_params.min_mode, &mode, data->mode_params.max_mode)))
             {
-               BOOL last_resort = auto_fail ? FALSE : ScrnModeSet(NULL, ScrnModeGetDefault() ,NULL);
+               BOOL last_resort;
+               SetGameScreenModeSize(ScrnModeGetDefault(), FALSE);
+               last_resort = auto_fail ? FALSE : ScrnModeSet(NULL, ScrnModeGetDefault() ,NULL);
+               if (!last_resort && SetGameScreenModeSize(ScrnModeGetDefault(), TRUE))
+                  last_resort = ScrnModeSet(NULL, ScrnModeGetDefault() ,NULL);
                if (!last_resort)
                {
-                  char buf[80]; 
+                  char buf[80] = "Your video hardware is not supported or no supported video mode was found"; 
                   config_get_raw("scrn_loop_fail_msg",buf,sizeof(buf)); 
                   MessageBox ((HWND)NULL, buf, (LPCSTR)NULL, MB_ICONWARNING);
                   exit(0); 
@@ -89,7 +113,8 @@ eLoopMessageResult LGAPI ScrnManLoopFunc(void* context, eLoopMessage msg, tLoopM
                                       NULL, NULL, 0);
             if (pRes)
             {
-               ScrnNewPalette(IRes_Lock(pRes),0,256); 
+               IRes_Lock(pRes);
+               ScrnUsePalette();
                IRes_Unlock(pRes); 
                SafeRelease(pRes);
             }
@@ -104,7 +129,7 @@ eLoopMessageResult LGAPI ScrnManLoopFunc(void* context, eLoopMessage msg, tLoopM
 //         ScrnInit3d();
          porthw_init();
          gamma_display();
-         portal_set_mem_rect_row((grd_bpp==8) ? 256 : 512);
+         portal_set_mem_rect_row(512);
       }
       break;
 
@@ -115,6 +140,7 @@ eLoopMessageResult LGAPI ScrnManLoopFunc(void* context, eLoopMessage msg, tLoopM
          break;
 
       case kMsgBeginFrame:
+         do_set_gamma();
          ScrnStartFrame();
          break;
       case kMsgEndFrame:

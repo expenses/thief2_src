@@ -12,6 +12,7 @@
 ////////////////////////////////////////////////////////////////////////
 
 #include <windows.h>
+#include <dsound.h>
 
 #include <assert.h>
 
@@ -30,6 +31,8 @@
 #include <dbg.h>
 
 #include <mixerlck.h>
+#include <config.h>
+#include <mmreg.h>
 
 #ifdef _MSC_VER
 // short-term workaround: the A3D libs/headers don't work for Watcom, so disable
@@ -129,7 +132,6 @@ cDSndMixer::cDSndMixer()
    mpEAXDummyBuffer = NULL;
    mpEAXDummy3DBuffer = NULL;
    mpEAX = NULL;
-   mEAXLevel = 0;
    // end DirectSound Specific stuff
 }
 
@@ -173,6 +175,38 @@ cDSndMixer::~cDSndMixer()
 #endif
 
 
+#define kSpeakerMono       1
+#define kSpeakerStereo     2
+#define kSpeakerQuad       4
+#define kSpeakerSurround   5
+#define kSpeaker51         6
+#define kSpeaker61         7
+#define kSpeaker71         8
+#define kSpeaker51Side     9
+#define kSpeaker71Wide     10
+
+#define kMaskMono      0x4
+#define kMaskStereo    0x3
+#define kMaskQuad      0x33
+#define kMaskSurround  0x107
+#define kMask51        0x3F
+#define kMask61        0x1060F
+#define kMask71        0xFF
+#define kMask51Side    0x60F
+#define kMask71Wide    0x63F
+
+#pragma pack(push, 2)
+struct sWaveFormatExtensible
+{
+   WAVEFORMATEX Format;
+   union { WORD wValidBitsPerSample; WORD wSamplesPerBlock; WORD wReserved; } Samples;
+   DWORD dwChannelMask;
+   GUID SubFormat;
+};
+#pragma pack(pop)
+
+const char *SndFillSpeakerFormat(int *pConfig, const WAVEFORMATEX *pSrc, sWaveFormatExtensible *pFmt);
+
 STDMETHODIMP_(eSndError)
 cDSndMixer::Init( sSndSetup    *setup,
                  uint32       numChannels,
@@ -192,37 +226,21 @@ cDSndMixer::Init( sSndSetup    *setup,
       return kSndDeviceAlready;
 
    if ( LoadDirectSound() == FALSE ) {
-      // couldn't load the DirectSound dll
       return kSndCantCreateDevice;
    }
 
-   // attemp to create the DirectSound object
-#ifdef USE_A3D
-   if ( mbUseA3d ) {
-      if ( LoadA3D() == FALSE ) {
-         return kSndCantCreateDevice;
-      }
-      res = DynA3dCreate(NULL, &mSoundDevice, NULL);
-   } else {
-      res = DynDirectSoundCreate(NULL, &mSoundDevice, NULL);
-   }
-#else
    res = DynDirectSoundCreate(NULL, &mSoundDevice, NULL);
-#endif
    if ( FAILED(res) ) {
-      DSOUND_ERROR( res, "MixInit / DirectSoundCreate" );
       return kSndCantCreateDevice;
    }
 
    caps.dwSize = sizeof(caps);
    res = mSoundDevice->GetCaps(&caps);
    if ( FAILED(res) ) {
-      DSOUND_ERROR( res, "MixInit / GetCaps" );
-      SafeRelease(mSoundDevice);
       return kSndCantCreateDevice;
    }
    if ( mbUseA3d && (caps.dwMaxHw3DAllBuffers == 0) ) {
-      SafeRelease(mSoundDevice);
+      mSoundDevice = NULL;
       return kSndCantCreateDevice;
    }
 
@@ -302,42 +320,59 @@ cDSndMixer::Init( sSndSetup    *setup,
 
    // create the primary DirectSoundBuffer
    res = mSoundDevice->CreateSoundBuffer( &db, &mpPrimaryBuffer, NULL);
-   DSOUND_ERROR_CHECK( res, "MixInit / CreateSoundBuffer" );
 
    if ( res == DS_OK ) {
-      // set the attributes of the primary buffer
+      sWaveFormatExtensible extFmt;
+      int speakerConfig;
+
+      memset( &extFmt, 0, sizeof(extFmt) );
+      const char *speakerName = SndFillSpeakerFormat( &speakerConfig, &fmt, &extFmt );
+      if ( speakerName != NULL ) {
+         res = mpPrimaryBuffer->SetFormat( (WAVEFORMATEX *) &extFmt );
+         if ( res == DS_OK ) {
+            goto formatSet;
+         }
+         LogMsg3( "WARNING: Could not set user defined speaker config \"%s\" (%d), reverting to default (err %08X)\n",
+                  speakerName, speakerConfig, res );
+      }
       res = mpPrimaryBuffer->SetFormat( &fmt );
-      DSOUND_ERROR_CHECK( res, "MixInit / SetFormat" );
       if ( res != DS_OK ) {
          if ( fmt.wBitsPerSample == 16 ) {
-            // failed to init with 16-bit sample size, attempt to
-            // degrade gracefully to 8-bit samples
             fmt.wBitsPerSample = 8;
             mPrimaryAttribs.bitsPerSample = 8;
             fmt.nBlockAlign >>= 1;
             fmt.nAvgBytesPerSec >>= 1;
             res = mpPrimaryBuffer->SetFormat( &fmt );
-            DSOUND_ERROR_CHECK( res, "MixInit / SetFormat 8-bit" );
             howDegrading = TRUE;
          }
          if ( res != DS_OK ) {
             if ( fmt.nChannels == 2 ) {
-               // failed to init with stereo, attempt to use mono
                fmt.nChannels = 1;
                mPrimaryAttribs.nChannels = 1;
                fmt.nBlockAlign >>= 1;
                fmt.nAvgBytesPerSec >>= 1;
                res = mpPrimaryBuffer->SetFormat( &fmt );
-               DSOUND_ERROR_CHECK( res, "MixInit / SetFormat 8-bit mono" );
                howDegrading = TRUE;
             }
          }
       }
    }
 
-   // find out what format the primary buffer really has, and
-   //  fill in the primary attribs from that
-   mpPrimaryBuffer->GetFormat( &actualFmt, sizeof(actualFmt), &fmtSize );
+formatSet:
+   actualFmt = fmt;
+   res = mpPrimaryBuffer->GetFormat( NULL, 0, &fmtSize );
+   if ( FAILED(res) ) {
+      LogMsg1( "ERROR: GetFormat size query failed on primary sound buffer (err %08X)\n", res );
+   } else {
+      WAVEFORMATEX *pActualFmt = (WAVEFORMATEX *) new char[fmtSize];
+      res = mpPrimaryBuffer->GetFormat( pActualFmt, fmtSize, &fmtSize );
+      if ( FAILED(res) ) {
+         LogMsg1( "ERROR: GetFormat failed on primary sound buffer (err %08X)\n", res );
+      } else {
+         actualFmt = *pActualFmt;
+      }
+      delete [] (char *) pActualFmt;
+   }
    mPrimaryAttribs.dataType = kSndDataPCM;
    mPrimaryAttribs.samplesPerBlock = 1;
    mPrimaryAttribs.sampleRate = actualFmt.nSamplesPerSec;
@@ -715,15 +750,17 @@ cDSndMixer::FreeHWChannelCount(int32 *pHWChans, int32 *p3DHWChans)
 STDMETHODIMP_(int32)
 cDSndMixer::Kludge(int kludgeSelector, void *pKludgeStruct, int32 sizeKludgeStruct)
 {
-   switch (kludgeSelector)
+   if (kludgeSelector != 0)
    {
-      case 0:
-         *(int32 *)pKludgeStruct = sizeKludgeStruct;
-         return mSoundDevice->GetCaps((LPDSCAPS)pKludgeStruct);
-      case 1:
+      if (kludgeSelector == 1)
          return (int32)mSoundDevice;
+      return 0;
    }
-   return 0;
+   *(int32 *)pKludgeStruct = sizeKludgeStruct;
+   HRESULT hr = mSoundDevice->GetCaps((LPDSCAPS)pKludgeStruct);
+   if (FAILED(hr))
+      return 0;
+   return hr;
 }
 
 STDMETHODIMP_(int32)
@@ -752,7 +789,7 @@ cDSndMixer::Have3DOcclusion(void)
    if (!g_occlusionChecked)
    {
       g_occlusionPresent = FALSE;
-      if (mpEAX && mEAXLevel > 1)
+      if (mpEAX)
       {
          mpEAX->QuerySupport(DSPROPSETID_EAX20_BufferProperties, 9, &support);
          if ((support & 3) == 3)
@@ -789,58 +826,26 @@ cDSndMixer::Set3DReverbSettings(ReverbSettings *pSettings)
    env = g_eaxReverbType[pSettings->type];
    if (pSettings->flags & kREVERB_FlagType)
    {
-      switch (mEAXLevel)
-      {
-         case 1:
-            res = mpEAX->Set(DSPROPSETID_EAX_ReverbProperties, 1, NULL, 0, &env, sizeof(env));
-            break;
-         case 2:
-            res = mpEAX->Set(DSPROPSETID_EAX20_ListenerProperties, 11, NULL, 0, &env, sizeof(env));
-            break;
-      }
+      res = mpEAX->Set(DSPROPSETID_EAX20_ListenerProperties, 11, NULL, 0, &env, sizeof(env));
       if (res < 0)
          return FALSE;
    }
    if (pSettings->flags & kREVERB_FlagLevel)
    {
-      switch (mEAXLevel)
-      {
-         case 1:
-            res = mpEAX->Set(DSPROPSETID_EAX_ReverbProperties, 2, NULL, 0, &pSettings->level, sizeof(float));
-            break;
-         case 2:
-            val = (long)((1.0 - pSettings->level) * -10000.0);
-            res = mpEAX->Set(DSPROPSETID_EAX20_ListenerProperties, 9, NULL, 0, &val, sizeof(val));
-            break;
-      }
+      val = (long)((1.0 - pSettings->level) * -10000.0);
+      res = mpEAX->Set(DSPROPSETID_EAX20_ListenerProperties, 9, NULL, 0, &val, sizeof(val));
       if (res < 0)
          return FALSE;
    }
    if (pSettings->flags & kREVERB_FlagDecay)
    {
-      switch (mEAXLevel)
-      {
-         case 1:
-            res = mpEAX->Set(DSPROPSETID_EAX_ReverbProperties, 3, NULL, 0, &pSettings->level, sizeof(float));
-            break;
-         case 2:
-            res = mpEAX->Set(DSPROPSETID_EAX20_ListenerProperties, 5, NULL, 0, &pSettings->decay, sizeof(float));
-            break;
-      }
+      res = mpEAX->Set(DSPROPSETID_EAX20_ListenerProperties, 5, NULL, 0, &pSettings->decay, sizeof(float));
       if (res < 0)
          return FALSE;
    }
    if (pSettings->flags & kREVERB_FlagDamping)
    {
-      switch (mEAXLevel)
-      {
-         case 1:
-            res = mpEAX->Set(DSPROPSETID_EAX_ReverbProperties, 4, NULL, 0, &pSettings->level, sizeof(float));
-            break;
-         case 2:
-            res = mpEAX->Set(DSPROPSETID_EAX20_ListenerProperties, 6, NULL, 0, &pSettings->damping, sizeof(float));
-            break;
-      }
+      res = mpEAX->Set(DSPROPSETID_EAX20_ListenerProperties, 6, NULL, 0, &pSettings->damping, sizeof(float));
       if (res < 0)
          return FALSE;
    }
@@ -925,13 +930,14 @@ cDSndMixer::Get3DReverbSettings(ReverbSettings *pSettings)
    return TRUE;
 }
 
-BOOL
+STDMETHODIMP_(BOOL)
 cDSndMixer::EAXInit(void)
 {
    WAVEFORMATEX fmt;
    DSBUFFERDESC db;
    DWORD support;
 
+   memset(&fmt, 0, sizeof(fmt));
    fmt.wFormatTag = WAVE_FORMAT_PCM;
    fmt.nChannels = 2;
    fmt.nSamplesPerSec = 22050;
@@ -941,7 +947,7 @@ cDSndMixer::EAXInit(void)
    fmt.cbSize = 0;
    support = 0;
 
-   cDSndMixer::EAXRelease();
+   EAXRelease();
 
    memset(&db, 0, sizeof(db));
    db.dwSize = sizeof(DSBUFFERDESC);
@@ -949,27 +955,28 @@ cDSndMixer::EAXInit(void)
    db.dwBufferBytes = 128;
    db.lpwfxFormat = &fmt;
 
-   if (mSoundDevice->CreateSoundBuffer(&db, &mpEAXDummyBuffer, NULL) == 0
-    && mpEAXDummyBuffer->QueryInterface(IID_IDirectSound3DBuffer, (void **)&mpEAXDummy3DBuffer) == 0
-    && mpEAXDummy3DBuffer->QueryInterface(IID_IKsPropertySet, (void **)&mpEAX) == 0)
+   if (mSoundDevice->CreateSoundBuffer(&db, &mpEAXDummyBuffer, NULL) != 0)
    {
-      mEAXLevel = 0;
-      if (mpEAX->QuerySupport(DSPROPSETID_EAX20_ListenerProperties, 1, &support) == 0 && (support & 3) == 3)
-      {
-         mEAXLevel = 2;
-         return TRUE;
-      }
-      if (mpEAX->QuerySupport(DSPROPSETID_EAX_ReverbProperties, 0, &support) == 0 && (support & 3) == 3)
-      {
-         mEAXLevel = 1;
-         return TRUE;
-      }
+      EAXRelease();
+      return FALSE;
    }
-   cDSndMixer::EAXRelease();
+   if (mpEAXDummyBuffer->QueryInterface(IID_IDirectSound3DBuffer, (void **)&mpEAXDummy3DBuffer) != 0)
+   {
+      EAXRelease();
+      return FALSE;
+   }
+   if (mpEAXDummy3DBuffer->QueryInterface(IID_IKsPropertySet, (void **)&mpEAX) != 0)
+   {
+      EAXRelease();
+      return FALSE;
+   }
+   if (mpEAX->QuerySupport(DSPROPSETID_EAX20_ListenerProperties, 1, &support) == 0 && (support & 3) == 3)
+      return TRUE;
+   EAXRelease();
    return FALSE;
 }
 
-void
+STDMETHODIMP_(void)
 cDSndMixer::EAXRelease(void)
 {
    ReverbSettings rs;
@@ -980,12 +987,10 @@ cDSndMixer::EAXRelease(void)
       rs.type = 0;
       rs.level = 0;
       Set3DReverbSettings(&rs);
-      mpEAX->Release();
+      SafeRelease(mpEAX);
    }
-   if (mpEAXDummy3DBuffer)
-      mpEAXDummy3DBuffer->Release();
-   if (mpEAXDummyBuffer)
-      mpEAXDummyBuffer->Release();
+   SafeRelease(mpEAXDummy3DBuffer);
+   SafeRelease(mpEAXDummyBuffer);
    mpEAX = NULL;
    mpEAXDummy3DBuffer = NULL;
    mpEAXDummyBuffer = NULL;
@@ -995,4 +1000,51 @@ BOOL
 cDSndMixer::EAXLevelSupported(void)
 {
    return mEAXLevel;
+}
+
+extern "C" const GUID g_SubFormatPCM = { 0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+
+const char *SndFillSpeakerFormat(int *pConfig, const WAVEFORMATEX *pSrc, sWaveFormatExtensible *pFmt)
+{
+   const char *pszName;
+
+   *pConfig = 0;
+   int n = 1;
+   config_get_value("snd_speaker_config", CONFIG_INT_TYPE, (config_valptr)pConfig, &n);
+   if (*pConfig == 3 || *pConfig < 2 || *pConfig > 10)
+   {
+      *pConfig = 0;
+      return NULL;
+   }
+   if (*pConfig == 0)
+   {
+      *pConfig = 0;
+      return NULL;
+   }
+
+   memcpy(pFmt, pSrc, sizeof(WAVEFORMATEX));
+   pFmt->Format.wFormatTag = 0xFFFE;
+   pFmt->Format.cbSize = sizeof(*pFmt);
+   pFmt->Samples.wValidBitsPerSample = 16;
+   pFmt->SubFormat = g_SubFormatPCM;
+   pFmt->dwChannelMask = kMaskStereo;
+   pFmt->Format.nChannels = 2;
+   pszName = "Stereo";
+
+   switch (*pConfig)
+   {
+      case kSpeakerMono:    pFmt->dwChannelMask = kMaskMono; pFmt->Format.nChannels = 1; pszName = "Mono"; break;
+      case kSpeakerStereo:  break;
+      case kSpeakerQuad:    pFmt->dwChannelMask = kMaskQuad; pFmt->Format.nChannels = 4; pszName = "Quadraphonic"; break;
+      case kSpeakerSurround:pFmt->dwChannelMask = kMaskSurround; pFmt->Format.nChannels = 4; pszName = "Surround"; break;
+      case kSpeaker51:      pFmt->dwChannelMask = kMask51; pFmt->Format.nChannels = 6; pszName = "5.1 Surround"; break;
+      case kSpeaker61:      pFmt->dwChannelMask = kMask61; pFmt->Format.nChannels = 7; pszName = "6.1 Surround"; break;
+      case kSpeaker71:      pFmt->dwChannelMask = kMask71; pFmt->Format.nChannels = 8; pszName = "7.1 Surround"; break;
+      case kSpeaker51Side:  pFmt->dwChannelMask = kMask51Side; pFmt->Format.nChannels = 6; pszName = "5.1 Surround (Side)"; break;
+      case kSpeaker71Wide:  pFmt->dwChannelMask = kMask71Wide; pFmt->Format.nChannels = 8; pszName = "7.1 Surround (Center L+R)"; break;
+      default:              *pConfig = 0; return NULL;
+   }
+   pFmt->Format.nBlockAlign = (WORD)(((pFmt->Format.wBitsPerSample + 7) >> 3) * pFmt->Format.nChannels);
+   pFmt->Format.nAvgBytesPerSec = pFmt->Format.nBlockAlign * pFmt->Format.nSamplesPerSec;
+   return pszName;
 }

@@ -6,3 +6,4 @@
 
 grs_bitmap* ResTgaReadImage(IStoreStream* pStream, IResMemOverride* pResMem);
 void* ResTgaReadPalette(IStoreStream* pStream, IResMemOverride* pResMem);
+uint* ResImagePal24To32(uchar* pPal, int nColors);

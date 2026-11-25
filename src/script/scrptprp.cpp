@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/script/scrptprp.cpp,v 1.25 1999/05/19 16:12:30 mahk Exp $
 #include <scrptapi.h>
 #include <scrptprp.h>
@@ -44,6 +43,7 @@
 // For script datapath
 #include <datapath.h>
 #include <config.h>
+#include <dbfile.h>
 
 // Command stuff
 #include <ctype.h>
@@ -55,6 +55,12 @@
 
 // must be last header
 #include <dbmem.h>
+
+template <>
+void cSimpleDList<cScriptProp::sModule>::Prepend(const cScriptProp::sModule &e)
+{
+   cParent::Append(new cNode(e));
+}
 
 ////////////////////////////////////////////////////////////
 // SCRIPT PROPERTY
@@ -155,12 +161,26 @@ HRESULT cScriptProp::AddModule(const char* name)
 
 ////////////////////////////////////////
 
-void cScriptProp::DropModule(const char* name)
+BOOL ScriptPropEnsureModule(const char *name)
+{
+   if (!name || !*name)
+      return FALSE;
+   for (cScriptProp::cModuleSet::cIter iter = cScriptProp::TheProp->Modules(); !iter.Done(); iter.Next())
+      if (!_stricmp(iter.Value().name, name))
+         return TRUE;
+   if (SUCCEEDED(cScriptProp::TheProp->AddModule(name)))
+      return TRUE;
+   return FALSE;
+}
+
+////////////////////////////////////////
+
+BOOL cScriptProp::DropModule(const char* name)
 {
    sModule mod(name);
    mModules.RemoveElem(mod);
 
-   mpScriptMan->RemoveModule(mod);
+   return !mpScriptMan->RemoveModule(mod);
 }
 
 ////////////////////////////////////////
@@ -211,6 +231,7 @@ void cScriptProp::LoadModules(ITagFile* file)
          mpScriptMan->AddModule(mod);
       }
       cleanup_file(file);
+      dbPatchRequestScripts();
    }
 }
 
@@ -324,8 +345,11 @@ static sFileMenuFilter scr_file_filters[] =
 // filename (also clobbers trailing whitespace)
 static void prune_path(char *str)
 {
+   if (!str || !*str)
+      return;
+
    int length = strlen(str);
-   for (char* s = str + length - 1; s >= str && isspace(*s); s--)
+   for (char* s = str + length - 1; s >= str && isspace((uchar)*s); s--)
       *s = '\0';
 
    int search = length - 1;
@@ -344,7 +368,7 @@ static char _fname_buf[256]="";
 static char *get_real_fname(char *str, eFileMenuMode fMode)
 {
   if (str != NULL)
-      while (isspace(*str)) str++;
+      while (isspace((uchar)*str)) str++;
 
 #ifdef DIALOG
    if (str == NULL || *str == '\0')
@@ -379,13 +403,20 @@ static void script_drop(char* arg)
    if (arg && *arg) 
    {
       prune_path(arg);
-      cScriptProp::TheProp->DropModule(arg);
-      Status ("Module dropped.");
+      if (cScriptProp::TheProp->DropModule(arg))
+      {
+         cScriptProp::TheProp->DropModule(arg);
+         Status ("Module dropped.");
+         return;
+      }
    } 
    else 
    {
       if (PickAndDropScript())
+      {
          Status ("Module dropped.");
+         return;
+      }
    } 
    Status ("No script modules dropped.");
 }

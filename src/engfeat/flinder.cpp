@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ////////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/engfeat/flinder.cpp,v 1.2 1999/04/28 13:49:42 XEMU Exp $
 
@@ -113,19 +112,10 @@ void CreateFlinders(ObjID victim, ObjID flinder, int count, BOOL scatter, float 
          }
          else
          {
-            int contact_count;
+            Location hit;
 
-            if ((contact_count = SphrSpherecastStatic(&start, &end, pDimsProp->radius[0], 0)) > 0)
-            {
-               sSphrContact *pContact = &gaSphrContact[0];
-               for (j=1; j<contact_count; j++)
-               {
-                  if (gaSphrContact[j].time < pContact->time)
-                     pContact = &gaSphrContact[j];
-               }
-
-               mx_interpolate_vec(&flinder_loc, &start.vec, &pContact->point_on_ray, 0.95);
-            }
+            if (!SphrRaycast(&start, &end, &hit, NULL, NULL, NULL, pDimsProp->radius[0]))
+               mx_interpolate_vec(&flinder_loc, &start.vec, &hit.vec, 0.95);
             else
                flinder_loc = end.vec;
          }

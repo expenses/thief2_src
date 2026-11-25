@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/ui/uianim.h,v 1.2 1998/11/04 22:39:17 jaemz Exp $
 
 // this is for little anims on the screen that
@@ -53,7 +52,7 @@ public:
 protected:
    // You can basically use this all by itself
    // This does all the real work.
-   void InitUI();
+   void InitUI(const char *pal = NULL);
    void TermUI();
    void OnLoopMsg(eLoopMessage msg, tLoopMessageData data);
 private:

@@ -10,6 +10,7 @@
 class cLoopClientDescTable : public cGuidHashSet<const sLoopClientDesc*>
 {
 public:
+	~cLoopClientDescTable() {}
 	tHashSetKey GetKey(tHashSetNode node) const;
 };
 

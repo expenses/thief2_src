@@ -17,6 +17,7 @@ EXTERN IInputBinder *g_pInputBinder;
 EXTERN void InitIBVars ();
 EXTERN void InstallIBHandler (ulong context, ulong events, BOOL poll); 
 EXTERN void RemoveIBHandler ();
+EXTERN void InputBinderOnActivate (BOOL fActive);
 
 EXTERN void SetGameIBVarsFunc (void (*)());
 

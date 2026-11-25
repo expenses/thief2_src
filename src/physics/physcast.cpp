@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/physcast.cpp,v 1.13 2000/03/01 16:23:38 toml Exp $
 //
@@ -33,6 +32,7 @@
 #include <phref.h>
 #include <phutils.h>
 
+#include <sphrcst.h>
 #include <physcast.h>
 #include <memall.h>
 #include <dbmem.h>   // must be last header! 
@@ -50,7 +50,7 @@ static BOOL m_spew;
 ////////////////////////////////////////
 
 void GatherPhysObjs(cPhysModel **pModelList, int *nModels, 
-                    Location &start, Location &end, int filter);
+                    Location &start, Location &end, int filter, mxs_real radius);
 
 BOOL RaycastVsSphere(cPhysModel *pModel, int submod, const mxs_vector &start, const mxs_vector &end, 
                      mxs_real radius, mxs_vector *hit, mxs_real* hit_time);
@@ -58,6 +58,9 @@ BOOL RaycastVsSphereHat(cPhysModel *pModel, const mxs_vector &start, const mxs_v
                         mxs_real radius, mxs_vector *hit, mxs_real* hit_time);
 BOOL RaycastVsOBB(cPhysModel *pModel, const mxs_vector &start, const mxs_vector &end, 
                   mxs_real radius, mxs_vector *hit, mxs_real* hit_time);
+BOOL RaycastVsOBB(cPhysModel *pModel, const mxs_vector &start, const mxs_vector &end, 
+                  mxs_real radius, mxs_vector *hit, mxs_real *hit_time,
+                  mxs_vector *hit_normal, const mxs_vector *inside_normal);
 
 ////////////////////////////////////////
 
@@ -141,12 +144,12 @@ int PhysRaycast(Location &start, Location &end, Location *hit, ObjID *hit_obj, m
 
          if (PortalRaycastCell != -1)
          {
-            ubyte texture = WR_CELL(PortalRaycastCell)->render_list[PortalRaycastFindPolygon()].texture_id;
+            ushort texture = WR_CELL(PortalRaycastCell)->render_list[PortalRaycastFindPolygon()].texture_id;
             min_hit_obj = GetTextureObj(texture);
           
             used_end = l_hit;
 
-            hit_time_modifier = sqrt(mx_dist2_vec(&start.vec, &used_end.vec) / mx_dist2_vec(&start.vec, &end.vec)); 
+            hit_time_modifier = min_hit_time; 
          }
          else
             min_hit_obj = OBJ_NULL;
@@ -159,7 +162,7 @@ int PhysRaycast(Location &start, Location &end, Location *hit, ObjID *hit_obj, m
    #endif
 
    // Gather the physics objects to cast against
-   GatherPhysObjs(pModelList, &nModels, start, used_end, filter);
+   GatherPhysObjs(pModelList, &nModels, start, used_end, filter, 0.0);
 
    #ifdef PROFILE_MORE
    TIMER_MarkStop(PR_Gather);
@@ -439,10 +442,7 @@ BOOL RaycastVsOBB(cPhysModel *pModel, const mxs_vector &start, const mxs_vector 
 
       // We can ignore the whole OBB if we're outside any one side.
       if ((start_dist >= -0.0001) && (end_dist >= -0.0001)) 
-      {
-         max_entry_time = -1.0;
-         break;
-      }
+         return FALSE;
 
       // Find time along line where intersection happens
       cur_time = start_dist / (start_dist - end_dist);
@@ -484,13 +484,109 @@ BOOL RaycastVsOBB(cPhysModel *pModel, const mxs_vector &start, const mxs_vector 
 
 ////////////////////////////////////////
 
+BOOL RaycastVsOBB(cPhysModel *pModel, const mxs_vector &start, const mxs_vector &end, 
+                  mxs_real radius, mxs_vector *hit, mxs_real *hit_time,
+                  mxs_vector *hit_normal, const mxs_vector *inside_normal)
+{
+   // Do an early out to see if we're even within range
+   mxs_vector delta;
+   mxs_real   bounding_radius;
+   mxs_real   eo_hit_time;
+   BOOL       eo;
+
+#if 1
+   mxs_vector edge_len = ((cPhysOBBModel *)pModel)->GetEdgeLengths();
+   bounding_radius = edge_len.x + edge_len.y + edge_len.z;
+#else
+   bounding_radius = mx_mag_vec(&((cPhysOBBModel *)pModel)->GetEdgeLengths());
+#endif
+   mx_sub_vec(&delta, &end, &start);
+
+   eo = !PhysSolveLnPtDist(&start, &delta, &pModel->GetLocationVec(), bounding_radius + radius, 1.0, &eo_hit_time);
+
+   if (eo || (eo_hit_time > 1.0))
+      return FALSE;
+   
+   mxs_vector start_norm_list[6];
+   mxs_vector end_norm_list[6];
+   mxs_real   start_d_list[6];
+   mxs_real   end_d_list[6];
+
+   mxs_real   max_entry_time = -1000000.0;
+   mxs_real   min_exit_time =   1000000.0;
+   mxs_real   cur_time;
+   int        entry_face;
+
+   ((cPhysOBBModel *)pModel)->GetNormals(start_norm_list, end_norm_list);
+   ((cPhysOBBModel *)pModel)->GetConstants(start_d_list, start_norm_list, end_d_list, end_norm_list);
+
+   int inside_count = 0;
+
+   for (int i=0; i<6; i++)
+   {
+      mxs_real start_dist = mx_dot_vec(&start_norm_list[i], &start) - start_d_list[i] - radius;
+      mxs_real end_dist = mx_dot_vec(&start_norm_list[i], &end) - start_d_list[i] - radius;
+
+      if (start_dist <= 0.0001)
+         inside_count++;
+
+      // We can ignore this face if we're completely inside it.
+      if ((start_dist <= 0.0001) && (end_dist <= 0.0001))
+         continue;
+
+      // We can ignore the whole OBB if we're outside any one side.
+      if ((start_dist >= -0.0001) && (end_dist >= -0.0001)) 
+         return FALSE;
+
+      // Find time along line where intersection happens
+      cur_time = start_dist / (start_dist - end_dist);
+
+      // Are we entering the OBB at this face, or exiting it?
+      if (start_dist > 0.0)  
+      {
+         if (cur_time > max_entry_time)
+         {
+            max_entry_time = cur_time;
+            entry_face = i;
+         }
+      }
+      else
+      {
+         if (cur_time < min_exit_time)
+            min_exit_time = cur_time;
+      }
+   }
+
+   if (inside_count == 6)
+   {
+      mx_copy_vec(hit, &start);
+      *hit_time = 0;
+      *hit_normal = *inside_normal;
+      
+      return TRUE;
+   }
+
+   if ((max_entry_time > 0) && (min_exit_time > max_entry_time))
+   {
+      mx_scale_add_vec(hit, &start, &delta, max_entry_time);
+      *hit_time = max_entry_time;
+      *hit_normal = start_norm_list[entry_face];
+
+      return TRUE;
+   }
+   else
+      return FALSE;
+}
+
+////////////////////////////////////////
+
 #define OBJ_WAS_ADDED(x)  (obj_added[(x) >> 3] & (1 << ((x) & 0x0007)))
 #define SET_OBJ_ADDED(x)  (obj_added[(x) >> 3] |= (1 << ((x) & 0x0007)))
 
 static bool obj_added[MAX_PHYSCAST_OBJIDS / 8];
 
 void GatherPhysObjs(cPhysModel **pModelList, int *nModels, 
-                    Location &start, Location &end, int filter)
+                    Location &start, Location &end, int filter, mxs_real radius)
 {
    int cell_list[MAX_PHYSCAST_CELLS];
    int num_cells;
@@ -500,6 +596,9 @@ void GatherPhysObjs(cPhysModel **pModelList, int *nModels,
    mxs_vector max;
 
    Assert_(gMaxObjID < MAX_PHYSCAST_OBJIDS);
+
+   if (!(filter & (kCollideAllPhys | kInsideOBB)))
+      return;
 
    // Blast our obj_added array
    memset(obj_added, 0, sizeof(bool) * MAX_PHYSCAST_OBJIDS / 8);
@@ -518,6 +617,11 @@ void GatherPhysObjs(cPhysModel **pModelList, int *nModels,
          max.el[i] = end.vec.el[i];
       }
    }
+
+   for (i=0; i<3; i++)
+      min.el[i] -= radius;
+   for (i=0; i<3; i++)
+      max.el[i] += radius;
 
    // Gather cells intersecting our bbox
    num_cells = PortalCellsInArea(cell_list, MAX_PHYSCAST_CELLS, &min, &max, &start);
@@ -630,6 +734,182 @@ void PhysRaycastSetObjlist(ObjID *obj_list, int num_objects)
    {
       gObjListLookup[gObjList[i]] = TRUE;
    }
+}
+
+////////////////////////////////////////
+
+int PhysRaycastEx(Location &start, Location &end, Location *hit, mxs_real *hit_time, ObjID *hit_obj,
+                  mxs_vector *hit_normal, mxs_real radius, int filter)
+{
+   cPhysModel *pModelList[MAX_PHYSCAST_OBJS];
+   int         nModels = 0;
+   int i, j;
+
+   mxs_vector min_hit;
+   mxs_real   min_hit_time = -1.0;
+   int        min_hit_type;
+   ObjID      min_hit_obj;
+   mxs_vector min_hit_normal;
+
+   mxs_vector cur_hit;
+   mxs_real   cur_hit_time;
+   mxs_vector cur_hit_normal;
+   mxs_vector cast_normal;
+
+   mxs_real   hit_time_modifier = 1.0;
+   Location   used_end = end;
+
+   if (CellFromLoc(&start) == CELL_INVALID)
+   {
+      if (hit)
+      {
+         mx_zero_vec(&hit->vec);
+         hit->cell = hit->hint = CELL_INVALID;
+      }
+      if (hit_obj)
+         *hit_obj = OBJ_NULL;
+      return kCollideInvalid;
+   }
+
+   // Do the terrain cast if we're set to
+   if (filter & kCollideTerrain)
+   {
+      Location l_hit;
+      int      polygon;
+
+      if (!SphrRaycast(&start, &end, &l_hit, &min_hit_time, &polygon, hit_normal ? &cur_hit_normal : NULL, radius))
+      {
+         min_hit = l_hit.vec;
+         min_hit_type = kCollideTerrain;
+         ushort texture = WR_CELL(l_hit.hint)->render_list[polygon].texture_id;
+         min_hit_obj = GetTextureObj(texture);
+         hit_time_modifier = min_hit_time;
+         min_hit_normal = cur_hit_normal;
+         used_end = l_hit;
+      }
+   }
+
+   // Gather the physics objects to cast against
+   GatherPhysObjs(pModelList, &nModels, start, used_end, filter, radius);
+
+   if (nModels)
+   {
+      mxs_real len;
+
+      mx_sub_vec(&cast_normal, &start.vec, &end.vec);
+      len = mx_mag_vec(&cast_normal);
+      if (0.000001 < len)
+         mx_scaleeq_vec(&cast_normal, 1.0 / len);
+      else
+         mx_mk_vec(&cast_normal, 0, 0, 1);
+   }
+
+   for (i=0; i<nModels; i++)
+   {
+      if (min_hit_time == 0)
+         break;
+
+      switch (pModelList[i]->GetType(0))
+      {
+         case kPMT_Sphere:
+         {
+            for (j=0; j<pModelList[i]->NumSubModels(); j++)
+            {
+               if (pModelList[i]->GetType(j) != kPMT_Sphere)
+                  continue;
+
+               if (RaycastVsSphere(pModelList[i], j, start.vec, used_end.vec, radius, &cur_hit, &cur_hit_time))
+               {
+                  cur_hit_time *= hit_time_modifier;
+                  if ((cur_hit_time < min_hit_time) || (min_hit_time < 0))
+                  {
+                     min_hit = cur_hit;
+                     min_hit_obj = pModelList[i]->GetObjID();
+                     min_hit_type = kCollideSphere;
+                     min_hit_normal = cast_normal;
+                     min_hit_time = cur_hit_time;
+                  }
+               }
+            }
+            break;
+         }
+
+         case kPMT_OBB:
+         {
+            if (RaycastVsOBB(pModelList[i], start.vec, used_end.vec, radius, &cur_hit, &cur_hit_time,
+                             &cur_hit_normal, &cast_normal))
+            {
+               if (cur_hit_time == 0)
+               {
+                  if (filter & kInsideOBB)
+                  {
+                     min_hit_time = cur_hit_time;
+                     min_hit = cur_hit;
+                     min_hit_obj = pModelList[i]->GetObjID();
+                     min_hit_type = kInsideOBB;
+                     min_hit_normal = cur_hit_normal;
+                  }
+               }
+               else
+               {
+                  cur_hit_time *= hit_time_modifier;
+                  if ((cur_hit_time < min_hit_time) || (min_hit_time < 0))
+                  {
+                     min_hit = cur_hit;
+                     min_hit_obj = pModelList[i]->GetObjID();
+                     min_hit_type = kCollideOBB;
+                     min_hit_normal = cur_hit_normal;
+                     min_hit_time = cur_hit_time;
+                  }
+               }
+            }
+            break;
+         }
+
+         case kPMT_SphereHat:
+         {
+            if (RaycastVsSphereHat(pModelList[i], start.vec, used_end.vec, radius, &cur_hit, &cur_hit_time))
+            {
+               cur_hit_time *= hit_time_modifier;
+               if ((cur_hit_time < min_hit_time) || (min_hit_time < 0))
+               {
+                  min_hit = cur_hit;
+                  min_hit_obj = pModelList[i]->GetObjID();
+                  min_hit_type = kCollideSphereHat;
+                  min_hit_normal = cast_normal;
+                  min_hit_time = cur_hit_time;
+               }
+            }
+            break;
+         }
+      }
+   }
+
+   if (min_hit_time >= 0)
+   {
+      if (hit_time)
+         *hit_time = min_hit_time;
+      if (hit)
+      {
+         hit->vec = min_hit;
+         hit->cell = hit->hint = CELL_INVALID;
+      }
+      if (hit_obj)
+         *hit_obj = min_hit_obj;
+      if (hit_normal)
+         *hit_normal = min_hit_normal;
+
+      return min_hit_type;
+   }
+
+   if (hit)
+   {
+      mx_zero_vec(&hit->vec);
+      hit->cell = hit->hint = CELL_INVALID;
+   }
+   if (hit_obj)
+      *hit_obj = OBJ_NULL;
+   return kCollideNone;
 }
 
 void PhysRaycastClearObjlist()

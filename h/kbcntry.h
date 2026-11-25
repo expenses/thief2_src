@@ -16,8 +16,9 @@ enum {
    KBC_CNTRY
 };
 
-bool kb_set_country(uchar country);
+bool kb_set_country(uint country);
 uchar kb_get_country(void);
+struct sKbLayout *kb_find_layout(uint id);
 
 // Returns the us ascii equivalent of a given
 // key.  

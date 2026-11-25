@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phmods.h,v 1.14 2000/01/29 13:32:55 adurant Exp $
 //
@@ -104,6 +103,7 @@ public:
    // Add to active, moving list
    //
    void AddToMoving(cPhysModel * pModel);
+   void AddToMovingBack(cPhysModel * pModel);
 
    ////////////////////////////////////
    //

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ////////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/render/pgrpprop.cpp,v 1.27 2000/02/20 11:57:19 adurant Exp $
 //
@@ -50,11 +49,17 @@
 
 #include <rendprop.h>
 #include <creature.h>
+#include <creatapi.h>
 #include <crjoint.h>
 #include <pgroup.h>
 #include <pgrpprop.h>
 #include <objedit.h>
 #include <physapi.h>
+#include <litprop.h>
+#include <dev2d.h>
+#include <r3d.h>
+#include <objshape.h>
+#include <math.h>
 
 #include <simtime.h>
 #include <mprintf.h>
@@ -68,6 +73,17 @@ static IPGroupLaunchInfoProperty *particle_launch_info_prop = NULL;
 static ITrait *attach_inv_trait = NULL;
 static IRelation *particle_attach_rel=NULL;
 static IRelation *attach_inv_rel = NULL; 
+static ITrait *detail_attach_inv_trait = NULL;
+IRelation *detail_attach_rel = NULL;
+static IRelation *detail_attach_inv_rel = NULL;
+
+ulong detail_attach_objs[kDetailAttachBitsetSize];
+ulong detail_decal_objs[kDetailAttachBitsetSize];
+
+extern IBoolProperty *RefProp;
+
+static void DetailAttachInit(void);
+static void DetailAttachTerm(void);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -83,6 +99,8 @@ struct sOpsParticleGroup : public ParticleGroup
       pl.location = NULL;
       pl.velocity = NULL;
       pl.time_info = NULL;
+      pl.nd_data4 = NULL;
+      pl.nd_data1 = NULL;
 
       return *this;
    }
@@ -97,14 +115,19 @@ struct sOpsParticleGroup : public ParticleGroup
       pl.location = NULL;
       pl.velocity = NULL;
       pl.time_info = NULL;
+      pl.nd_data4 = NULL;
+      pl.nd_data1 = NULL;
 
    }
 };
 
+EXTERN BOOL g_bDark1;
+EXTERN BOOL g_bLegacyForceMatchUnrefs;
+
 class cParticleGroupOps : public cClassDataOps<sOpsParticleGroup> 
 { 
 public:
-   STDMETHOD_(int, Version)() { return 1006; };
+   STDMETHOD_(int, Version)() { return 1008; };
 };
 
 class cParticleGroupStore : public cHashPropertyStore<cParticleGroupOps>
@@ -128,7 +151,10 @@ class cParticleGroupStore : public cHashPropertyStore<cParticleGroupOps>
       file->Read(&pg->e, sizeof(int));
 
       file->Read(&pg->n, sizeof(int));
-      file->Read(&pg->pl, sizeof(ParticleList));
+      if (version >= 1007)
+         file->Read(&pg->pl, sizeof(ParticleList));
+      else
+         file->Read(&pg->pl, offsetof(ParticleList, nd_data4));
       file->Read(&pg->velocity, sizeof(mxs_vector));
       file->Read(&pg->gravity, sizeof(mxs_vector));
 
@@ -269,7 +295,23 @@ class cParticleGroupStore : public cHashPropertyStore<cParticleGroupOps>
 	  if (version >= 1006)
 		  file->Read(&pg->force_match_unrefs, sizeof(BOOL));
 	  else
-		  pg->force_match_unrefs = FALSE;  //safe.
+		  pg->force_match_unrefs = g_bDark1 ? g_bLegacyForceMatchUnrefs : FALSE;
+
+      if (version >= 1007)
+      {
+         file->Read(&pg->bm_rot, sizeof(mxs_vector));
+         file->Read(&pg->bm_ani_frame_time, sizeof(fix));
+         file->Read(&pg->bm_flags, sizeof(uint));
+         file->Read(&pg->bm_birth_time, sizeof(fix));
+         file->Read(&pg->bm_grow_speed, sizeof(float));
+         file->Read(&pg->bm_reserved, sizeof(int));
+         if (version >= 1008)
+         {
+            file->Read(&pg->bm_rgb[0], sizeof(ulong));
+            file->Read(&pg->bm_rgb[1], sizeof(ulong));
+            file->Read(&pg->bm_rgb[2], sizeof(ulong));
+         }
+      }
 
       // clear out any stale, saved pointers and state
       pg->pl.location = NULL;
@@ -278,6 +320,8 @@ class cParticleGroupStore : public cHashPropertyStore<cParticleGroupOps>
       pg->pl.cell = NULL;
       pg->free_locs = FALSE;
       pg->sort_lists = NULL;
+      pg->pl.nd_data4 = NULL;
+      pg->pl.nd_data1 = NULL;
 
       Set(obj,dat);
 
@@ -397,6 +441,18 @@ char *anim_type_strings[] =
 // macro to make the sdesc field descriptors fit on one line
 #define FL(a)  FieldLocation(ParticleGroup, a)
 
+static char *bm_disk_flag_names[] =
+{
+   "Use Lighting",
+   "Fade-in at Birth",
+   "Grow-in at Birth",
+   "Random Start Frame",
+   "Play Ani Once",
+   "Use RGB Colors",
+   "Fade RGB->2nd",
+   "Fade RGB->2nd->3rd",
+};
+
 static sFieldDesc particle_group_fields [] =
 {
    { "Active", kFieldTypeBool, FL(active), },
@@ -438,6 +494,15 @@ static sFieldDesc particle_group_fields [] =
    { "launch period",            kFieldTypeFix,    FL(launch_period) },
    { "animation offset ms",      kFieldTypeInt,    FL(ms_offset) },
    { "Group-scale velocity",     kFieldTypeFloat,  FL(scale_vel) },
+
+   { "bm-disk flags",            kFieldTypeBits,   FL(bm_flags), kFieldFlagUnsigned, 0, 8, 8, bm_disk_flag_names },
+   { "bm-disk birth time",       kFieldTypeFix,    FL(bm_birth_time) },
+   { "bm-disk rot (vel, offs, rand)", kFieldTypeVector, FL(bm_rot) },
+   { "bm-disk ani frame time",   kFieldTypeFix,    FL(bm_ani_frame_time) },
+   { "bm-disk grow speed",       kFieldTypeFloat,  FL(bm_grow_speed) },
+   { "bm-disk rgb",              kFieldTypeRGBA,   FL(bm_rgb[0]) },
+   { "bm-disk 2nd rgb",          kFieldTypeRGBA,   FL(bm_rgb[1]) },
+   { "bm-disk 3rd rgb",          kFieldTypeRGBA,   FL(bm_rgb[2]) },
 
    { "always simulate (slow)",     kFieldTypeBool, FL(always_simulate) },
    { "always simulate group",      kFieldTypeBool, FL(always_simulate_group) },
@@ -488,8 +553,8 @@ STDMETHODIMP cPGroupLaunchInfoOps::Read(sDatum *pdat, IDataOpsFile *file, int ve
    file->Read(&launch_info->min_time, sizeof(mxs_real));
    file->Read(&launch_info->max_time, sizeof(mxs_real));
 
-   file->Read(&launch_info->vel_unrotated, sizeof(bool));
-   file->Read(&launch_info->loc_unrotated, sizeof(bool));
+   file->Read(&launch_info->vel_unrotated, sizeof(BOOL));
+   file->Read(&launch_info->loc_unrotated, sizeof(BOOL));
 
    file->Read(launch_info->start_loc_bbox, sizeof(fix) * 2 * 3);
    file->Read(launch_info->start_vel_bbox, sizeof(fix) * 2 * 3);
@@ -547,7 +612,7 @@ public:
          launch_info->radius[1] = float_to_fix(launch_info->max_radius);
 
          // Point our particle group at us, just in case the pointer has gone stale
-         ParticleGroup *pgroup;
+         ParticleGroup *pgroup = NULL;
 
          if (particle_group_prop && (particle_group_prop->Get(obj, &pgroup)))
          {
@@ -632,6 +697,44 @@ static sFieldDesc particle_attach_data_fields[] =
 
 static sStructDesc particle_attach_sdesc = StructDescBuild(sParticleAttachLinkData, kStructFlagNone, particle_attach_data_fields);
 
+const char *detail_attach_type[] =
+{
+   "Object",
+   "Vhot",
+   "Joint",
+   "Submodel",
+   "Subobject",
+   "Transparent Decal"
+};
+
+const char *detail_attach_flag_names[] =
+{
+   "No Auto-Delete",
+   "No Joint Rot"
+};
+
+static sRelationDesc detail_attach_desc =
+{
+   LINK_DETAIL_ATTACHMENT_NAME,
+   0,
+};
+
+static sRelationDataDesc detail_attach_ddesc = LINK_DATA_DESC_FLAGS(sDetailAttachLinkData, kRelationDataAutoCreate);
+
+static sFieldDesc detail_attach_data_fields[] =
+{
+   {"Type",             kFieldTypeEnum,   FieldLocation(sDetailAttachLinkData, type),              kFieldFlagUnsigned, 0, 6, 6, detail_attach_type},
+   {"vhot/sub #",       kFieldTypeInt,    FieldLocation(sDetailAttachLinkData, vhot_or_sub),       kFieldFlagUnsigned},
+   {"joint",            kFieldTypeEnum,   FieldLocation(sDetailAttachLinkData, joint),             kFieldFlagUnsigned, 0, 22, 22, g_pJointNames},
+   {"rel pos",          kFieldTypeVector, FieldLocation(sDetailAttachLinkData, rel_pos),           kFieldFlagNone},
+   {"rel rot",          kFieldTypeAngVec, FieldLocation(sDetailAttachLinkData, rel_rot),           kFieldFlagNone},
+   {"decal plane norm", kFieldTypeInt,    FieldLocation(sDetailAttachLinkData, decal_plane_norm),  kFieldFlagUnsigned | kFieldFlagHex | kFieldFlagRGB},
+   {"decal plane dist", kFieldTypeFloat,  FieldLocation(sDetailAttachLinkData, decal_plane_dist),  kFieldFlagNone},
+   {"Flags",            kFieldTypeBits,   FieldLocation(sDetailAttachLinkData, flags),             kFieldFlagNone, 0, 2, 2, detail_attach_flag_names}
+};
+
+static sStructDesc detail_attach_sdesc = StructDescBuild(sDetailAttachLinkData, kStructFlagNone, detail_attach_data_fields);
+
 #define ATTACH_QUERY_CASES  (kQCaseSetSourceKnown|kQCaseSetDestKnown)
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -684,6 +787,8 @@ static void LGAPI pgroup_listener(sPropertyListenMsg *msg, PropListenerData data
    }
 }
 
+static BOOL getLinkAttachmentLocation(ObjID obj2, sParticleAttachLinkData *data, Location *loc);
+
 static void LGAPI link_listener(sRelationListenMsg *msg, RelationListenerData dummy)
 {
    if (msg->type & kListenLinkDeath)
@@ -706,12 +811,20 @@ static void LGAPI link_listener(sRelationListenMsg *msg, RelationListenerData du
    {
       if (OBJ_IS_CONCRETE(msg->link.source) && OBJ_IS_CONCRETE(msg->link.dest))
       {
-         ObjPosUpdate(msg->link.source, &ObjPosGet(msg->link.dest)->loc.vec, &ObjPosGet(msg->link.dest)->fac);
-         // If somebody is trying to attach us to a joint of something that isn't a creature, then slam the
-         // attachment type to object.
-         sParticleAttachLinkData* pData = (sParticleAttachLinkData *)(particle_attach_rel->GetData(msg->id));
-         if ((pData->type == kPAT_joint) && !CreatureFromObj(msg->link.dest))
+         sParticleAttachLinkData *pData = (sParticleAttachLinkData *)(particle_attach_rel->GetData(msg->id));
+         if (pData && (pData->type == kPAT_joint) && !CreatureGetMotorInterface(msg->link.dest))
             pData->type = kPAT_object;
+
+         ObjPos *pos = ObjPosGet(msg->link.dest);
+         if (pos)
+         {
+            Location loc;
+            if (pData && pData->type != kPAT_object && ObjGetParticleGroup(msg->link.source)
+                && getLinkAttachmentLocation(msg->link.dest, pData, &loc))
+               ObjPosUpdate(msg->link.source, &loc.vec, &pos->fac);
+            else
+               ObjPosUpdate(msg->link.source, &pos->loc.vec, &pos->fac);
+         }
       }
    }
 
@@ -719,7 +832,29 @@ static void LGAPI link_listener(sRelationListenMsg *msg, RelationListenerData du
    {
       ParticleGroup *pg = ObjGetParticleGroup(msg->link.source);
       if (pg)
+      {
          pg->attach_obj = msg->link.dest;
+         if ((msg->type & kListenLinkModify) && OBJ_IS_CONCRETE(msg->link.source) && OBJ_IS_CONCRETE(msg->link.dest))
+         {
+            ObjPos *pos = ObjPosGet(msg->link.dest);
+            if (pos)
+            {
+               sParticleAttachLinkData *pData = (sParticleAttachLinkData *)(particle_attach_rel->GetData(msg->id));
+               Location loc;
+               BOOL bLoc = FALSE;
+               if (pData)
+               {
+                  if ((pData->type == kPAT_joint) && !CreatureGetMotorInterface(msg->link.dest))
+                     pData->type = kPAT_object;
+                  bLoc = getLinkAttachmentLocation(msg->link.dest, pData, &loc);
+               }
+               if (bLoc)
+                  ObjPosUpdate(msg->link.source, &loc.vec, &pos->fac);
+               else
+                  ObjPosUpdate(msg->link.source, &pos->loc.vec, &pos->fac);
+            }
+         }
+      }
    }
 }
 
@@ -814,25 +949,13 @@ void ParticleGroupRefreshLinks()
 
 EXTERN void FindVhotLocation(mxs_vector *offset, ObjID obj, int vhot);
 
-static BOOL getAttachmentLocation(Location *loc, ParticleGroup *pg)
+static BOOL getLinkAttachmentLocation(ObjID obj2, sParticleAttachLinkData *data, Location *loc)
 {
-   if (pg == NULL)
-   {
-      mx_zero_vec(&loc->vec);
-      return FALSE;
-   }
-
-   sParticleAttachLinkData *data;
-   ObjID obj2;
-
-   ObjGetParticleAttachment(pg->obj, &obj2, &data);
-
-   if (obj2 == OBJ_NULL) return FALSE;
-
    switch (data->type)
    {
       case kPAT_object:
       {
+use_object:
          ObjPos *pos2 = ObjPosGet(obj2);
          if (pos2 == NULL) return FALSE;
          *loc = pos2->loc;
@@ -841,15 +964,26 @@ static BOOL getAttachmentLocation(Location *loc, ParticleGroup *pg)
 
       case kPAT_vhot:
       {
-         loc->vec.x = loc->vec.y = loc->vec.z = 0;
-         FindVhotLocation(&loc->vec, obj2, data->vhot);
+         if (grd_canvas == NULL || r3d_state.cur_con != NULL)
+         {
+            mxs_trans trans;
+
+            if (!ObjGetVhotTrans(&trans, obj2, data->vhot, TRUE))
+               goto use_object;
+            loc->vec = trans.vec;
+         }
+         else
+         {
+            loc->vec.x = loc->vec.y = loc->vec.z = 0;
+            FindVhotLocation(&loc->vec, obj2, data->vhot);
+         }
          UpdateChangedLocation(loc);
          break;
       }
 
       case kPAT_joint:
       {
-         GetCreatureJointPosC(obj2, data->joint, &loc->vec);
+         loc->vec = GetCreatureJointPos(obj2, data->joint);
          UpdateChangedLocation(loc);
          break;
       }
@@ -864,10 +998,28 @@ static BOOL getAttachmentLocation(Location *loc, ParticleGroup *pg)
       default:
       {
          Warning(("Unkown particle group attachment type: %d\n", data->type));
-         break;
+         return FALSE;
       }
    }
    return TRUE;
+}
+
+static __forceinline BOOL getAttachmentLocation(Location *loc, ParticleGroup *pg)
+{
+   if (pg == NULL)
+   {
+      mx_zero_vec(&loc->vec);
+      return FALSE;
+   }
+
+   sParticleAttachLinkData *data;
+   ObjID obj2;
+
+   ObjGetParticleAttachment(pg->obj, &obj2, &data);
+
+   if (obj2 == OBJ_NULL) return FALSE;
+
+   return getLinkAttachmentLocation(obj2, data, loc);
 }
 
 static void PosPropListener(ObjID obj, const ObjPos *pos, void *data)
@@ -893,6 +1045,7 @@ static void PosPropListener(ObjID obj, const ObjPos *pos, void *data)
 
 void ParticleGroupPropInit(void)
 {
+   DetailAttachInit();
    ITraitManager *trm = AppGetObj(ITraitManager);
    IObjectSystem *obs = AppGetObj(IObjectSystem);
    AutoAppIPtr_(PropertyManager, pPropMan);
@@ -921,8 +1074,16 @@ void ParticleGroupPropInit(void)
    ObjPosListen(PosPropListener, NULL);
 }
 
+static void ParticleAttachTerm(void)
+{
+   SafeRelease(particle_attach_rel);
+   SafeRelease(attach_inv_trait); 
+   SafeRelease(attach_inv_rel); 
+}
+
 void ParticleGroupPropTerm(void)
 {
+   DetailAttachTerm();
    SafeRelease(particle_group_prop);
    SafeRelease(particle_attach_rel);
    SafeRelease(attach_inv_trait); 
@@ -963,7 +1124,14 @@ void ObjParticleSetActive(ObjID obj, BOOL active)
 
    if (particle_group_prop->Get(obj, &pg))
    {
-      pg->active = active;
+      if (active && !pg->active)
+      {
+         pg->active = active;
+         if (pg->anim_type == PAT_LAUNCH_CONTINUOUS)
+            pg->delete_count = 0;
+      }
+      else
+         pg->active = active;
       particle_group_prop->Set(obj, pg);
    }
    else
@@ -989,10 +1157,524 @@ void ObjGetParticleAttachment(ObjID obj, ObjID *attach_obj, sParticleAttachLinkD
    SafeRelease(query);
 }
 
+void DetailAttachObjListen(ObjID obj, eObjNotifyMsg msg, void *data)
+{
+   if (msg != kObjNotifyCreate)
+      return;
+   if (!OBJ_IS_CONCRETE(obj))
+      return;
+
+   ILinkQuery *query = QueryInheritedLinksSingle(detail_attach_inv_trait, detail_attach_inv_rel, obj, LINKOBJ_WILDCARD);
+
+   for (; !query->Done(); query->Next()) {
+      sLink link;
+      query->Link(&link);
+      if (OBJ_IS_CONCRETE(link.dest)) {
+         Warning(("Detail attached to archetype is concrete!\n"));
+      } else {
+         ObjID newobj = BeginObjectCreate(link.dest, kObjectConcrete);
+         detail_attach_rel->AddFull(newobj, obj, query->Data());
+         EndObjectCreate(newobj);
+      }
+   }
+   SafeRelease(query);
+}
+
+static sObjListenerDesc detail_attach_listen_desc =
+{
+   DetailAttachObjListen, NULL
+};
+
+LinkID ObjGetDetailAttachment(ObjID obj, ObjID *attach_obj, sDetailAttachLinkData **data)
+{
+   ILinkQuery *query = detail_attach_rel->Query(obj, LINKOBJ_WILDCARD);
+   *attach_obj = OBJ_NULL;
+
+   for (; !query->Done(); query->Next())
+   {
+      sLink link;
+      query->Link(&link);
+      if (obj == link.source)
+      {
+         *attach_obj = link.dest;
+         if (data)
+            *data = (sDetailAttachLinkData *)query->Data();
+         LinkID id = query->ID();
+         SafeRelease(query);
+         return id;
+      }
+   }
+   SafeRelease(query);
+   return 0;
+}
+
+static void ObjPosToTrans(mxs_trans *trans, const ObjPos *pos)
+{
+   mx_ang2mat(&trans->mat, &pos->fac);
+   trans->vec = pos->loc.vec;
+}
+
+static BOOL getDetailAttachLocation(BOOL dynamic_only, const ObjPos *parent_pos, Location *loc, mxs_angvec *fac, ObjID obj)
+{
+   ObjID parent;
+   sDetailAttachLinkData *data;
+   mxs_trans parent_trans, rel, world;
+
+   ObjGetDetailAttachment(obj, &parent, &data);
+   if (parent == OBJ_NULL)
+      return FALSE;
+
+   switch (data->type)
+   {
+      case kDAT_vhot:
+         if (!ObjGetVhotTrans(&parent_trans, parent, data->vhot_or_sub, TRUE))
+            goto use_object;
+         break;
+
+      case kDAT_joint:
+         if (dynamic_only)
+            return FALSE;
+         if (data->flags & kDAF_NoJointRot)
+         {
+            GetCreatureJointPosC(parent, data->joint, &parent_trans.vec);
+            mx_identity_mat(&parent_trans.mat);
+         }
+         else
+            GetCreatureJointPosAndOrient(parent, data->joint, &parent_trans.vec, &parent_trans.mat);
+         break;
+
+      case kDAT_submodel:
+      {
+         mxs_angvec ang;
+         if (dynamic_only)
+            return FALSE;
+         PhysGetSubModLocAndRot(parent, data->vhot_or_sub, &parent_trans.vec, &ang);
+         mx_ang2mat(&parent_trans.mat, &ang);
+         break;
+      }
+
+      case kDAT_subobject:
+         if (!ObjGetSubobjTrans(&parent_trans, parent, data->vhot_or_sub, TRUE))
+            goto use_object;
+         break;
+
+      case kDAT_object:
+      case kDAT_transparent_decal:
+use_object:
+         if (dynamic_only)
+            return FALSE;
+         ObjPosToTrans(&parent_trans, parent_pos);
+         break;
+
+      default:
+         return FALSE;
+   }
+
+   mx_ang2mat(&rel.mat, &data->rel_rot);
+   rel.vec = data->rel_pos;
+   mx_mul_trans(&world, &parent_trans, &rel);
+   loc->vec = world.vec;
+   UpdateChangedLocation(loc);
+   mx_mat2ang(fac, &world.mat);
+   return TRUE;
+}
+
+static void LGAPI detail_link_listener(sRelationListenMsg *msg, RelationListenerData dummy)
+{
+   if (msg->type & kListenLinkDeath)
+   {
+      if (msg->link.dest > 0)
+      {
+         detail_attach_objs[msg->link.dest / 32] &= ~(1 << (msg->link.dest & 31));
+         detail_decal_objs[msg->link.dest / 32] &= ~(1 << (msg->link.dest & 31));
+      }
+      if (msg->link.source > 0)
+      {
+         sDetailAttachLinkData *pData = (sDetailAttachLinkData *)(detail_attach_rel->GetData(msg->id));
+         if (pData->flags & kDAF_NoAutoDelete)
+         {
+            if (pData->type == kDAT_transparent_decal)
+               RefProp->Delete(msg->link.source);
+         }
+         else
+         {
+            AutoAppIPtr(ObjectSystem);
+            if (pObjectSystem->Exists(msg->link.source))
+               pObjectSystem->Destroy(msg->link.source);
+         }
+      }
+   }
+   else if (msg->type & kListenLinkBirth)
+   {
+      if (msg->link.source > 0 && msg->link.dest > 0)
+      {
+         detail_attach_objs[msg->link.dest / 32] |= 1 << (msg->link.dest & 31);
+
+         sDetailAttachLinkData *pData = (sDetailAttachLinkData *)(detail_attach_rel->GetData(msg->id));
+         if ((pData->type == kDAT_joint) && !CreatureGetMotorInterface(msg->link.dest))
+            pData->type = kDAT_object;
+         else if (pData->type == kDAT_transparent_decal)
+            detail_decal_objs[msg->link.dest / 32] |= 1 << (msg->link.dest & 31);
+
+         Location loc;
+         mxs_angvec fac;
+         if (getDetailAttachLocation(FALSE, ObjPosGet(msg->link.dest), &loc, &fac, msg->link.source))
+            ObjPosUpdate(msg->link.source, &loc.vec, &fac);
+      }
+   }
+   else if (msg->type & kListenLinkModify)
+   {
+      if (msg->link.source > 0 && msg->link.dest > 0)
+      {
+         Location loc;
+         mxs_angvec fac;
+         if (getDetailAttachLocation(FALSE, ObjPosGet(msg->link.dest), &loc, &fac, msg->link.source))
+            ObjPosUpdate(msg->link.source, &loc.vec, &fac);
+
+         sDetailAttachLinkData *pData = (sDetailAttachLinkData *)(detail_attach_rel->GetData(msg->id));
+         if (pData->type == kDAT_transparent_decal)
+            detail_decal_objs[msg->link.dest / 32] |= 1 << (msg->link.dest & 31);
+         else
+            detail_decal_objs[msg->link.dest / 32] &= ~(1 << (msg->link.dest & 31));
+      }
+   }
+}
+
+static void DetailAttachUpdate(ObjID obj, const ObjPos *pos, BOOL dynamic_only)
+{
+   cAutoLinkQuery query(detail_attach_rel, LINKOBJ_WILDCARD, obj);
+   Location loc;
+   mxs_angvec fac;
+
+   for (; !query->Done(); query->Next())
+   {
+      ObjID source = query.GetSource();
+      if (source > 0 && getDetailAttachLocation(dynamic_only, pos, &loc, &fac, source))
+         ObjPosUpdate(source, &loc.vec, &fac);
+   }
+}
+
+static void DetailPosPropListener(ObjID obj, const ObjPos *pos, void *data)
+{
+   if (OBJ_IS_ABSTRACT(obj))
+      return;
+   DetailAttachUpdate(obj, pos, FALSE);
+}
+
+void DetailAttachRebuildBitsets(void)
+{
+   cAutoLinkQuery query(detail_attach_rel, LINKOBJ_WILDCARD, LINKOBJ_WILDCARD);
+
+   for (; !query->Done(); query->Next())
+   {
+      ObjID dest = query.GetDest();
+      if (dest > 0)
+      {
+         detail_attach_objs[dest / 32] |= 1 << (dest & 31);
+         if (((sDetailAttachLinkData *)query->Data())->type == kDAT_transparent_decal)
+            detail_decal_objs[dest / 32] |= 1 << (dest & 31);
+      }
+   }
+}
+
+static void DetailAttachInit(void)
+{
+   ITraitManager *trm = AppGetObj(ITraitManager);
+   IObjectSystem *obs = AppGetObj(IObjectSystem);
+   AutoAppIPtr_(PropertyManager, pPropMan);
+   AutoAppIPtr_(StructDescTools, pTools);
+   pTools->Register(&detail_attach_sdesc);
+
+   detail_attach_rel = CreateStandardRelation(&detail_attach_desc,
+                              &detail_attach_ddesc, ATTACH_QUERY_CASES);
+
+   detail_attach_inv_rel = detail_attach_rel->Inverse();
+   detail_attach_inv_trait = MakeTraitFromRelation(detail_attach_inv_rel);
+
+   detail_attach_rel->Listen(kListenLinkDeath | kListenLinkBirth | kListenLinkModify,
+           detail_link_listener, NULL);
+   obs->Listen(&detail_attach_listen_desc);
+   SafeRelease(trm);
+   SafeRelease(obs);
+
+   ObjPosListen(DetailPosPropListener, NULL);
+}
+
+static void DetailAttachTerm(void)
+{
+   SafeRelease(detail_attach_rel);
+   SafeRelease(detail_attach_inv_trait);
+   SafeRelease(detail_attach_inv_rel);
+}
+
+void ObjGetAttachedParticleGroups(ObjID obj, ObjID *objs, int *count)
+{
+   if (obj > 0 && !(detail_attach_objs[obj / 32] & (1 << (obj & 31))))
+   {
+      *objs = OBJ_NULL;
+      *count = 0;
+      return;
+   }
+
+   ILinkQuery *query = detail_attach_rel->Query(LINKOBJ_WILDCARD, obj);
+   int max = *count;
+   *objs = OBJ_NULL;
+   *count = 0;
+
+   for (; !query->Done(); query->Next())
+   {
+      sLink link;
+      query->Link(&link);
+      if (obj == link.dest)
+      {
+         *objs++ = link.source;
+         if ((*count)++ >= max)
+            break;
+      }
+   }
+   SafeRelease(query);
+}
+
+void ObjGetParticleAttachedGroups(ObjID obj, ObjID *objs, int *count)
+{
+   sParticleAttachLinkData **datas = NULL;
+   ILinkQuery *query = particle_attach_rel->Query(LINKOBJ_WILDCARD, obj);
+   int max = *count;
+   *objs = OBJ_NULL;
+   *count = 0;
+
+   for (; !query->Done(); query->Next())
+   {
+      sLink link;
+      query->Link(&link);
+      if (obj == link.dest)
+      {
+         *objs++ = link.source;
+         if (datas)
+            *datas++ = (sParticleAttachLinkData *)query->Data();
+         if ((*count)++ >= max)
+            break;
+      }
+   }
+   SafeRelease(query);
+}
+
+void ObjGetDetailAttachments(ObjID obj, ObjID *objs, sDetailAttachLinkData **datas, int *count)
+{
+   if (obj > 0 && !(detail_decal_objs[obj / 32] & (1 << (obj & 31))))
+   {
+      *objs = OBJ_NULL;
+      *count = 0;
+      return;
+   }
+
+   ILinkQuery *query = detail_attach_rel->Query(LINKOBJ_WILDCARD, obj);
+   int max = *count;
+   *objs = OBJ_NULL;
+   *count = 0;
+
+   for (; !query->Done(); query->Next())
+   {
+      sLink link;
+      query->Link(&link);
+      if (obj == link.dest)
+      {
+         sDetailAttachLinkData *data = (sDetailAttachLinkData *)query->Data();
+         if (data->type == kDAT_transparent_decal)
+         {
+            BOOL has_refs = TRUE;
+            RefProp->Get(link.source, &has_refs);
+            if (!has_refs)
+            {
+               *objs++ = link.source;
+               *datas++ = data;
+               if ((*count)++ >= max)
+                  break;
+            }
+         }
+      }
+   }
+   SafeRelease(query);
+}
+
+void ObjUpdateDetailAttachments(ObjID obj)
+{
+   if (obj > 0 && (detail_attach_objs[obj / 32] & (1 << (obj & 31))))
+   {
+      ObjPos *pos = ObjPosGet(obj);
+      if (pos)
+         DetailAttachUpdate(obj, pos, TRUE);
+   }
+}
+
 void ObjSetParticleGroup(ObjID obj, ParticleGroup *val)
 {
    particle_group_prop->Set(obj,val); 
    return;
+}
+
+static ulong pack_decal_norm_elem(double v)
+{
+   if (v == 0)
+      return 0;
+   int i = v * 256.0;
+   if (i > 511)
+      i = 511;
+   else if (i < -512)
+      i = -512;
+   return (ushort)i;
+}
+
+static ulong pack_decal_norm(const mxs_vector *norm)
+{
+   ulong x = pack_decal_norm_elem(norm->x);
+   ulong y = pack_decal_norm_elem(norm->y);
+   ulong z = pack_decal_norm_elem(norm->z);
+   return ((((x << 10) | y) << 10) | z) << 2;
+}
+
+BOOL DetailAttachCalcRelTransform(ObjID child, ObjID parent, sDetailAttachLinkData *data)
+{
+   mx_zero_vec(&data->rel_pos);
+   mx_mk_angvec(&data->rel_rot, 0, 0, 0);
+
+   ObjPos *child_pos = ObjPosGet(child);
+   ObjPos *parent_pos = ObjPosGet(parent);
+   if (!child_pos || !parent_pos)
+      return FALSE;
+
+   mxs_trans parent_trans, child_trans, inv_parent, rel;
+   mxs_trans sub_trans, inv_sub;
+
+   mx_ang2mat(&parent_trans.mat, &parent_pos->fac);
+   parent_trans.vec = parent_pos->loc.vec;
+   mx_ang2mat(&child_trans.mat, &child_pos->fac);
+   child_trans.vec = child_pos->loc.vec;
+   mx_transpose_trans(&inv_parent, &parent_trans);
+
+   switch (data->type)
+   {
+      case kDAT_object:
+      case kDAT_transparent_decal:
+         data->vhot_or_sub = 0;
+         data->joint = 0;
+         break;
+
+      case kDAT_vhot:
+         data->joint = 0;
+         if (ObjGetVhotTrans(&sub_trans, parent, data->vhot_or_sub, FALSE))
+         {
+            mx_transpose_trans(&inv_sub, &sub_trans);
+            mx_mul_trans(&sub_trans, &inv_parent, &child_trans);
+            mx_mul_trans(&rel, &inv_sub, &sub_trans);
+            data->rel_pos = rel.vec;
+            mx_mat2ang(&data->rel_rot, &rel.mat);
+            return TRUE;
+         }
+         break;
+
+      case kDAT_joint:
+         data->vhot_or_sub = 0;
+         if (data->flags & kDAF_NoJointRot)
+         {
+            GetCreatureJointPosC(parent, data->joint, &parent_trans.vec);
+            mx_identity_mat(&parent_trans.mat);
+            mx_transpose_trans(&inv_parent, &parent_trans);
+         }
+         else
+         {
+            GetCreatureJointPosAndOrient(parent, data->joint, &parent_trans.vec, &parent_trans.mat);
+            mx_transpose_trans(&inv_parent, &parent_trans);
+         }
+         break;
+
+      case kDAT_submodel:
+      {
+         mxs_angvec ang;
+         data->joint = 0;
+         PhysGetSubModLocAndRot(parent, data->vhot_or_sub, &parent_trans.vec, &ang);
+         mx_ang2mat(&parent_trans.mat, &ang);
+         mx_transpose_trans(&inv_parent, &parent_trans);
+         break;
+      }
+
+      case kDAT_subobject:
+         data->joint = 0;
+         if (ObjGetSubobjTrans(&sub_trans, parent, data->vhot_or_sub, FALSE))
+         {
+            mx_transpose_trans(&inv_sub, &sub_trans);
+            mx_mul_trans(&sub_trans, &inv_parent, &child_trans);
+            mx_mul_trans(&rel, &inv_sub, &sub_trans);
+            data->rel_pos = rel.vec;
+            mx_mat2ang(&data->rel_rot, &rel.mat);
+            return TRUE;
+         }
+         break;
+
+      default:
+         return FALSE;
+   }
+
+   mx_mul_trans(&rel, &inv_parent, &child_trans);
+   data->rel_pos = rel.vec;
+   mx_mat2ang(&data->rel_rot, &rel.mat);
+
+   if (data->type != kDAT_transparent_decal || data->decal_plane_norm != 0)
+      return TRUE;
+
+   mxs_vector bmin, bmax;
+   if (ObjGetObjRelBBox(parent, &bmin, &bmax))
+   {
+      double dmin = fabs(data->rel_pos.x - bmax.x);
+      double d;
+      int best = 0;
+
+      d = fabs(data->rel_pos.y - bmax.y);
+      if (d < dmin)
+      {
+         dmin = d;
+         best = 1;
+      }
+      d = fabs(data->rel_pos.z - bmax.z);
+      if (d < dmin)
+      {
+         dmin = d;
+         best = 2;
+      }
+      d = fabs(-data->rel_pos.x - bmin.x);
+      if (d < dmin)
+      {
+         dmin = d;
+         best = 3;
+      }
+      d = fabs(-data->rel_pos.y - bmin.y);
+      if (d < dmin)
+      {
+         dmin = d;
+         best = 4;
+      }
+      d = fabs(-data->rel_pos.z - bmin.z);
+      if (d < dmin)
+         best = 5;
+
+      mxs_vector norm;
+      mx_zero_vec(&norm);
+      if (best < 3)
+      {
+         norm.el[best] = 1.0;
+         data->decal_plane_norm = pack_decal_norm(&norm);
+         data->decal_plane_dist = (data->rel_pos.el[best] > bmax.el[best]) ? bmax.el[best] : data->rel_pos.el[best];
+      }
+      else
+      {
+         int axis = best - 3;
+         norm.el[axis] = -1.0;
+         data->decal_plane_norm = pack_decal_norm(&norm);
+         data->decal_plane_dist = (data->rel_pos.el[axis] < bmin.el[axis]) ? bmin.el[axis] : data->rel_pos.el[axis];
+      }
+   }
+   ObjSetHasRefs(child, FALSE);
+   return TRUE;
 }
 
 EXTERN void UpdateBitmapAnimations(int time);

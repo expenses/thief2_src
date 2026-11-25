@@ -55,7 +55,7 @@ void mm_dbg_draw_joints(mms_model *m)
    int i;
    mxs_trans trans;
 
-   r3_set_color(0xffffff);
+   r3_set_color(0);
    for(i=0;i<mmd_model->segs;i++)
    {
       if(mmd_segs[i].flags&MMSEG_FLAG_STRETCHY)

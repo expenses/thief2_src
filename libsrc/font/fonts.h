@@ -43,6 +43,7 @@ typedef struct grs_font_info {
 // font types
 #define FONTT_MONO         0x0000
 #define FONTT_ANTIALIAS16  0x0001
+#define FONTT_ALPHA8       0x0002
 #define FONTT_FLAT8        0xcccc
 
 #endif

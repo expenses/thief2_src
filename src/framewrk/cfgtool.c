@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $header: $
 #include <lg.h>
 #include <cfgtool.h>
@@ -27,90 +26,108 @@
 
 void set_config_cmd(char* arg)
 {
-   int n;
+   int n = -1;
    char var[64],*val;
-   sscanf(arg,"%s %n",var,&n);
-   if (n >= 0 && n < strlen(arg))
-      for (val = arg + n; *val != '\0' && isspace(*val); val++)
-         ;
-   else
-      val = "";
-   mprintf("setting '%s' to '%s'\n",var,val);
-   config_set_string(var,val);
-   config_set_priority(var,PRIORITY_TRANSIENT);
-   Status("Config variable set.");
+   if (*arg != '\0')
+   {
+      sscanf(arg,"%s %n",var,&n);
+      if (n >= 0 && n < strlen(arg))
+         for (val = arg + n; *val != '\0' && isspace((uchar)*val); val++)
+            ;
+      else
+         val = "";
+      mprintf("setting '%s' to '%s'\n",var,val);
+      config_set_string(var,val);
+      config_set_priority(var,PRIORITY_TRANSIENT);
+      Status("Config variable set.");
+   }
 }
 
 
 void get_config_cmd(char* arg)
 {
-   char var[64];
+   char var[64] = "";
    char buf[80];
 
-   sscanf(arg,"%s ",var);
-   mprintf("getting '%s'\n",var);
-   if (config_get_raw(var,buf,sizeof(buf)))
+   if (*arg != '\0')
    {
-      char outbuf[90];
-      sprintf(outbuf,"Value: %s",buf);
-      Status(outbuf);
+      sscanf(arg,"%s ",var);
+      mprintf("getting '%s'\n",var);
+      if (config_get_raw(var,buf,sizeof(buf)))
+      {
+         char outbuf[90];
+         sprintf(outbuf,"Value: %s",buf);
+         Status(outbuf);
+      }
+      else
+         Status("No such config var");
    }
-   else
-      Status("No such config var");
 }
 
 
 void eval_config_cmd(char* arg)
 {
-   ulong n;
-   char var[64],*val;
+   ulong n = 0;
+   char var[64] = "", *val;
    char valbuf[80] = "";
    char cmdbuf[256];
 
-   sscanf(arg,"%s %n",var,&n);
-   for (val = arg + n; *val != '\0' && isspace(*val); val++)
-      ;
-   config_get_raw(var,valbuf,sizeof(valbuf));
-   sprintf(cmdbuf,val,valbuf);
-   if (CommandExecute(cmdbuf))
-      Status("No such command.");
+   if (*arg != '\0')
+   {
+      sscanf(arg,"%s %n",var,&n);
+      for (val = arg + n; *val != '\0' && isspace((uchar)*val); val++)
+         ;
+      config_get_raw(var,valbuf,sizeof(valbuf));
+      sprintf(cmdbuf,val,valbuf);
+      if (CommandExecute(cmdbuf))
+         Status("No such command.");
+   }
 }
 
 
 void ifdef_config_cmd(char* arg)
 {
-   ulong n;
-   char var[64],*cmd;
-   sscanf(arg,"%s %n",var,&n);
-   for (cmd = arg + n; *cmd != '\0' && isspace(*cmd); cmd++)
-      ;
-   if (config_is_defined(var))
-      if (CommandExecute(cmd))
-         Status("No such command.");
+   ulong n = 0;
+   char var[64] = "",*cmd;
+   if (*arg != '\0')
+   {
+      sscanf(arg,"%s %n",var,&n);
+      for (cmd = arg + n; *cmd != '\0' && isspace((uchar)*cmd); cmd++)
+         ;
+      if (config_is_defined(var))
+         if (CommandExecute(cmd))
+            Status("No such command.");
+   }
 }
 
 
 void ifndef_config_cmd(char* arg)
 {
-   ulong n;
-   char var[64],*cmd;
-   sscanf(arg,"%s %n",var,&n);
-   for (cmd = arg + n; *cmd != '\0' && isspace(*cmd); cmd++)
-      ;
-   if (!config_is_defined(var))
-      if (CommandExecute(cmd))
-         Status("No such command.");
+   ulong n = 0;
+   char var[64] = "",*cmd;
+   if (*arg != '\0')
+   {
+      sscanf(arg,"%s %n",var,&n);
+      for (cmd = arg + n; *cmd != '\0' && isspace((uchar)*cmd); cmd++)
+         ;
+      if (!config_is_defined(var))
+         if (CommandExecute(cmd))
+            Status("No such command.");
+   }
 }
 
 
 void undef_config_cmd(char* arg)
 {
    ulong n = 0;
-   char var[64], *cmd;
-   sscanf(arg,"%s %n", var, &n);
-   for (cmd = arg + n; *cmd != '\0' && isspace(*cmd); cmd++)
-      ;
-   config_unset(var);
+   char var[64] = "", *cmd;
+   if (*arg != '\0')
+   {
+      sscanf(arg,"%s %n", var, &n);
+      for (cmd = arg + n; *cmd != '\0' && isspace((uchar)*cmd); cmd++)
+         ;
+      config_unset(var);
+   }
 }
 
 
@@ -137,6 +154,7 @@ static bool include_iter(char* var)
       
       int i = files_found++; 
       strncpy(include_files[i],iter_val,sizeof(include_files[i]));
+      include_files[i][sizeof(include_files[i])-1] = '\0';
    }
    return FALSE;
 }
@@ -172,7 +190,7 @@ static bool script_iter(char* var)
 {
    if (strnicmp(iter_prefix,var,strlen(iter_prefix)) == 0)
    {
-      char buf[80];
+      char buf[256];
       find_file_in_config_path(buf,iter_val,SCRIPT_PATH);
       CommandRunScript(buf);
    }
@@ -194,12 +212,46 @@ void process_config_scripts(const char* prefix)
 BOOL find_file_in_config_path(char* targ, char* filename, char* path_var)
 {
    Datapath path;
-   char pathbuf[256] = "";
+   char pathbuf[4096] = "";
    BOOL result;
    DatapathClear(&path);
    config_get_raw(path_var,pathbuf,sizeof(pathbuf));
    DatapathAdd(&path,pathbuf);
-   result = DatapathFind(&path,filename,targ,80);
+   result = DatapathFind(&path,filename,targ,256);
+   DatapathFree(&path);
+   return result;
+}
+
+BOOL find_movie_file(char* targ, const char* filename)
+{
+   char pathbuf[4096] = "";
+   char lang[80];
+   char buf[sizeof(pathbuf)+sizeof(lang)+4];
+   Datapath path;
+   Datapath langpath;
+   BOOL result;
+
+   memset(&path,0,sizeof(path));
+   memset(&langpath,0,sizeof(langpath));
+   config_get_raw("movie_path",pathbuf,sizeof(pathbuf));
+   DatapathAdd(&path,pathbuf);
+   if (config_get_raw("fm_language",pathbuf,sizeof(pathbuf)))
+   {
+      if (config_get_raw("language",lang,sizeof(lang)))
+      {
+         if (config_is_nonzero("fm_language_forced"))
+            sprintf(buf,"%s;%s",pathbuf,lang);
+         else
+            sprintf(buf,"%s;%s",lang,pathbuf);
+         DatapathAdd(&langpath,buf);
+      }
+      else
+         DatapathAdd(&langpath,pathbuf);
+   }
+   else if (config_get_raw("language",pathbuf,sizeof(pathbuf)))
+      DatapathAdd(&langpath,pathbuf);
+   result = DatapathFindInSubDirs(&path,filename,targ,256,langpath.datapath,langpath.numDatapaths);
+   DatapathFree(&langpath);
    DatapathFree(&path);
    return result;
 }

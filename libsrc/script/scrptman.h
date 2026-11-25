@@ -146,6 +146,18 @@ public:
               tScriptPrintFunc pfnPrint);
    virtual ~cScriptMan();
 
+   STDMETHOD_(int, GetPostedMsgCount)();
+   STDMETHOD_(sScrMsg *, GetPostedMsg)(int i);
+   STDMETHOD_(void, RemovePostedMsg)(int i);
+   STDMETHOD_(int, GetTimedMsgCount)();
+   STDMETHOD_(sScrMsg *, GetTimedMsg)(int i, ulong * pPeriod, ulong * pNextTime, ulong * pId);
+   STDMETHOD_(const sScrDatumTag *, GetFirstScriptData)(tScrIter * pIter, sMultiParm ** ppValue);
+   STDMETHOD_(const sScrDatumTag *, GetNextScriptData)(tScrIter * pIter, sMultiParm ** ppValue);
+   STDMETHOD_(void, EndScriptDataIter)(tScrIter * pIter);
+   STDMETHOD_(const char *, GetFirstObjScript)(tScrIter * pIter, ObjID * pObj);
+   STDMETHOD_(const char *, GetNextObjScript)(tScrIter * pIter, ObjID * pObj);
+   STDMETHOD_(void, EndObjScriptIter)(tScrIter * pIter);
+
    // Explicit game control of initialization
    STDMETHOD (GameInit)();
    STDMETHOD (GameEnd)();
@@ -266,6 +278,8 @@ private:
    eScrTraceAction FindDebugFlags(sScrMsg *pMsg);
 
    SaveLoad();
+   HRESULT SaveLoadPartition(tPersistIOFunc pfnIO, void * pContextIO,
+                             BOOL fLoading);
 
    ////////////////////////////////////
 

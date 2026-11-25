@@ -14,6 +14,7 @@
 #include <lg.h>
 #include <dev2d.h>
 #include <dump.h>
+#include <lg_file.h>
 
 int dmp_bmp_file(char *buff,char *prefix)
 {
@@ -54,6 +55,10 @@ int  dmp_bmp_dump_screen(char *fname)
    int i;
    int fp;
 
+   fp = lg_open(fname,O_CREAT|O_TRUNC|O_BINARY|O_WRONLY,S_IREAD|S_IWRITE);
+   if (fp == -1)
+      return 0;
+
    // determine size and offbits after we know pixel depth
    bmp.bfType[0] = 'B';
    bmp.bfType[1] = 'M';
@@ -70,10 +75,6 @@ int  dmp_bmp_dump_screen(char *fname)
    bhd.biClrUsed = 0;
    bhd.biClrImportant = 0;
 
-   fp = open(fname,O_CREAT|O_BINARY|O_WRONLY,S_IREAD|S_IWRITE);
-   if (fp == -1)
-      return 0;
-
    if (grd_mode_info[grd_mode].bitDepth==8) {
       uchar *pal;
       grs_bitmap *buff;
@@ -88,8 +89,8 @@ int  dmp_bmp_dump_screen(char *fname)
       bhd.biBitCount = 8;
 
       // write the headers
-      write(fp,&bmp,sizeof(bmp));
-      write(fp,&bhd,sizeof(bhd));
+      lg_write(fp,&bmp,sizeof(bmp));
+      lg_write(fp,&bhd,sizeof(bhd));
 
       // Write the palette out
       pal = Malloc(256*4);
@@ -99,7 +100,7 @@ int  dmp_bmp_dump_screen(char *fname)
          pal[i*4+2] = grd_pal[i*3];
          pal[i*4+3] = 0;
       }
-      write(fp,pal,4*256);
+      lg_write(fp,pal,4*256);
       Free(pal);
 
       // Make a flat 8 bitmap to transfer potentially non flat8 to
@@ -108,10 +109,53 @@ int  dmp_bmp_dump_screen(char *fname)
       // works with non flat buffers
       for (i=grd_bm.h-1;i>=0;--i) {
          gr_get_bitmap(buff,0,i);
-         write(fp,buff->bits,rowsize);
+         lg_write(fp,buff->bits,rowsize);
       }
 
-      gr_free(buff);
+      if (buff != NULL) {
+         gr_close_bitmap(buff);
+         gr_free(buff);
+      }
+
+   } else if (grd_mode_info[grd_mode].bitDepth==32) {
+      int j;
+      uchar *src,*dst,*buff;
+      int rowsize;
+      grs_bitmap *bmbuff;
+
+      rowsize = ((grd_bm.w*3+3)/4)*4;
+
+      bmp.bfSize = sizeof(bmp)+sizeof(bhd)+rowsize*grd_bm.h;
+      bmp.bfOffBits = sizeof(bmp)+sizeof(bhd);
+
+      bhd.biSizeImage = rowsize*grd_bm.h;
+      bhd.biBitCount = 24;
+
+      lg_write(fp,&bmp,sizeof(bmp));
+      lg_write(fp,&bhd,sizeof(bhd));
+
+      buff = Malloc(rowsize);
+      bmbuff = gr_alloc_bitmap(BMT_FLAT32, 0,rowsize,1);
+
+      for(j=grd_bm.h-1;j>=0;--j) {
+         gr_get_bitmap(bmbuff,0,j);
+         src = bmbuff->bits;
+         dst = buff;
+         for(i=0;i<grd_bm.w;++i) {
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+            dst += 3;
+            src += 4;
+         }
+         lg_write(fp,buff,rowsize);
+      }
+
+      if (bmbuff != NULL) {
+         gr_close_bitmap(bmbuff);
+         gr_free(bmbuff);
+      }
+      Free(buff);
 
    } else {
       int j;
@@ -137,6 +181,7 @@ int  dmp_bmp_dump_screen(char *fname)
          }
          default:
          {
+            lg_close(fp);
             return 0;
          }
       }
@@ -151,8 +196,8 @@ int  dmp_bmp_dump_screen(char *fname)
       bhd.biBitCount = 24;
 
       // write the headers
-      write(fp,&bmp,sizeof(bmp));
-      write(fp,&bhd,sizeof(bhd));
+      lg_write(fp,&bmp,sizeof(bmp));
+      lg_write(fp,&bhd,sizeof(bhd));
 
       // Make a flat 16 bitmap to transfer potentially non flat data to
       buff = Malloc(rowsize);
@@ -175,15 +220,17 @@ int  dmp_bmp_dump_screen(char *fname)
             src++;
          }
          // This is WAAAAY faster than individual writes
-         write(fp,buff,rowsize);
+         lg_write(fp,buff,rowsize);
       }
 
-      gr_free(bmbuff);
+      if (bmbuff != NULL) {
+         gr_close_bitmap(bmbuff);
+         gr_free(bmbuff);
+      }
       Free(buff);
    }
 
-   close(fp);
+   lg_close(fp);
 
    return 1;
 }
-

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 /*
  * $Source: r:/t2repos/thief2/src/dark/gadslide.cpp,v $
  * $Revision: 1.7 $
@@ -404,6 +403,11 @@ LGadSlider *LGadCreateSlider(LGadSlider *vs, LGadRoot *vr, short x, short y,
    {
       p = (uchar *)Malloc(w*h);
       gr_init_bitmap(&(vs->saveUnder),p,BMT_FLAT8,0, suW, suH);
+   }
+   else if ( grd_mode_info[grd_mode].bitDepth == 32)
+   {
+      p = (uchar *)Malloc(w*h*sizeof(int));
+      gr_init_bitmap(&(vs->saveUnder),p,BMT_FLAT32,BMF_RGB_888, suW, suH);
    }
    else
    {

@@ -25,8 +25,12 @@ tLoopClientID** cLoopClientFactory::QuerySupport()
 	cDynArray<tLoopClientID*> clientGuids;
 	tHashSetHandle h;
 
-	for (const sLoopClientDesc* pClientDesc = m_ClientDescs.GetFirst(h); pClientDesc != NULL; pClientDesc = m_ClientDescs.GetNext(h))
+	const sLoopClientDesc* pClientDesc = m_ClientDescs.GetFirst(h);
+	while (pClientDesc != NULL)
+	{
 		clientGuids.Append(pClientDesc->pID);
+		pClientDesc = m_ClientDescs.GetNext(h);
+	}
 
 	clientGuids.Append(NULL);
 
@@ -35,9 +39,7 @@ tLoopClientID** cLoopClientFactory::QuerySupport()
 
 BOOL cLoopClientFactory::DoesSupport(tLoopClientID* clientGuid)
 {
-	if (m_ClientDescs.Search(clientGuid))
-		return TRUE;
-	return FALSE;
+	return m_ClientDescs.Search(clientGuid) != NULL;
 }
 
 HRESULT cLoopClientFactory::GetClient(tLoopClientID* pID, tLoopClientData data, ILoopClient** ppResult)
@@ -49,11 +51,9 @@ HRESULT cLoopClientFactory::GetClient(tLoopClientID* pID, tLoopClientData data, 
 	{
 		switch (pClientDesc->factoryType)
 		{
-		case kLCF_None:
-			return ppResult != NULL ? S_OK : E_FAIL;
 		case kLCF_Singleton:
 			*ppResult = pClientDesc->pClient;
-			(*ppResult)->AddRef();
+			pClientDesc->pClient->AddRef();
 			break;
 		case kLCF_Callback:
 			*ppResult = pClientDesc->pfnFactory(pClientDesc, data);
@@ -73,7 +73,7 @@ HRESULT cLoopClientFactory::GetClient(tLoopClientID* pID, tLoopClientData data, 
 			m_InnerFactories[i]->GetClient(pID, data, ppResult);
 	}
 
-	return ppResult != NULL ? S_OK : E_FAIL;
+	return *ppResult != NULL ? S_OK : E_FAIL;
 }
 
 HRESULT cLoopClientFactory::AddInnerFactory(ILoopClientFactory* pFactory)
@@ -90,7 +90,7 @@ HRESULT cLoopClientFactory::RemoveInnerFactory(ILoopClientFactory* pFactory)
 	{
 		if (m_InnerFactories[i] == pFactory)
 		{
-			pFactory->Release();
+			m_InnerFactories[i]->Release();
 			m_InnerFactories.FastDeleteItem(i);
 
 			return S_OK;
@@ -112,14 +112,10 @@ HRESULT cLoopClientFactory::AddClient(const sLoopClientDesc* pClientDesc)
 	AssertMsg(m_ClientDescs.Search(pClientDesc->pID) == NULL, "Double add of loop client");
 	m_ClientDescs.Insert(pClientDesc);
 
-	switch (pClientDesc->factoryType) {
-	case kLCF_Singleton:
+	if (pClientDesc->factoryType == kLCF_Singleton)
 		pClientDesc->pClient->AddRef();
-		break;
-	case kLCF_FactObj:
+	else if (pClientDesc->factoryType == kLCF_FactObj)
 		pClientDesc->pFactory->AddRef();
-		break;
-	}
 
 	return S_OK;
 }
@@ -139,20 +135,13 @@ HRESULT cLoopClientFactory::AddClients(const sLoopClientDesc** ppClientDesc)
 
 HRESULT cLoopClientFactory::RemoveClient(tLoopClientID* pID)
 {
-	const sLoopClientDesc* pClientDesc = m_ClientDescs.RemoveByKey(pID);
+	const sLoopClientDesc* pClientDesc = m_ClientDescs.Remove((const sLoopClientDesc*)pID);
 #line 199
 	AssertMsg(pClientDesc, "Client to remove from simple factory is not present");
 	if (pClientDesc)
 	{
-		switch (pClientDesc->factoryType)
-		{
-		case kLCF_Singleton:
+		if (pClientDesc->factoryType == kLCF_Singleton || pClientDesc->factoryType == kLCF_FactObj)
 			pClientDesc->pClient->Release();
-			break;
-		case kLCF_FactObj:
-			pClientDesc->pFactory->Release();
-			break;
-		}
 	}
 
 	return pClientDesc != NULL ? S_OK : E_FAIL;

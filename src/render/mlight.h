@@ -61,6 +61,8 @@ EXTERN mxs_vector mld_illum_rgb;
 // initialize mlight system
 EXTERN void ml_init_multi_lighting(void);
 
+EXTERN void ml_multi_light_point(float *out, mxs_vector *pt);
+EXTERN void ml_multi_light_points(int num, float *out, mxs_vector *norm, int norm_step, mxs_vector *pts);
 EXTERN int ml_multi_set_lights_for_object(int num, mls_multi_light *lights,
          mxs_vector *obj_center, float obj_radius);
 

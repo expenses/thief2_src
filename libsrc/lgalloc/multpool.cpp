@@ -87,7 +87,7 @@ inline size_t SizeFromIndex(int index)
 
 inline size_t IndexFromSize(size_t size_val)
 {
-    return (size_val - 1) >> 2;
+    return (size_val - 1) >> 3;
 }
 
 ///////////////////////////////////////
@@ -239,7 +239,7 @@ cMultiPool::~cMultiPool()
 
         DebugMsg2("            %ld maximum takes (%ldk)",
                   m_pPoolArray[i]->GetMaxTakes(),
-                  (m_pPoolArray[i]->GetMaxTakes() * (i + 1) * 4) / 1024);
+                  (m_pPoolArray[i]->GetMaxTakes() * (i + 1) * 8) / 1024);
     }
 #endif
 }
@@ -266,10 +266,10 @@ void cMultiPool::Init()
     cPoolAllocator * pLast;
 
 // @TBD (toml 03-10-97): This brute logic needs to be cleaned up & the client should be able to tune based on usage
-    // For 0 - 64, we go by 4
-    for (i = 1; i <= kNumPools && i <= 16; i++)
+    // For 0 - 64, we go by 8
+    for (i = 1; i <= kNumPools && i <= 8; i++)
     {
-        elemsize += 4;
+        elemsize += 8;
 
         m_pPoolArray[i - 1] = (cPoolAllocator *)OuterHeapAlloc(sizeof(cPoolAllocator));
 //            AssertMsg(m_pPoolArray[i - 1], "Failed to allocate pool");
@@ -278,38 +278,23 @@ void cMultiPool::Init()
 
     }
 
-    // For 65 - 128, we go by 8
-    for (; i <= kNumPools && i <= 32; i++)
+    // For 65 - 128, we go by 16
+    for (; i <= kNumPools && i <= 16; i++)
     {
         if (i % 2 == 1)
         {
-            elemsize += 8;
-            pLast = m_pPoolArray[i - 1] = (cPoolAllocator *)OuterHeapAlloc(sizeof(cPoolAllocator));
-            new(m_pPoolArray[i - 1]) cPoolAllocator(elemsize + kHeaderSize);
-        }
-        else
-            m_pPoolArray[i - 1] = pLast;
-    }
-
-    // For 129 - 256, we go by 16
-    for (; i <= kNumPools && i <= 64; i++)
-    {
-        if (i % 4 == 1)
-        {
             elemsize += 16;
             pLast = m_pPoolArray[i - 1] = (cPoolAllocator *)OuterHeapAlloc(sizeof(cPoolAllocator));
-//                AssertMsg(m_pPoolArray[i - 1], "Failed to allocate pool");
             new(m_pPoolArray[i - 1]) cPoolAllocator(elemsize + kHeaderSize);
         }
         else
             m_pPoolArray[i - 1] = pLast;
     }
 
-
-    // For 257 - 512, we go by 32
-    for (; i <= kNumPools && i <= 128; i++)
+    // For 129 - 256, we go by 32
+    for (; i <= kNumPools && i <= 32; i++)
     {
-        if (i % 8 == 1)
+        if (i % 4 == 1)
         {
             elemsize += 32;
             pLast = m_pPoolArray[i - 1] = (cPoolAllocator *)OuterHeapAlloc(sizeof(cPoolAllocator));
@@ -320,10 +305,11 @@ void cMultiPool::Init()
             m_pPoolArray[i - 1] = pLast;
     }
 
-    // For 513 - 768, we go by 64
-    for (; i <= kNumPools && i <= 192; i++)
+
+    // For 257 - 512, we go by 64
+    for (; i <= kNumPools && i <= 64; i++)
     {
-        if (i % 16 == 1)
+        if (i % 8 == 1)
         {
             elemsize += 64;
             pLast = m_pPoolArray[i - 1] = (cPoolAllocator *)OuterHeapAlloc(sizeof(cPoolAllocator));
@@ -333,13 +319,27 @@ void cMultiPool::Init()
         else
             m_pPoolArray[i - 1] = pLast;
     }
+
+    // For 513 - 768, we go by 128
+    for (; i <= kNumPools && i <= 96; i++)
+    {
+        if (i % 16 == 1)
+        {
+            elemsize += 128;
+            pLast = m_pPoolArray[i - 1] = (cPoolAllocator *)OuterHeapAlloc(sizeof(cPoolAllocator));
+//                AssertMsg(m_pPoolArray[i - 1], "Failed to allocate pool");
+            new(m_pPoolArray[i - 1]) cPoolAllocator(elemsize + kHeaderSize);
+        }
+        else
+            m_pPoolArray[i - 1] = pLast;
+    }
     
-    // For 769 - 1024, we go by 128
-    for (; i <= kNumPools && i <= 256; i++)
+    // For 769 - 1024, we go by 256
+    for (; i <= kNumPools && i <= 128; i++)
     {
         if (i % 32 == 1)
         {
-            elemsize += 128;
+            elemsize += 256;
             pLast = m_pPoolArray[i - 1] = (cPoolAllocator *)OuterHeapAlloc(sizeof(cPoolAllocator));
 //                AssertMsg(m_pPoolArray[i - 1], "Failed to allocate pool");
             new(m_pPoolArray[i - 1]) cPoolAllocator(elemsize + kHeaderSize);
@@ -463,7 +463,7 @@ unsigned long cMultiPool::GetSize(void *pMem)
     if (*pMemInfo > kMaxPool)
         return OuterHeapGetSize(pMemInfo) - kHeaderSize;
 
-    return MaxFit(*pMemInfo);
+    return *pMemInfo;
 }
 
 ///////////////////////////////////////

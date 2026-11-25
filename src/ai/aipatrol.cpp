@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aipatrol.cpp,v 1.25 1999/12/22 13:13:45 BFarquha Exp $
 //
@@ -23,6 +22,8 @@
 #include <propbase.h>
 #include <propobsv.h>
 
+#include <linkman.h>
+#include <aiman.h>
 #include <aiactloc.h>
 #include <aiapiiai.h>
 #include <aidfndpt.h>
@@ -176,7 +177,7 @@ STDMETHODIMP_(BOOL) cAIPatrol::Save(ITagFile * pTagFile)
 
 STDMETHODIMP_(BOOL) cAIPatrol::Load(ITagFile * pTagFile)
 {
-   if (AIOpenTagBlock(GetID(), kAISL_Patrol, 0, 0, pTagFile))
+   if (AIOpenTagBlock(GetID(), kAISL_Patrol, 0, 1, pTagFile))
    {
       BaseAbilityLoad(pTagFile);
       m_CheckPropTimer.Load(pTagFile);
@@ -565,3 +566,36 @@ ObjID cAIPatrol::TargetNextPatrolObj()
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+
+ObjID AIGetCurrentPatrolObj(ObjID aiObj)
+{
+   if (ObjIsAI(aiObj))
+   {
+      LinkID linkId = g_pAICurPatrolLinks->GetSingleLink(aiObj, LINKOBJ_WILDCARD);
+      sLink link;
+
+      if (linkId)
+      {
+         g_pAICurPatrolLinks->Get(linkId, &link);
+         return link.dest;
+      }
+   }
+   return OBJ_NULL;
+}
+
+void AISetCurrentPatrolObj(ObjID aiObj, ObjID patrolObj)
+{
+   if (ObjIsAI(aiObj) && patrolObj != OBJ_NULL)
+   {
+      AutoAppIPtr(LinkManager);
+      IRelation * pPatrolRel = pLinkManager->GetRelationNamed("AIPatrol");
+
+      if (!pPatrolRel->AnyLinks(patrolObj, LINKOBJ_WILDCARD) && !pPatrolRel->AnyLinks(LINKOBJ_WILDCARD, patrolObj))
+         return;
+
+      LinkID linkId = g_pAICurPatrolLinks->GetSingleLink(aiObj, LINKOBJ_WILDCARD);
+      if (linkId)
+         g_pAICurPatrolLinks->Remove(linkId);
+      g_pAICurPatrolLinks->Add(aiObj, patrolObj);
+   }
+}

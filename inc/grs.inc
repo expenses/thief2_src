@@ -45,6 +45,7 @@ GRS_BITMAP_H            equ     10      ;height
 GRS_BITMAP_ROW          equ     12      ;bytes in row of containing bitmap
 GRS_BITMAP_WLOG         equ     14      ;log2 of w
 GRS_BITMAP_HLOG         equ     15      ;log2 of h
+GRS_BITMAP_ROWLOG       equ     16      ;log2 of row
 GRS_BITMAP_SIZE         equ     16
 
 ; lrpp list for scanline pixel-based drawing.

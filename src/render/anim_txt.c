@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/anim_txt.c,v 1.25 1999/08/05 17:28:08 Justin Exp $
 // hack for animating textures for ects prior to real syste
 
@@ -20,6 +19,8 @@
 #include <storeapi.h>
 #include <resapi.h>
 #include <resdata.h>
+#include <imgrstyp.h>
+#include <appagg.h>
 
 #include <texmem.h>
 #include <portal.h>
@@ -54,22 +55,66 @@ BOOL ectsAnimTxtValidName(char *fname)
    return FALSE;
 }
 
-BOOL ectsAnimTxtIgnore(const char *fname)
+static BOOL ectsAnimResExists(IResMan *pResMan, const char *path, const char *name)
 {
-   char *t, test_c;
+   IRes *pRes = IResMan_Bind(pResMan, name, RESTYPE_IMAGE, NULL, path, 0);
+   if (!pRes)
+      return FALSE;
+   COMRelease(pRes);
+   return TRUE;
+}
+
+BOOL ectsAnimTxtIgnore(const char *fname, const char *path)
+{
+   const char *t, *p;
+   char buf[MAX_PATH], *s;
+   uint frame;
+   int len;
+   BOOL found;
+   IResMan *pResMan;
+
    if (ectsAnimLoading) return FALSE;
    t=strrchr(fname,'_');
    if (t==fname) return FALSE;
    if (t==NULL) return FALSE;
    if (t>=fname+strlen(fname)-1) return FALSE;
-   if (((t-fname)==strlen(fname)-2)||   // one character after t
-       (*(t+2)=='.'))
+   p=t+1;
+   if ((*p<'1')||(*p>'9'))
+      return FALSE;
+   for (p++; *p && *p!='.'; p++)
+      if ((*p<'0')||(*p>'9'))
+         return FALSE;
+   if (p-t-1>1)
    {
-      test_c=*(t+1);
-      if ((test_c>='0')&&(test_c<='9'))
-         return TRUE;
+      frame=atoi(t+1);
+      if (frame==0 || frame>=MAX_FRAMES)
+         return FALSE;
+
+      len=t-fname+1;
+      pResMan=AppGetObj(IResMan);
+      memcpy(buf,fname,len);
+      s=buf+len;
+      *s='\0';
+      found=ectsAnimResExists(pResMan,path,buf);
+      s--;
+      *s='\0';
+      if (!found && !ectsAnimResExists(pResMan,path,buf))
+      {
+         SafeRelease(pResMan);
+         return FALSE;
+      }
+      if (frame>1)
+      {
+         strcat(s,"_1");
+         if (!ectsAnimResExists(pResMan,path,buf))
+         {
+            SafeRelease(pResMan);
+            return FALSE;
+         }
+      }
+      SafeRelease(pResMan);
    }
-   return FALSE;
+   return TRUE;
 }
 
 int ectsAnimTxtTime=0;
@@ -82,6 +127,31 @@ int ectsAnimTxtTime=0;
 #define FLAGS_RUNTIME  (0xff<<8)
 #define FLAG_PORTAL    (1<<8)
 #define FLAG_CONFIGURE_ME (1<<9)
+#define FLAG_MTL_RATE  (1<<10)
+#define FLAG_MTL_FRAMES (1<<11)
+#define FLAG_MTL_FORCE (1<<12)
+
+#define FLAGS_MTL      (FLAG_WRAP|FLAG_RANDINC|FLAG_REVERSE)
+
+#define ALPHA_OPAQUE   (1<<0)
+#define ALPHA_KEYED    (1<<1)
+#define ALPHA_BLENDED  (1<<2)
+
+#define kMtlAniRate          0x02
+#define kMtlForceLocalPal    0x4000
+#define kMtlForceAniSettings 0x8000
+
+typedef struct sMaterial
+{
+   ulong flags;
+   int aniRate;
+   ulong aniMode;
+   int aniFrames;
+} sMaterial;
+
+#define BitmapMaterial(bm) ((sMaterial *)(bm)->extra)
+
+EXTERN uchar *g_pResImagePal;
 
 #define DEF_RATE 250
 #define DEF_FLAG FLAG_WRAP
@@ -144,19 +214,94 @@ IRes *ectsAnimSearchForFrame(char *name, int idx, char *path, BOOL portal_tmap)
    strcpy(buf,name);
    s=extension_p(buf);
    if ((s!=NULL)&&(s!=buf)) *(s-1)='\0';
-   if (strlen(buf)>=7) return NULL;   // too long a name for a frame add on
+   if (strlen(buf)>=30) return NULL;   // too long a name for a frame add on
    sprintf(buf+strlen(buf),"_%d",idx);
    return texmemLoadSingleRes(path, buf, portal_tmap);
 }
 
 static IAnimTexProperty* gpAnimProp = NULL;
 
+int ectsAnimBitmapAlpha(grs_bitmap *bm)
+{
+   if (bm->flags&BMF_TRANS)
+      return ALPHA_KEYED;
+   if ((bm->flags&BMF_RGB_MASK)==BMF_RGB_4444 || (bm->flags&BMF_RGB_MASK)==BMF_RGB_8888)
+      return ALPHA_BLENDED;
+   return ALPHA_OPAQUE;
+}
+
 // do initial setup and configure for an anim texture from properties
 static void ectsAnimConfigure(ectsAnimInfo *us)
 {
    static sAnimTexProp defprop = { DEF_RATE, DEF_FLAG }; 
    sAnimTexProp* prop = &defprop;
-   PROPERTY_GET(gpAnimProp,GetResTextureObj(us->frame_hnd[0]),&prop);
+   grs_bitmap *bm;
+   int i;
+   ObjID txtObj;
+
+   txtObj=GetResTextureObj(us->frame_hnd[0]);
+   if (txtObj)
+      PROPERTY_GET(gpAnimProp,txtObj,&prop);
+   if (prop==&defprop)
+   {
+      if (us->flags&FLAG_MTL_RATE)
+      {
+         us->flags &= ~FLAG_CONFIGURE_ME; 
+         return;
+      }
+      bm=(grs_bitmap *) IRes_Lock(us->frame_hnd[0]);
+      if (bm && BitmapMaterial(bm))
+      {
+         if (BitmapMaterial(bm)->flags&kMtlAniRate)
+         {
+            us->rate=BitmapMaterial(bm)->aniRate;
+            us->flags &= FLAGS_RUNTIME; 
+            us->flags=(us->flags&~FLAG_CONFIGURE_ME)|((short)BitmapMaterial(bm)->aniMode&FLAGS_MTL)|FLAG_MTL_RATE;
+         }
+         if (!(us->flags&FLAG_MTL_FRAMES))
+         {
+            for (i=1; i<us->cnt; i++)
+            {
+               MtlInheritBitmapMaterial((grs_bitmap *) IRes_Lock(us->frame_hnd[i]),bm);
+               IRes_Unlock(us->frame_hnd[i]);
+            }
+            us->flags|=FLAG_MTL_FRAMES;
+         }
+         if (us->flags&FLAG_MTL_RATE)
+         {
+            IRes_Unlock(us->frame_hnd[0]);
+            return;
+         }
+      }
+      IRes_Unlock(us->frame_hnd[0]);
+   }
+   else if (!(us->flags&FLAG_MTL_FRAMES))
+   {
+      us->flags|=FLAG_MTL_FRAMES;
+      bm=(grs_bitmap *) IRes_Lock(us->frame_hnd[0]);
+      if (bm && BitmapMaterial(bm))
+      {
+         for (i=1; i<us->cnt; i++)
+         {
+            MtlInheritBitmapMaterial((grs_bitmap *) IRes_Lock(us->frame_hnd[i]),bm);
+            IRes_Unlock(us->frame_hnd[i]);
+         }
+         if (BitmapMaterial(bm)->flags&kMtlForceAniSettings)
+         {
+            us->rate=BitmapMaterial(bm)->aniRate;
+            us->flags &= FLAGS_RUNTIME; 
+            us->flags=(us->flags&~FLAG_CONFIGURE_ME)|((short)BitmapMaterial(bm)->aniMode&FLAGS_MTL)|FLAG_MTL_RATE|FLAG_MTL_FORCE;
+            IRes_Unlock(us->frame_hnd[0]);
+            return;
+         }
+      }
+      IRes_Unlock(us->frame_hnd[0]);
+   }
+   else if (us->flags&FLAG_MTL_FORCE)
+   {
+      us->flags &= ~FLAG_CONFIGURE_ME; 
+      return;
+   }
    us->rate=prop->rate;
    us->flags &= FLAGS_RUNTIME; 
    us->flags|=prop->flags;
@@ -167,9 +312,51 @@ static void ectsAnimConfigure(ectsAnimInfo *us)
 BOOL ectsAnimRefresh(IRes *pRes, sAnimTexProp *newvals)
 {
    ectsAnimInfo *animData;
+   grs_bitmap *bm;
+
    if (!pRes) return FALSE;
    animData = GetResAnimData(pRes);
    if (!animData) return FALSE;
+   if (newvals->flags&FLAG_CONFIGURE_ME)
+   {
+      newvals->flags &= ~FLAG_CONFIGURE_ME;
+      if (animData->flags&FLAG_MTL_RATE)
+      {
+         animData->flags &= ~FLAG_CONFIGURE_ME; 
+         newvals->rate=animData->rate;
+         newvals->flags=(newvals->flags&~FLAGS_MTL)|(animData->flags&FLAGS_MTL);
+         return TRUE;
+      }
+      bm=(grs_bitmap *) IRes_Lock(pRes);
+      if (bm && BitmapMaterial(bm) && (BitmapMaterial(bm)->flags&kMtlAniRate))
+      {
+         animData->rate=BitmapMaterial(bm)->aniRate;
+         animData->flags=(animData->flags&FLAGS_RUNTIME&~FLAG_CONFIGURE_ME)|((short)BitmapMaterial(bm)->aniMode&FLAGS_MTL)|FLAG_MTL_RATE;
+         if (BitmapMaterial(bm)->flags&kMtlForceAniSettings)
+            animData->flags|=FLAG_MTL_FORCE;
+         newvals->rate=BitmapMaterial(bm)->aniRate;
+         newvals->flags=(newvals->flags&~FLAGS_MTL)|(animData->flags&FLAGS_MTL);
+         IRes_Unlock(pRes);
+         return TRUE;
+      }
+   }
+   else
+   {
+      if (animData->flags&FLAG_MTL_FORCE)
+      {
+         animData->flags &= ~FLAG_CONFIGURE_ME; 
+         return TRUE;
+      }
+      bm=(grs_bitmap *) IRes_Lock(pRes);
+      if (bm && BitmapMaterial(bm) && (BitmapMaterial(bm)->flags&kMtlForceAniSettings))
+      {
+         animData->rate=BitmapMaterial(bm)->aniRate;
+         animData->flags=(animData->flags&FLAGS_RUNTIME&~FLAG_CONFIGURE_ME)|(newvals->flags&FLAGS_PROP&~FLAGS_MTL)|((short)BitmapMaterial(bm)->aniMode&FLAGS_MTL)|FLAG_MTL_RATE|FLAG_MTL_FORCE;
+         IRes_Unlock(pRes);
+         return TRUE;
+      }
+   }
+   IRes_Unlock(pRes);
    animData->rate=newvals->rate;
    animData->flags=(animData->flags&FLAGS_RUNTIME)|(newvals->flags&FLAGS_PROP);
    animData->flags &= ~FLAG_CONFIGURE_ME; 
@@ -178,96 +365,139 @@ BOOL ectsAnimRefresh(IRes *pRes, sAnimTexProp *newvals)
 
 // sees if the texture named here has anims, if so load an anim block, then know about it
 //   path and portal_tmap for now, i guess
-void  ectsAnimTxtCheckLoad(IRes *me, BOOL portal_tmap, char *path, int txt_id)
+int   ectsAnimTxtCheckLoad(IRes *me, BOOL portal_tmap, char *path, int txt_id)
 {
    char name[MAX_STORENAME+1];
    ectsAnimInfo *animData;
+   int alpha=0;
 
    if (!me)
-      return;
+      return 0;
 
    animData = GetResAnimData(me);
    strcpy(name, IRes_GetName(me));
 
    if (animData)
    {
-      // We are already a known animation
-      if (animData->lock_cnt && animData->txt_id && txt_id && (animData->txt_id!=txt_id))
-         Warning(("AnimTxt: already animating with different txt_id! (old %d vs new %d)\n",animData->txt_id,txt_id));
-      else
-      {
-         optConfigSpew("anim_txt_load",("AnimTxt: %s bumping lock to %d\n",name, animData->lock_cnt+1));
-      }
       animData->lock_cnt++;   // we already exist, create new local instance, i guess??
+      return animData->alpha;
    }
    else
    {
       int frame_idx=1, old_cback_idx=texmem_callback_idx, base_align;
+      int max_frames=MAX_FRAMES;
+      BOOL mipmap=FALSE;
+      uchar *old_pal=g_pResImagePal;
       IRes *nxt_frame;
+      grs_bitmap *bm;
+
+      bm = (grs_bitmap *) IRes_Lock(me);
+      if (!bm)
+      {
+         IRes_Unlock(me);
+         return 0;
+      }
+      if (bm->flags&BMF_MIPMAP)
+         mipmap=TRUE;
+      if (BitmapMaterial(bm))
+      {
+         sMaterial *pMtl=BitmapMaterial(bm);
+         if (pMtl->aniFrames>0 && pMtl->aniFrames<MAX_FRAMES)
+            max_frames=pMtl->aniFrames;
+         if (pMtl->flags&kMtlForceLocalPal)
+            g_pResImagePal=NULL;
+      }
+      IRes_Unlock(me);
 
       // GROSS only use _ at end if !txt_id hacks
       if (txt_id==0 && (name[strlen(name)-1]!='_'))
-         return;
-      if (name[strlen(name)-1]=='_')
-         name[strlen(name)-1]='\0';
-      ectsAnimLoading=TRUE;
-      texmem_callback_idx=TEXMEM_NO_HND;  // make sure we are at NO_HND
-      // Note that it's okay to not find nxt_frame; we don't complain...
-      nxt_frame=ectsAnimSearchForFrame(name,frame_idx,path,portal_tmap);
-      if (nxt_frame)
       {
-         // 16 bit horror
-         if (!portal_tmap)
+         alpha=ectsAnimBitmapAlpha((grs_bitmap *) IRes_Lock(me));
+         IRes_Unlock(me);
+      }
+      else
+      {
+         if (name[strlen(name)-1]=='_')
+            name[strlen(name)-1]='\0';
+         ectsAnimLoading=TRUE;
+         texmem_callback_idx=TEXMEM_NO_HND;  // make sure we are at NO_HND
+         // Note that it's okay to not find nxt_frame; we don't complain...
+         if (max_frames!=1 && (nxt_frame=ectsAnimSearchForFrame(name,frame_idx,path,portal_tmap))!=NULL)
          {
-            grs_bitmap *bm = (grs_bitmap *) IRes_Lock(me);
-            base_align=bm->align;
-            bm = (grs_bitmap *) IRes_Lock(nxt_frame);
-            bm->align=base_align;
-            IRes_Unlock(me);
-            IRes_Unlock(nxt_frame);
-         }
-         optConfigSpew("anim_txt_load",("Loading anim texture %s ",name));
-         animData=(ectsAnimInfo *)Malloc(sizeof(ectsAnimInfo));
-         SetResAnimData(me, animData);
-         animData->flags = 0; 
-         animData->frame_hnd[0]=me;
-         animData->frame_hnd[frame_idx++]=nxt_frame;
-         while ((nxt_frame=ectsAnimSearchForFrame(name,frame_idx,path,portal_tmap))!=NULL)
-         {
-            animData->frame_hnd[frame_idx++]=nxt_frame;
+            // 16 bit horror
             if (!portal_tmap)
             {
-               grs_bitmap *bm=(grs_bitmap *) IRes_Lock(nxt_frame);
+               bm = (grs_bitmap *) IRes_Lock(me);
+               base_align=bm->align;
+               bm = (grs_bitmap *) IRes_Lock(nxt_frame);
+               if (mipmap)
+                  bm->flags|=BMF_MIPMAP;
                bm->align=base_align;
+               alpha=ectsAnimBitmapAlpha(bm);
+               IRes_Unlock(me);
                IRes_Unlock(nxt_frame);
             }
-            if (frame_idx>=MAX_FRAMES)
+            else
             {
-#ifndef SHIP
-               mprintf("HEY! Used all available anim_txt frames, maybe more for %s (%d)\n",name,frame_idx);
-#endif
-               break;
+               bm = (grs_bitmap *) IRes_Lock(nxt_frame);
+               if (mipmap)
+                  bm->flags|=BMF_MIPMAP;
+               alpha=ectsAnimBitmapAlpha(bm);
+               IRes_Unlock(nxt_frame);
             }
-         }
-         optConfigSpew("anim_txt_load",("- found %d frames\n",frame_idx));
-         animData->cnt=frame_idx;
-         animData->lock_cnt=1;
-         animData->cur=0;
-         while (frame_idx<MAX_FRAMES)
-            animData->frame_hnd[frame_idx++]=NULL;
-         // if so, add an animsys record
-         animData->txt_id=txt_id;
-         animData->last_time=GetSimTime();
-         ectsAnimConfigure(animData);
-         animData->flags |= FLAG_CONFIGURE_ME; 
+            animData=(ectsAnimInfo *)Malloc(sizeof(ectsAnimInfo));
+            SetResAnimData(me, animData);
+            animData->flags = 0; 
+            animData->frame_hnd[0]=me;
+            animData->frame_hnd[frame_idx++]=nxt_frame;
+            while (frame_idx<max_frames && (nxt_frame=ectsAnimSearchForFrame(name,frame_idx,path,portal_tmap))!=NULL)
+            {
+               animData->frame_hnd[frame_idx++]=nxt_frame;
+               bm=(grs_bitmap *) IRes_Lock(nxt_frame);
+               if (portal_tmap)
+               {
+                  if (mipmap)
+                     bm->flags|=BMF_MIPMAP;
+                  alpha|=ectsAnimBitmapAlpha(bm);
+                  IRes_Unlock(nxt_frame);
+               }
+               else
+               {
+                  if (mipmap)
+                     bm->flags|=BMF_MIPMAP;
+                  bm->align=base_align;
+                  alpha|=ectsAnimBitmapAlpha(bm);
+                  IRes_Unlock(nxt_frame);
+               }
+               if (frame_idx>=MAX_FRAMES)
+                  break;
+            }
+            animData->cnt=frame_idx;
+            animData->lock_cnt=1;
+            animData->cur=0;
+            while (frame_idx<MAX_FRAMES)
+               animData->frame_hnd[frame_idx++]=NULL;
+            // if so, add an animsys record
+            animData->txt_id=txt_id;
+            animData->last_time=GetSimTime();
+            ectsAnimConfigure(animData);
+            animData->flags |= FLAG_CONFIGURE_ME; 
+            animData->alpha=alpha;
 
-         if (portal_tmap)
-            animData->flags|=FLAG_PORTAL;
-         if (txt_id)
-            add_to_secret_list(me);
+            if (portal_tmap)
+               animData->flags|=FLAG_PORTAL;
+            if (txt_id)
+               add_to_secret_list(me);
+         }
+         ectsAnimLoading=FALSE;
+         texmem_callback_idx=old_cback_idx;
+         alpha|=ectsAnimBitmapAlpha((grs_bitmap *) IRes_Lock(me));
+         IRes_Unlock(me);
+         if (animData)
+            animData->alpha|=alpha;
       }
-      ectsAnimLoading=FALSE;
-      texmem_callback_idx=old_cback_idx;
+      g_pResImagePal=old_pal;
+      return alpha;
    }
 }
 
@@ -306,7 +536,7 @@ void ectsAnimRunSingle(ectsAnimInfo *anim)
       anim->last_time = ectsAnimTxtTime;
       diff = 0;
    }
-   else if (diff>2000)
+   else if (diff>2000 && !(anim->flags & FLAG_MTL_RATE))
    {
       optConfigSpew("anim_txt_frame",("Anim texture %d was run with diff %d\n",anim->txt_id,diff));
       anim->last_time = ectsAnimTxtTime;
@@ -316,6 +546,12 @@ void ectsAnimRunSingle(ectsAnimInfo *anim)
    // Load the rate data from prop 
    // for now, rate cannot be changed once loaded
 //   ectsAnimConfigure(anim,anim->txt_id);
+
+   if (anim->rate<=0)
+   {
+      anim->last_time = ectsAnimTxtTime;
+      return;
+   }
 
    optConfigSpew("anim_txt_frame",("Anim texture %d update at frame %d (rate %d sim %d)\n",anim->txt_id,anim->cur,anim->rate,GetSimTime()));
    while (diff>anim->rate) // turn over to next frame

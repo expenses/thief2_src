@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ////////////////////////////////////////////////////////////////////////////////
 //$Header: r:/t2repos/thief2/src/sim/prjctile.cpp,v 1.94 2000/03/18 15:24:51 ccarollo Exp $
 //
@@ -164,7 +163,11 @@ ObjID launchProjectile(ObjID launcher, ObjID proj_arch, float power, int flags, 
 
    // Bail if unsuccessful
    if (proj_id == OBJ_NULL)
+   {
+      if (new_object)
+         pObjSys->EndCreate(proj_id);
       return OBJ_NULL;
+   }
 
    // Determine initial position
    if (loc == NULL)
@@ -249,11 +252,14 @@ ObjID launchProjectile(ObjID launcher, ObjID proj_arch, float power, int flags, 
 
       mx_scale_addeq_vec(&end.vec, &mat.vec[0], push_dist);
 
-      cPhysDimsProp *pDimsProp;
+      cPhysDimsProp *pDimsProp = NULL;
       g_pPhysDimsProp->Get(proj_id, &pDimsProp);
 
       ObjID hit_obj;
 
+      if (pDimsProp == NULL)
+         mx_copy_vec(&pos, &end.vec);
+      else
       if (pDimsProp->radius[0] == 0.0)
       {
          if (PhysRaycast(start, end, &hit, &hit_obj, 0.0) != kCollideNone)
@@ -270,19 +276,9 @@ ObjID launchProjectile(ObjID launcher, ObjID proj_arch, float power, int flags, 
          // Try spherecasting first
          if (PhysObjValidPos(proj_id, NULL))
          {
-            int contactCount;
-            if ((contactCount = SphrSpherecastStatic(&start, &end, pDimsProp->radius[0], 0)) > 0)
-            {
-               // Find the collision with the lowest timestamp
-               sSphrContact *pContact = &gaSphrContact[0];
-               for (int j=1; j<contactCount; j++)
-               {
-                  if (gaSphrContact[j].time < pContact->time)
-                     pContact = &gaSphrContact[j];
-               }
-
-               hit_time = pContact->time * 0.95;
-            }
+            mxs_real sphere_time;
+            if (!SphrRaycast(&start, &end, NULL, &sphere_time, NULL, NULL, pDimsProp->radius[0]))
+               hit_time = sphere_time * 0.95;
          }
          else
             hit_time = 0.0;
@@ -453,7 +449,7 @@ BOOL ObjIsProjectile(ObjID obj)
 void shoot_gun_type(char* arg)
 {
    // eliminate trailing whitespace
-   for (char* s = arg +strlen(arg) - 1; s >= arg && isspace(*s); s--)
+   for (char* s = arg +strlen(arg) - 1; s >= arg && isspace((uchar)*s); s--)
       *s = '\0'; 
 
    AutoAppIPtr_(ObjectSystem,ObjSys);

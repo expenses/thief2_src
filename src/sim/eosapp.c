@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sim/eosapp.c,v 1.34 2000/02/24 23:43:11 mahk Exp $
 
 // Interface to object system
@@ -46,7 +45,10 @@ void CellRefInit (void)
 #pragma off(unreferenced)
 ObjRefID *CellRefListFunc (void *bin, BOOL create)
 {
-   int n = * (int *) bin;
+   int n;
+   if (wr_num_cells == 0)
+      return NULL;
+   n = * (int *) bin;
    return (ObjRefID *) &WR_CELL(n)->refs;
 }
 #pragma on(unreferenced)
@@ -101,37 +103,41 @@ int CellBinComputeFunc (ObjID obj, BoundingPrism *bound, void *bins)
 {
    int *gbins = (int *) bins;
    int x, count = 0;
-   ObjPos* pos = ObjPosGet(obj); 
 
-   x = CellFromPos(pos);
-   if (x != CELL_INVALID) {
-      mxs_vector bmin, bmax;
-      bmin.x = bound->xmin;
-      bmin.y = bound->ymin;
-      bmin.z = bound->zmin;
-      bmax.x = bound->xmax;
-      bmax.y = bound->ymax;
-      bmax.z = bound->zmax;
+   if (wr_num_cells != 0)
+   {
+      ObjPos* pos = ObjPosGet(obj); 
 
-      count = PortalCellsInArea(gbins, OUR_MAX_REFS, &bmin, &bmax, &pos->loc);
+      x = CellFromPos(pos);
+      if (x != CELL_INVALID) {
+         mxs_vector bmin, bmax;
+         bmin.x = bound->xmin;
+         bmin.y = bound->ymin;
+         bmin.z = bound->zmin;
+         bmax.x = bound->xmax;
+         bmax.y = bound->ymax;
+         bmax.z = bound->zmax;
+
+         count = PortalCellsInArea(gbins, OUR_MAX_REFS, &bmin, &bmax, &pos->loc);
 
 #ifndef SHIP
-      if (always_split_all_models)
-         obj_split[obj] = (count >= 1) ? 2 : 0;
-      else
+         if (always_split_all_models)
+            obj_split[obj] = (count >= 1) ? 2 : 0;
+         else
 #endif
-         obj_split[obj] = (portal_area_flags & PORTAL_SPLITS_OBJECT ? 2 : 0);
+            obj_split[obj] = (portal_area_flags & PORTAL_SPLITS_OBJECT ? 2 : 0);
 
 #ifdef EDITOR
-      if (hilight_split_objs && count > 1)
-         hilightAddByObjId(obj);
+         if (hilight_split_objs && count > 1)
+            hilightAddByObjId(obj);
 #endif
 
-      if (show_cells)
-      {
-         int i;
-         for (i=0; i < count; ++i)
-            WR_CELL(gbins[i])->flags |= CELL_RENDER_WIREFRAME_ONCE;
+         if (show_cells)
+         {
+            int i;
+            for (i=0; i < count; ++i)
+               WR_CELL(gbins[i])->flags |= CELL_RENDER_WIREFRAME_ONCE;
+         }
       }
    }
 

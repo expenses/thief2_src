@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/editor/status.c,v 1.12 2000/02/19 13:11:27 toml Exp $
 
 // Status line system
@@ -101,6 +100,7 @@ void StatusStartDrawing(void)
    short w = RectWidth(&rect);
    short h = RectHeight(&rect);
    
+   ScrnLockDrawCanvas();
    gr_init_sub_canvas(grd_canvas, &canv, rect.ul.x, rect.ul.y,w,h);
    gr_push_canvas(&canv);
 
@@ -108,6 +108,7 @@ void StatusStartDrawing(void)
 
 void StatusStopDrawing(void)
 {
+   ScrnUnlockDrawCanvas();
    gr_pop_canvas();
    ScrnForceUpdateRect(&rect);
    gr_close_canvas(&canv);
@@ -142,9 +143,11 @@ void StatusDrawStringAll(void)
 
 int str_wid(char* s)
 {
+   int w;
    guiStyleSetupFont(NULL,StyleFontNormal); 
-   gr_font_string_width(gr_get_font(),s); 
+   w = gr_font_string_width(gr_get_font(),s); 
    guiStyleCleanupFont(NULL,StyleFontNormal); 
+   return w;
 }
 
 void StatusField(int x, char *s)

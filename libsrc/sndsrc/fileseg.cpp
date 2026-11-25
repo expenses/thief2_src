@@ -25,7 +25,7 @@ cFileSegment::cFileSegment()
 cFileSegment::~cFileSegment()
 {
    if ( mpInFile != NULL ) {
-      fclose( mpInFile );
+      lg_fclose( mpInFile );
    }
 }
 
@@ -35,7 +35,7 @@ cFileSegment::Init( char         *pName,
                     sSndAttribs  *pAttribs,
                     BOOL         doDouble )
 {
-   mpInFile = fopen( pName, "rb" );
+   mpInFile = lg_fopen( pName, "rb" );
    assert( mpInFile != NULL );
 
    InitBase( offset, pAttribs, doDouble );
@@ -47,10 +47,10 @@ cFileSegment::GetRawData( void    *pDst,
 {
    int nRead;
    if ( mNeedsSeek ) {
-      fseek( mpInFile, mSrcOffset, SEEK_SET );
+      lg_fseek( mpInFile, mSrcOffset, SEEK_SET );
    }
    //mprintf("fileseg %x   %d bytes @ %d seek: %d\n", this, nBytes, mSrcOffset, mNeedsSeek);
-   nRead = fread( pDst, 1, nBytes, mpInFile );
+   nRead = lg_fread( pDst, 1, nBytes, mpInFile );
    assert( nRead == nBytes );
 
    return pDst;

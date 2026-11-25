@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 #include "gunproj.h"
 
 extern "C"
@@ -332,6 +331,8 @@ static ObjID GunFireProjectile(ObjID owner, ObjID archetype, int flags,
    if (bulletID == OBJ_NULL) {
       // Should this be an assertion?
       Warning(("GunMakeProjectile: couldn't create new projectile!\n"));
+      if (new_object)
+         EndObjectCreate(bulletID);
       return OBJ_NULL;
    }
 
@@ -428,9 +429,9 @@ ObjID GunLaunchProjectile(ObjID owner, ObjID archetype, sLaunchParams *pParams)
    {
       Location hitLoc;
       BOOL good = true;
-      Location validLoc;
+      Location validLoc = {0};
       Location *pValidLoc;
-      Location testLoc;
+      Location testLoc = {0};
 
       if ((pParams->flags)&kLaunchCheckPlayerHead)
       {

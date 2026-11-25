@@ -30,6 +30,7 @@ EXTERN float compute_flashbomb_effects(uchar *rgb);
 
 EXTERN BOOL RendFlashPropInit(void);
 EXTERN void RendFlashPropShutdown(void);
+EXTERN void RendFlashReset(void);
 
 
 typedef struct FlashbombRender FlashbombRender;

@@ -88,8 +88,6 @@ long cJoystick::FieldOffset(eJoystickObjs axis)
       case kJoystickXAxis: return FIELD_OFFSET(sJoyState, x);
       case kJoystickYAxis: return FIELD_OFFSET(sJoyState, y);
       case kJoystickZAxis: return FIELD_OFFSET(sJoyState, z);
-      case kJoystickXRot: return FIELD_OFFSET(sJoyState, rx);
-      case kJoystickYRot: return FIELD_OFFSET(sJoyState, ry);
       case kJoystickZRot: return FIELD_OFFSET(sJoyState, rz);
       case kJoystickUSlider: return FIELD_OFFSET(sJoyState, u);
       case kJoystickVSlider: return FIELD_OFFSET(sJoyState, v);
@@ -188,17 +186,21 @@ STDMETHODIMP cJoystick::SetCooperativeLevel(BOOL excl, BOOL foreground)
    Assert_(m_pDev!=NULL);
    IWinApp *pWA = AppGetObj(IWinApp);
    HWND hMainWnd = pWA->GetMainWnd();
-   HRESULT hRes;
-
-   hRes = m_pDev->SetCooperativeLevel(hMainWnd,
-                                      (excl ? DISCL_EXCLUSIVE : DISCL_NONEXCLUSIVE) |
-                                      (foreground ? DISCL_FOREGROUND : DISCL_BACKGROUND));
+   pWA->Release();
+   DWORD dwFlags = 0;
+   if (excl)
+      dwFlags = DISCL_EXCLUSIVE;
+   if (foreground)
+      dwFlags |= DISCL_FOREGROUND;
+   HRESULT hRes = m_pDev->SetCooperativeLevel(hMainWnd, dwFlags);
+#ifndef SHIP
    if (FAILED(hRes))
    {
       if (config_is_defined("dinput_spew"))
          Warning(("cJoystick::SetCooperativeLevel FAILED\n"));
    }
-   return E_FAIL;
+#endif
+   return SUCCEEDED(hRes) ? S_OK : E_FAIL;
 }
 
 cJoystick::cJoystick():
@@ -254,19 +256,10 @@ STDMETHODIMP cJoystick::Init(LPDIRECTINPUTDEVICE pDev)
       m_pDev = NULL;
       return E_FAIL;
    }
-   // set the cooperative level
-   // we need the main app's HWND
-   IWinApp *pWA = AppGetObj(IWinApp);
-
-   Assert_(pWA != NULL);
-   HWND hMainWnd = pWA->GetMainWnd();
-   SafeRelease(pWA);
-   if (FAILED(m_pDev->SetCooperativeLevel(hMainWnd, DISCL_EXCLUSIVE | DISCL_FOREGROUND)))
-      // TODO: put back to foreground?
+   if (FAILED(SetCooperativeLevel(TRUE, TRUE)))
    {
       Warning(("cJoystick::cJoystick - SetCooperativeLevel FAILED\n"));
       pDev->Release();
-      m_pDev = NULL;
       return E_FAIL;
    }
 
@@ -277,7 +270,9 @@ STDMETHODIMP cJoystick::Init(LPDIRECTINPUTDEVICE pDev)
    if (FAILED(hRes))
    {
       Warning(("cJoystick::cJoystick - SetDataFormat FAILED\n"));
+#ifndef SHIP
       DIErrorSpew(hRes);
+#endif
       m_pDev->Release();
       m_pDev = NULL;
       return E_FAIL;
@@ -315,14 +310,8 @@ STDMETHODIMP cJoystick::Init(LPDIRECTINPUTDEVICE pDev)
 
 cJoystick::~cJoystick(void)
 {
-   HRESULT hRes;
-
-   if ( m_pDev != NULL ) {
-      hRes = m_pDev->Unacquire();
-      if (FAILED(hRes))
-         // unacquisition failed
-         DIErrorSpew(hRes);
-   }
+   if ( m_pDev != NULL )
+      m_pDev->Unacquire();
 
    globalJoyDevice = NULL;      
    SafeRelease(m_pDev);
@@ -348,7 +337,9 @@ HRESULT cJoystick::ReacquireInput(void)
     hRes = m_pDev->Acquire();
     if (FAILED(hRes)) {
        // acquisition failed
+#ifndef SHIP
        DIErrorSpew(hRes);
+#endif
     }
     return hRes;
 }
@@ -379,8 +370,10 @@ STDMETHODIMP cJoystick::GetState(sJoyState *pState)
       // if so, then attempt to reacquire.  
       if ((hRes == DIERR_INPUTLOST) || (hRes == DIERR_NOTACQUIRED))
          ReacquireInput();
+#ifndef SHIP
       else
          DIErrorSpew(hRes);
+#endif
    } 
 
    // clear fields which device does not support

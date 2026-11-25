@@ -16,6 +16,7 @@
 
 #include <sndseg.h>
 #include <res.h>
+#include <lg_file.h>
 
 class cRezSegment : public cSndSegment
 
@@ -51,7 +52,7 @@ public:
               
 
 private:
-   FILE           *mpInFile;
+   LGFILE         *mpInFile;
 
 };
 

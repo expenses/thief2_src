@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/objmedia.cpp,v 1.6 1999/03/31 17:00:10 Justin Exp $
 //
@@ -142,7 +141,14 @@ void ObjMediaTrans(ObjID objID, int cellID, eMediaState old_medium, eMediaState 
             ESndPlayLoc(&SoundEvent, objID, flow_arch, &ObjPosGet(objID)->loc.vec);
          }
 
-         g_pPlayerMode->SetMode(kPM_Swim);
+         if (g_pPlayerMode->GetMode() != kPM_Climb)
+            g_pPlayerMode->SetMode(kPM_Swim);
+      }
+      else if (((new_medium == kMS_Liquid_Submerged) || (new_medium == kMS_Liquid_Wading)) &&
+               (old_medium == kMS_Invalid))
+      {
+         if (g_pPlayerMode->GetMode() != kPM_Swim)
+            g_pPlayerMode->SetMode(kPM_Swim);
       }
 
       // Body exiting water
@@ -164,7 +170,8 @@ void ObjMediaTrans(ObjID objID, int cellID, eMediaState old_medium, eMediaState 
             ESndPlayLoc(&SoundEvent, objID, flow_arch, &ObjPosGet(objID)->loc.vec);
          }
 
-         g_pPlayerMode->SetMode(kPM_Stand);
+         if (g_pPlayerMode->GetMode() != kPM_Climb)
+            g_pPlayerMode->SetMode(kPM_Stand);
       }
 
       // Foot entering water

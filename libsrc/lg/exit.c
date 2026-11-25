@@ -33,9 +33,13 @@ void SetExitMsg_(char *msg);
 //		errcode = error code to return.
 //		msg     = message to display on console, or NULL
 
+void ExitCrashDump(const char *pszMsg);
+
 void Exit(int errcode, char *msg)
 {
 	SetExitMsg_(msg);
+	if (msg)
+		ExitCrashDump(msg);
 	exit(errcode);
 }
 
@@ -66,6 +70,9 @@ void SetExitMsg_(char *msg)
 
 void PrintExitMsg(void)
 {
+#ifdef _WIN32
+   ClipCursor(NULL);
+#endif
    if (pExitMsg && *pExitMsg)
 #ifdef _WIN32
       MessageBox(NULL, pExitMsg, NULL, MB_OK);

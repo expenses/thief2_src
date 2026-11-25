@@ -3,12 +3,13 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/engfeat/tweqctrl.cpp,v 1.56 2000/02/20 18:11:26 adurant Exp $
 // tweq system controllers
 
 #include <math.h>
+#include <mxang.h>
 #include <stdlib.h>
+#include <ctype.h>
 
 #include <lg.h>
 #include <lgassert.h>
@@ -64,8 +65,11 @@
 #include <iobjnet.h>
 #include <netmsg.h>
 
+#include <cretprop.h>
 #include <dbmem.h>
 #include <vhot.h>
+#include <pgrpprop.h>
+#include <relation.h>
 
 #define min(x,y) ((x) < (y) ? (x) : (y))
 
@@ -221,17 +225,137 @@ static BOOL end_condition(int cfg_flg, int state_flg)
    return TRUE;
 }
 
+#define TWEQ_FIXANG_DEGREES (360.0/65536.0)
+
+static void tweq_step_curve_rate(sTweqBaseConfig *cfg, float *new_val, float *eff_rate, float step)
+{
+   if (cfg->flg_curve&TWEQ_CC_MUL)
+   {
+      if (cfg->flg_curve&TWEQ_CC_JITTER)
+      {
+         float delta=0.05+fabs(1-*eff_rate);
+         float fac=cfg->flg_curve&TWEQ_CC_JITTER;
+         delta=1.0+(delta*fac*frand_hack()/2.0);
+         *eff_rate*=delta;
+      }
+      *new_val*=*eff_rate;
+   }
+   else
+   {
+      *new_val+=*eff_rate*step*0.1;
+      if (cfg->flg_curve&TWEQ_CC_JITTER)
+      {
+         float fac=cfg->flg_curve&TWEQ_CC_JITTER;
+         *new_val+=(*eff_rate*step*0.05*frand_hack()*fac);
+      }
+   }
+}
+
+static void tweq_force_fixang_step(float *delta, float from)
+{
+   float diff=*delta-from;
+   if (diff>0)
+   {
+      if (diff<TWEQ_FIXANG_DEGREES)
+         *delta+=TWEQ_FIXANG_DEGREES;
+   }
+   else if (diff<0)
+   {
+      if (diff>-TWEQ_FIXANG_DEGREES)
+         *delta-=TWEQ_FIXANG_DEGREES;
+   }
+}
+
 // call this with valid limits!
 // returns TRUE if the axis is still ok and val is good
 // FALSE means it exceeded limits and was killed off
-BOOL processTweqAxis(float *val, sTweqBaseConfig *cfg, sTweqBaseState *state, mxs_vector *limits, int ms)
+BOOL processTweqAxis(float *val, sTweqBaseConfig *cfg, sTweqBaseState *state, mxs_vector *limits, int ms, BOOL snap)
 {
    float eff_rate=limits->el[TWEQ_LIMIT_RATE], new_val=*val, step=ms/100.0;;
    AssertMsg(TweqLimitValid(limits),"Calling processTweqAxis with invalid limit\n");
    // first, lets update the val
    if (state->flg_anim&TWEQ_AS_REVERSE)
-      eff_rate*=-1.0;
-   if (cfg->flg_curve&TWEQ_CC_MUL)   // how do we make this time invariant, anyway???
+      eff_rate=-eff_rate;
+   if (cfg->flg_curve&TWEQ_CC_CURVE)
+   {
+      float range=limits->el[TWEQ_LIMIT_HIGH]-limits->el[TWEQ_LIMIT_LOW];
+      float frac=0;
+      if (range!=0.0)
+      {
+         float rel=new_val-limits->el[TWEQ_LIMIT_LOW];
+         float delta;
+         new_val=rel/range;
+         if (cfg->flg_curve&TWEQ_CC_QUARTER)
+         {
+            if (cfg->flg_curve&TWEQ_CC_EASE)
+            {
+               if (new_val>0)
+               {
+                  frac=1;
+                  if (new_val<1)
+                     frac=acos((double)new_val)/(MX_REAL_PI/2);
+               }
+               new_val=frac;
+               tweq_step_curve_rate(cfg,&new_val,&eff_rate,step);
+               if (new_val>1)
+                  new_val=limits->el[TWEQ_LIMIT_HIGH]+1e-5;
+               else if (new_val<0)
+                  new_val=limits->el[TWEQ_LIMIT_LOW]-1e-5;
+               else
+               {
+                  delta=(1-cos(new_val*(MX_REAL_PI/2)))*range;
+                  if (snap && !(cfg->flg_curve&TWEQ_CC_MUL))
+                     tweq_force_fixang_step(&delta,rel);
+                  new_val=limits->el[TWEQ_LIMIT_LOW]+delta;
+               }
+            }
+            else
+            {
+               if (new_val>0)
+               {
+                  frac=1;
+                  if (new_val<1)
+                     frac=1-acos(new_val)/(MX_REAL_PI/2);
+               }
+               new_val=frac;
+               tweq_step_curve_rate(cfg,&new_val,&eff_rate,step);
+               if (new_val>1)
+                  new_val=limits->el[TWEQ_LIMIT_HIGH]+1e-5;
+               else if (new_val<0)
+                  new_val=limits->el[TWEQ_LIMIT_LOW]-1e-5;
+               else
+               {
+                  delta=cos((new_val-1)*(MX_REAL_PI/2))*range;
+                  if (snap && !(cfg->flg_curve&TWEQ_CC_MUL))
+                     tweq_force_fixang_step(&delta,rel);
+                  new_val=limits->el[TWEQ_LIMIT_LOW]+delta;
+               }
+            }
+         }
+         else
+         {
+            new_val=(0.5-new_val)*2;
+            if (new_val<=-1)
+               frac=1;
+            else if (new_val<1)
+               frac=acos(new_val)/MX_REAL_PI;
+            new_val=frac;
+            tweq_step_curve_rate(cfg,&new_val,&eff_rate,step);
+            if (new_val>1)
+               new_val=limits->el[TWEQ_LIMIT_HIGH]+1e-5;
+            else if (new_val<0)
+               new_val=limits->el[TWEQ_LIMIT_LOW]-1e-5;
+            else
+            {
+               delta=(0.5-cos(new_val*MX_REAL_PI)*0.5)*range;
+               if (snap && !(cfg->flg_curve&TWEQ_CC_MUL))
+                  tweq_force_fixang_step(&delta,rel);
+               new_val=limits->el[TWEQ_LIMIT_LOW]+delta;
+            }
+         }
+      }
+   }
+   else if (cfg->flg_curve&TWEQ_CC_MUL)   // how do we make this time invariant, anyway???
    {
       if (cfg->flg_curve&TWEQ_CC_JITTER)
       {
@@ -282,7 +406,7 @@ BOOL processTweqAxis(float *val, sTweqBaseConfig *cfg, sTweqBaseState *state, mx
    return TWEQ_STATUS_QUO;
 }
 
-static int processTweqVector(mxs_vector *vec, sTweqVectorState *vec_state, sTweqVectorConfig *vec_cfg, int ms)
+static int processTweqVector(mxs_vector *vec, sTweqVectorState *vec_state, sTweqVectorConfig *vec_cfg, int ms, BOOL snap)
 {
    int i, rv=TWEQ_STATUS_QUO;
    if (vec_cfg->primary_axis)  // copy global state bits to primary joint specific
@@ -292,7 +416,7 @@ static int processTweqVector(mxs_vector *vec, sTweqVectorState *vec_state, sTweq
       mxs_vector *jnt_limit=&vec_cfg->limits[i];
       if (TweqLimitValid(jnt_limit))
       {
-         int newrv=processTweqAxis(&vec->el[i],&vec_cfg->cfg,&vec_state->axis_flgs[i],jnt_limit,ms);
+         int newrv=processTweqAxis(&vec->el[i],&vec_cfg->cfg,&vec_state->axis_flgs[i],jnt_limit,ms,snap);
          if ((vec_cfg->primary_axis==0)||(i==vec_cfg->primary_axis-1))
             rv=newrv;
          if (rv!=TWEQ_STATUS_QUO)
@@ -324,11 +448,29 @@ int processTweqRotate(ObjID obj, void *state, int ms)
       return rv;
    }
    if (!tweq_process_needed(&vec_cfg->cfg,obj)) return rv;
+   if (vec_cfg->cfg.flg_misc&TWEQ_MC_DETAILATTACH)
+   {
+      ObjID attach_obj;
+      sDetailAttachLinkData *attach_data;
+      LinkID attach_link=ObjGetDetailAttachment(obj,&attach_obj,&attach_data);
+      if (attach_link)
+      {
+         vec.el[0]=fixang_to_float_degrees(attach_data->rel_rot.el[0]);
+         vec.el[1]=fixang_to_float_degrees(attach_data->rel_rot.el[1]);
+         vec.el[2]=fixang_to_float_degrees(attach_data->rel_rot.el[2]);
+         rv=processTweqVector(&vec,vec_state,vec_cfg,ms,TRUE);
+         attach_data->rel_rot.el[0]=float_degrees_to_fixang(vec.el[0]);
+         attach_data->rel_rot.el[1]=float_degrees_to_fixang(vec.el[1]);
+         attach_data->rel_rot.el[2]=float_degrees_to_fixang(vec.el[2]);
+         detail_attach_rel->SetData(attach_link,attach_data);
+      }
+      return rv;
+   }
    AssertMsg(our_pos,"Hey, no pos for TweqRotate object\n");
    vec.el[0]=fixang_to_float_degrees(our_pos->fac.el[0]);
    vec.el[1]=fixang_to_float_degrees(our_pos->fac.el[1]);
    vec.el[2]=fixang_to_float_degrees(our_pos->fac.el[2]);
-   rv=processTweqVector(&vec,vec_state,vec_cfg,ms);
+   rv=processTweqVector(&vec,vec_state,vec_cfg,ms,TRUE);
    our_pos->fac.el[0]=float_degrees_to_fixang(vec.el[0]);
    our_pos->fac.el[1]=float_degrees_to_fixang(vec.el[1]);
    our_pos->fac.el[2]=float_degrees_to_fixang(vec.el[2]);
@@ -382,9 +524,25 @@ int processTweqScale(ObjID obj, void *state, int ms)
       return rv;
    }
    if (!tweq_process_needed(&vec_cfg->cfg,obj)) return rv;
+   if (vec_cfg->cfg.flg_misc&TWEQ_MC_CRETSCALE)
+   {
+      scale.el[0]=scale.el[1]=scale.el[2]=ObjCreatureScale(obj);
+      rv=processTweqVector(&scale,vec_state,vec_cfg,ms,FALSE);
+
+      misc_flag = vec_cfg->cfg.flg_misc;
+      if (misc_flag&(TWEQ_MC_ANCHOR|TWEQ_MC_VHOT)) {
+         mxs_vector init_anchor;
+         get_anchor(obj,misc_flag,&init_anchor);
+         ObjSetCreatureScale(obj,scale.el[0]);
+         finalize_anchor(obj,misc_flag,&init_anchor);
+      } else {
+         ObjSetCreatureScale(obj,scale.el[0]);
+      }
+      return rv;
+   }
    if (!ObjGetScale(obj,&scale))
       scale.el[0]=scale.el[1]=scale.el[2]=1.0;
-   rv=processTweqVector(&scale,vec_state,vec_cfg,ms);
+   rv=processTweqVector(&scale,vec_state,vec_cfg,ms,FALSE);
 
    misc_flag = vec_cfg->cfg.flg_misc;
    if (misc_flag&(TWEQ_MC_ANCHOR|TWEQ_MC_VHOT)) {
@@ -419,7 +577,7 @@ static int _do_single_joint(mxs_vector *lim, ObjID obj, sTweqBaseConfig *cfg, sT
    if (state->flg_anim&TWEQ_AS_ONOFF)   // if we are off, dont run
       if (tweq_process_needed(cfg,obj))
          if (TweqLimitValid(lim))
-            return processTweqAxis(val,cfg,state,lim,ms);
+            return processTweqAxis(val,cfg,state,lim,ms,FALSE);
    return TWEQ_STATUS_QUO;
 }                           
                             
@@ -429,7 +587,8 @@ int processTweqJoints(ObjID obj, void *state, int ms)
    sTweqJointsState *jnt_state = (sTweqJointsState*)state; 
    sTweqJointsConfig *jnt_cfg;
    BOOL no_update=FALSE;
-   int param_count=0, i, rv=TWEQ_STATUS_QUO;
+   int param_count=0, i, rv=TWEQ_HALT_KILL, idle_rv=TWEQ_STATUS_QUO;
+   unsigned active_joints=0;
 
    param_count=_model_count_joints(obj);
    if (param_count)
@@ -440,31 +599,58 @@ int processTweqJoints(ObjID obj, void *state, int ms)
       if (!PROPERTY_GET(tweq_joints_prop,obj,&jnt_cfg))
       {
          Warning(("Cant get JointCfg for obj %s\n",ObjEditName(obj)));
-         return rv;
+         return TWEQ_STATUS_QUO;
       }
       if (jnt_cfg->primary_joint)  // copy global state bits to primary joint specific
-         jnt_state->jnt_flgs[jnt_cfg->primary_joint-1]=jnt_state->state;
+      {
+         if ((uchar)jnt_cfg->primary_joint>MAX_TWEQ_JOINTS)
+            jnt_state->state=jnt_state->jnt_flgs[0];
+         else
+            jnt_state->jnt_flgs[jnt_cfg->primary_joint-1]=jnt_state->state;
+      }
       for (i=0; i<min(param_count,MAX_TWEQ_JOINTS); i++)
       {
          mxs_vector *limits=&jnt_cfg->jnt_data[i].limits;
          sTweqBaseConfig *jnt_x_cfg=&jnt_cfg->jnt_data[i].flags;
+         sTweqBaseState *jnt_x_state=&jnt_state->jnt_flgs[i];
+         int jrv;
          jnt_x_cfg->halt_act=jnt_cfg->cfg.halt_act;
-         rv=_do_single_joint(limits,obj,jnt_x_cfg,&jnt_state->jnt_flgs[i],ms,&use_parms[i]);
-         if (rv!=TWEQ_STATUS_QUO)                        
-            if (i!=jnt_cfg->primary_joint-1) // if we arent the primary joint
-               jnt_state->jnt_flgs[i].flg_anim&=~TWEQ_AS_ONOFF; // turn us off
-            else
-            {
-               rv=tweq_test_haltkill(jnt_x_cfg);  // reget for our master config
-               no_update=tweq_halt_is_killtype(rv);
-               if (rv!=TWEQ_STATUS_QUO)
-                  break;
-            }
+         if (jnt_x_state->flg_anim&TWEQ_AS_ONOFF)
+         {
+            active_joints|=1<<i;
+            if (jnt_x_state->flg_anim&TWEQ_AS_ONOFF)
+               if (tweq_process_needed(jnt_x_cfg,obj))
+                  if (TweqLimitValid(limits))
+                  {
+                     jrv=processTweqAxis(&use_parms[i],jnt_x_cfg,jnt_x_state,limits,ms,FALSE);
+                     if (jrv!=TWEQ_STATUS_QUO)
+                        if (i!=jnt_cfg->primary_joint-1) // if we arent the primary joint
+                        {
+                           jnt_x_state->flg_anim&=~TWEQ_AS_ONOFF; // turn us off
+                           active_joints&=~(1<<i);
+                           idle_rv=jrv;
+                        }
+                        else
+                        {
+                           rv=tweq_test_haltkill(jnt_x_cfg);  // reget for our master config
+                           no_update=tweq_halt_is_killtype(rv);
+                           if (rv!=TWEQ_STATUS_QUO)
+                              break;
+                        }
+                  }
+         }
       }
       if (!no_update)
          ObjSetJointPos(obj,use_parms);
       if (jnt_cfg->primary_joint)  // copy back into primary state
-         jnt_state->state=jnt_state->jnt_flgs[jnt_cfg->primary_joint-1];
+      {
+         if ((uchar)jnt_cfg->primary_joint>MAX_TWEQ_JOINTS)
+            jnt_state->state=jnt_state->jnt_flgs[0];
+         else
+            jnt_state->state=jnt_state->jnt_flgs[jnt_cfg->primary_joint-1];
+      }
+      else if (active_joints==0)
+         rv=idle_rv;
    }
    else
    {
@@ -633,7 +819,8 @@ static int tweqHitEdge(sTweqSimpleState *twq_state, sTweqModelsConfig *mds_cfg, 
       twq_state->tm_info.cur_frame=top_edge?0:tweqGetTop(mds_cfg);
    else
    {
-      twq_state->tm_info.cur_frame=top_edge?tweqGetTop(mds_cfg)-1:1;
+      int top=tweqGetTop(mds_cfg);
+      twq_state->tm_info.cur_frame=top?(top_edge?top-1:1):0;
       _tweq_do_reverse(&twq_state->state);
    }
    return TWEQ_STATUS_QUO;
@@ -642,7 +829,8 @@ static int tweqHitEdge(sTweqSimpleState *twq_state, sTweqModelsConfig *mds_cfg, 
 static void chooseRandomFrame(sTweqSimpleState *twq_state, sTweqModelsConfig *mds_cfg)
 {
    int i, new_fr;   // recount the frames every damn time...
-   for (i=0; i<MAX_TWEQ_MODELS-1; i++)
+   int num_models = (mds_cfg->cfg.flg_misc&TWEQ_MC_USEMODEL5) ? MAX_TWEQ_MODELS : MAX_TWEQ_MODELS-1;
+   for (i=0; i<num_models; i++)
       if (mds_cfg->names[i].text[0]=='\0')
          break;
    if (i<2)
@@ -763,6 +951,8 @@ int processTweqEmitter(ObjID obj, void* state, int ms)
       if (toast_me==TWEQ_STATUS_QUO)
       {
          ObjID our_arch=IObjectSystem_GetObjectNamed(cur_osys,emit_cfg->emittee.text);
+         if (our_arch==OBJ_NULL && emit_cfg->emittee.text[0]=='-' && isdigit(emit_cfg->emittee.text[1]))
+            our_arch=atoi(emit_cfg->emittee.text);
          mxs_vector launchVec=emit_cfg->vel;
          int flags=0;
          

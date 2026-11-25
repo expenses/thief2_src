@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aipthfnd.cpp,v 1.40 2000/03/06 22:36:31 bfarquha Exp $
 //
@@ -1196,10 +1195,11 @@ STDMETHODIMP_(BOOL) cAIPathfinder::CanPassDoor(ObjID door)
       return FALSE;
 
    // @TBD: store ai property in state bit so we don't have to do prop lookup all the time.
-   if (DoorIsBig(door) || !m_pAIState->NeedsLargeDoors())
-      return AICanOpenDoor(GetID(), door);
+   int i = AIDoorIndex(door);
+   if ((i == BAD_INDEX || !(AIGetDoors()[i].flags & kAIDF_LargeDoor)) && m_pAIState->NeedsLargeDoors())
+      return FALSE;
 
-   return FALSE;
+   return AICanOpenDoor(GetID(), door);
 }
 
 ///////////////////////////////////////

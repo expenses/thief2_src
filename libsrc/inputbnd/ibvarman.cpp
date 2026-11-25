@@ -4,6 +4,7 @@
 #include <memory>
 #include <math.h>
 #include <cstdlib>
+#include <lg_file.h>
 
 extern cIBInputMapper* g_IB_input_mapper;
 cIBVariableManager* g_IB_variable_manager;
@@ -17,7 +18,7 @@ BOOL CDECL IBMaxActiveAgg(intrnl_var_channel** chans, long num_chans, char* str)
 {
 	intrnl_var_channel* max_chan = NULL;
 	BOOL ret_val = FALSE;
-	double max_val;
+	double max_val = 0;
 
 	for (int i = 0; i < num_chans; ++i)
 	{
@@ -92,7 +93,7 @@ void cIBVariableManager::Init()
 cIBVariableManager::~cIBVariableManager()
 {
 	if (m_bnd_path)
-		delete m_bnd_path;
+		delete [] m_bnd_path;
 }
 
 
@@ -101,8 +102,7 @@ int cIBVariableManager::VarSet(IB_var* vars, int alias)
 	if (!vars)
 		return 0;
 
-	int ret_val = 1;
-
+	intrnl_var* int_var;
 	char** cmd_line_chan = new char* [2];
 	cmd_line_chan[0] = new char[64];
 	cmd_line_chan[1] = new char[64];
@@ -113,25 +113,25 @@ int cIBVariableManager::VarSet(IB_var* vars, int alias)
 		IB_var* cur_var = vars++;
 		if (strlen(cur_var->name) + 1 > IB_VARSTRMAX || strlen(cur_var->val) + 1 > IB_VARSTRMAX)
 		{
-			ret_val = 0;
 			continue;
 		}
 
 		char name[32];
 		strcpy(name, cur_var->name);
-		strlwr(name);
+		_strlwr(name);
 
-		intrnl_var* int_var = m_vars.Find(name);
+		int_var = m_vars.Find(name);
 		if (int_var)
 		{
 			strcpy(int_var->var.val, cur_var->val);
-			strlwr(int_var->var.val);
+			_strlwr(int_var->var.val);
 			int_var->var.cb = cur_var->cb;
 			int_var->var.agg = cur_var->agg;
 			continue;
 		}
 
-		int_var = new intrnl_var();
+		int_var = new intrnl_var[1];
+		int_var->stamp = 0;
 		memcpy(&int_var->var, cur_var, sizeof(IB_var));
 		if (alias)
 			int_var->var.flags |= 2;
@@ -139,8 +139,8 @@ int cIBVariableManager::VarSet(IB_var* vars, int alias)
 			sprintf(int_var->var.val, "%8.8f", 0.0);
 
 		strcpy(int_var->var.last_val, int_var->var.val);
-		strlwr(int_var->var.name);
-		strlwr(int_var->var.val);
+		_strlwr(int_var->var.name);
+		_strlwr(int_var->var.val);
 		m_vars.Add(int_var->var.name, int_var, 1);
 		strcpy(cmd_line_chan[1], name);
 		AddChannel(cmd_line_chan);
@@ -150,7 +150,7 @@ int cIBVariableManager::VarSet(IB_var* vars, int alias)
 	delete[] cmd_line_chan[1];
 	delete[] cmd_line_chan;
 
-	return ret_val;
+	return 1;
 }
 
 
@@ -168,31 +168,22 @@ int cIBVariableManager::VarSet(IB_var* vars, long num, int alias)
 
 char* cIBVariableManager::VarUnset(char** var_names, int user)
 {
-	char** p = var_names;
-	char* ret_val = NULL;
-
-	for (; *p; ++p)
+	for (char* pName = *var_names; pName; pName = *++var_names)
 	{
 		char name[IB_VARSTRMAX];
-		strcpy(name, *p);
-		strlwr(name);
+		strcpy(name, pName);
+		_strlwr(name);
 
 		intrnl_var* var = m_vars.Find(name);
-		if (var)
-		{
-			if (user && !(var->var.flags & 1))
-				ret_val = g_apszErrors[4];
-			else
-			{
-				var->channels.DeleteAll(1);
-				m_vars.Delete(name, 1, NULL);
-			}
-		}
-		else
-			ret_val = g_apszErrors[3];
+		if (!var)
+			return g_apszErrors[3];
+		if (user && !(var->var.flags & 1))
+			return g_apszErrors[4];
+		var->channels.DeleteAll(1);
+		m_vars.Delete(name, 1, NULL);
 	}
 
-	return ret_val;
+	return NULL;
 }
 
 
@@ -309,6 +300,35 @@ char* cIBVariableManager::Cmd(char* pCmd, int already_down)
 		strcpy(tmp_cmd, "unbind ");
 		strcat(tmp_cmd, loc_tokens[1]);
 		Cmd(tmp_cmd, 0);
+
+		if (strstr(loc_tokens[1], "mouse_wheel_"))
+		{
+			strcpy(tmp_cmd, "unbind ");
+			strcat(tmp_cmd, "mouse_wheel");
+			Cmd(tmp_cmd, 0);
+		}
+		else if (!strcmp(loc_tokens[1], "mouse_wheel"))
+		{
+			delete[] tmp_cmd;
+			tmp_cmd = new char[strlen(loc_tokens[1]) + 40];
+			for (int i = 0; i < 2; i++)
+			{
+				strcpy(tmp_cmd, "unbind ");
+				strcat(tmp_cmd, (i == 0) ? "mouse_wheel_up" : "mouse_wheel_down");
+				char* mods = tmp_cmd + strlen(tmp_cmd);
+				for (int j = 0; j < 8; j++)
+				{
+					*mods = '\0';
+					if (j & 1)
+						strcat(tmp_cmd, "+alt");
+					if (j & 2)
+						strcat(tmp_cmd, "+ctrl");
+					if (j & 4)
+						strcat(tmp_cmd, "+shift");
+					Cmd(tmp_cmd, 0);
+				}
+			}
+		}
 		delete[] tmp_cmd;
 
 		ret_str = g_IB_input_mapper->Bind(loc_tokens + 1);
@@ -479,19 +499,17 @@ char* cIBVariableManager::ProcessCommand(
 	long num_tokens,
 	int already_down)
 {
-	char* ret_val = NULL;
-
 	char control[32];
 	strcpy(control, "cmd_line");
 
-	char first = tokens[0][0];
-	int active_toggle = (first == '+' || first == '-') ? 1 : 0;
+	char first = *tokens[0];
+	bool active_toggle = first == '+' || first == '-';
 	intrnl_var* var = m_vars.Find(&tokens[0][active_toggle]);
 	if (var == NULL)
 	{
 		if (m_glob_cb)
 		{
-			static char str1[128], str2[128];
+			char str1[128], str2[128];
 
 			GlueTokens(str1, tokens, num_tokens);
 			g_IB_input_mapper->StripControl(str2, str1);
@@ -591,6 +609,7 @@ char* cIBVariableManager::ProcessCommand(
 	if (!chan_ret)
 		strcpy(final_val, var->var.val);
 
+	char* ret_val = NULL;
 	if (strcmp(var->var.last_val, final_val))
 	{
 		if (var->var.cb)
@@ -608,16 +627,13 @@ char* cIBVariableManager::ProcessCommand(
 char* cIBVariableManager::GetVarVal(char* dest, char* val_name)
 {
 	intrnl_var* var = m_vars.Find(val_name);
-	if (!var)
-	{
-    	*dest = '\0';
-    	return g_apszErrors[3];
-	}
-	else
+	if (var)
 	{
     	strcpy(dest, var->var.val);
     	return NULL;
 	}
+	*dest = '\0';
+	return g_apszErrors[3];
 }
 
 
@@ -632,7 +648,7 @@ char* cIBVariableManager::AddChannel(char** control)
 	char** tokens = Tokenize(&control[1][active_toggle], &num_tokens, 0);
 	if (num_tokens == 0)
 	{
-		FreeTokens(tokens, num_tokens);
+		delete[] tokens;
 		return g_apszErrors[0];
 	}
 
@@ -643,9 +659,13 @@ char* cIBVariableManager::AddChannel(char** control)
 		return g_apszErrors[3];
 	}
 
-	intrnl_var_channel* channel = new intrnl_var_channel();
+	intrnl_var_channel* channel = new intrnl_var_channel[1];
 	channel->active = FALSE;
-	if (num_tokens > 1)
+	if (num_tokens <= 1)
+	{
+		channel->adj_type = 2;
+	}
+	else
 	{
 		channel->adj_type = 0;
 		if (!strcmp(tokens[1], g_apszAdjTypes[1]))
@@ -658,16 +678,12 @@ char* cIBVariableManager::AddChannel(char** control)
 			channel->adj_type = 2;
 			cur_token = 2;
 		}
-		if (num_tokens > cur_token)
-			strcpy(channel->val, tokens[cur_token]);
-		else
-			sprintf(channel->val, "%8.8f", 0.0);
 	}
+
+	if (num_tokens > cur_token)
+		strcpy(channel->val, tokens[cur_token]);
 	else
-	{
-		channel->adj_type = 2;
 		sprintf(channel->val, "%8.8f", 0.0);
-	}
 
 	channel->context = g_IB_input_mapper->m_context;
 	var->channels.Add(*control, channel, 1);
@@ -712,16 +728,17 @@ char* g_apszAdjTypes[3] =
 char* cIBVariableManager::SubtractChannel(char* var_name, char* control)
 {
 	intrnl_var* var = m_vars.Find(var_name);
-	if (!var)
-		return g_apszErrors[3];
-
-	intrnl_var_channel* channel = FindContextChannel(var, control);
-	if (!channel)
+	if (var)
+	{
+		intrnl_var_channel* channel = FindContextChannel(var, control);
+		if (channel)
+		{
+			var->channels.Delete(control, 1, channel);
+			return NULL;
+		}
 		return g_apszErrors[2];
-
-	var->channels.Delete(control, 1, channel);
-
-	return NULL;
+	}
+	return g_apszErrors[3];
 }
 
 
@@ -753,92 +770,94 @@ void cIBVariableManager::LoadBndContexted(
 	unsigned long iNumContexts,
 	cIBInputMapper** m_ppMappers)
 {
-	FILE* pFile = fopen(pFName, "r");
-	if (pFile == NULL)
-		return;
-
-	do
+	LGFILE* pFile = lg_fopen(pFName, "r");
+	if (pFile != NULL)
 	{
-		char aszBuf[256];
-		fgets(aszBuf, 255, pFile);
-
-		long iNumTokens;
-		char** ppszTokens = Tokenize(aszBuf, &iNumTokens, 1);
-		char* pszPrefix = ppszTokens[0];
-		if (iNumTokens)
+		do
 		{
-			for (int k = 0; g_apszBindCmds[k]; ++k)
-			{
-				if (!stricmp(pszPrefix, g_apszBindCmds[k]))
-				{
-					pszPrefix = "";
-					break;
-				}
-			}
+			char aszBuf[256];
+			fgets(aszBuf, 255, pFile->fp);
 
-			unsigned int i;
-			for (i = 0; i < iNumContexts; ++i)
-				if (!stricmp(pszPrefix, pContexts[i].aszStr))
-					break;
-
-			if (i < iNumContexts)
+			long iNumTokens;
+			char** ppszTokens = Tokenize(aszBuf, &iNumTokens, 1);
+			char* pszPrefix = ppszTokens[0];
+			if (iNumTokens)
 			{
-				unsigned int iContext = pContexts[i].iContext;
-				cIBInputMapper** ppMapper = m_ppMappers;
-				for (int j = 0; j < 32; ++j, ++ppMapper)
+				for (int k = 0; g_apszBindCmds[k]; ++k)
 				{
-					if ((iContext >> j) & 1)
+					if (!stricmp(pszPrefix, g_apszBindCmds[k]))
 					{
-						if (!*ppMapper)
-						{
-							*ppMapper = new cIBInputMapper();
-							(*ppMapper)->m_context = 1 << j;
-						}
-						g_IB_input_mapper = *ppMapper;
-						Cmd(&aszBuf[strlen(pszPrefix)], 0);
+						pszPrefix = "";
+						break;
 					}
 				}
-			}
-			FreeTokens(ppszTokens, iNumTokens);
-		}
-	} while (!feof(pFile));
 
-	fclose(pFile);
+				unsigned int i;
+				for (i = 0; i < iNumContexts; ++i)
+					if (!stricmp(pszPrefix, pContexts[i].aszStr))
+						break;
+
+				if (i < iNumContexts)
+				{
+					unsigned int iContext = pContexts[i].iContext;
+					cIBInputMapper** ppMapper = m_ppMappers;
+					for (int j = i; j < 32; ++j)
+					{
+						if (iContext & 1)
+						{
+							if (!*ppMapper)
+							{
+								*ppMapper = new cIBInputMapper();
+								(*ppMapper)->m_context = 1;
+							}
+							g_IB_input_mapper = *ppMapper;
+							Cmd(&aszBuf[strlen(pszPrefix)], 0);
+						}
+					}
+				}
+				FreeTokens(ppszTokens, iNumTokens);
+			}
+		} while (!feof(pFile->fp));
+
+		lg_fclose(pFile);
+	}
 }
 
 
 char* cIBVariableManager::LoadBnd(char* bnd_filename, char* prefix)
 {
-	FILE* fp = fopen(bnd_filename, "r");
-	if (!fp)
-		return g_apszErrors[6];
-
-	fseek(fp, 0, 0);
-
-	do
+	LGFILE* fp = lg_fopen(bnd_filename, "r");
+	if (fp)
 	{
-		char str[128];
-		fgets(str, sizeof(str) / sizeof(str[0]) - 1, fp);
-		if (prefix)
+		FILE* pf = fp->fp;
+		fseek(pf, 0, 0);
+
+		do
 		{
-			long num_tokens;
-			char** tokens = Tokenize(str, &num_tokens, 1);
-			if (num_tokens)
+			char str[128];
+			fgets(str, sizeof(str) / sizeof(str[0]) - 1, pf);
+			if (prefix)
 			{
-				if (!strcmp(tokens[0], prefix))
-					Cmd(&str[strlen(tokens[0])], 0);
+				long num_tokens;
+				char** tokens = Tokenize(str, &num_tokens, 1);
+				if (num_tokens)
+				{
+					if (!strcmp(tokens[0], prefix))
+						Cmd(&str[strlen(tokens[0])], 0);
+				}
+				FreeTokens(tokens, num_tokens);
 			}
-			FreeTokens(tokens, num_tokens);
-		}
-		else
-		{
-			Cmd(str, 0);
-		}
-	} while (!feof(fp));
+			else
+			{
+				Cmd(str, 0);
+			}
+		} while (!feof(fp->fp));
 
-	fclose(fp);
+		lg_fclose(fp);
 
-	return NULL;
+		return NULL;
+	}
+	return g_apszErrors[6];
 }
 
 
@@ -852,7 +871,7 @@ char** cIBVariableManager::Tokenize(char* cmd, long* num_tokens, int expand_alia
 	if (!cmd[0] || cmd[0] == '\r' || cmd[0] == '\n')
 	{
 
-		char** tokens = new char* [1];
+		char** tokens = new char* [4];
 		tokens[0] = new char[1];
 		tokens[0][0] = '\0';
 		*num_tokens = 1;
@@ -860,7 +879,7 @@ char** cIBVariableManager::Tokenize(char* cmd, long* num_tokens, int expand_alia
 		return tokens;
 	}
 
-	int tmp_tokens_num = 32;
+	const int tmp_tokens_num = 32;
 	char** tmp_tokens = new char* [tmp_tokens_num];
 	int i;
 	for (i = 0; i < tmp_tokens_num; ++i)
@@ -929,14 +948,14 @@ char** cIBVariableManager::Tokenize(char* cmd, long* num_tokens, int expand_alia
 				char** expanded_tokens = Tokenize(tmp_tokens[num], &num_expanded_tokens, 1);
 				for (int j = 0; j < num_expanded_tokens; ++j)
 				{
-					if (j + num >= 32)
-					{
-						delete[] expanded_tokens[j];
-					}
-					else
+					if (j + num < 32)
 					{
 						delete[](&tmp_tokens[j])[num];
 						(&tmp_tokens[j])[num] = expanded_tokens[j];
+					}
+					else
+					{
+						delete[] expanded_tokens[j];
 					}
 				}
 				if (num_expanded_tokens)
@@ -966,11 +985,10 @@ char** cIBVariableManager::Tokenize(char* cmd, long* num_tokens, int expand_alia
 
 char* SkipWhiteSpace(char** str)
 {
-	char c = **str;
-	while (c == ' ' && c != '\0' && c != '\r' && c != '\n')
+	char c;
+	while ((c = **str) == ' ' && c != '\0' && c != '\r' && c != '\n')
 	{
 		++*str;
-		c = **str;
 	}
 
 	return *str;

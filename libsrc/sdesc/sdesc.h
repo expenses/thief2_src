@@ -3,7 +3,7 @@
 
 const sFieldDesc* StructDescFindField(const sStructDesc* desc, const char* name);
 
-BOOL StructFieldToString(const void* struc, const sStructDesc* desc, const sFieldDesc* field, char* dest);
+BOOL StructFieldToString(const void* struc, const sStructDesc* desc, const sFieldDesc* field, char* dest, int len);
 BOOL StructStringToField(void* struc, const sStructDesc* desc, const sFieldDesc* field, char* src);
 
 BOOL StructSetField(char* struc, const sStructDesc* desc, const sFieldDesc* field, void* val);
@@ -12,7 +12,7 @@ BOOL StructGetField(char* struc, const sStructDesc* desc, const sFieldDesc* fiel
 void StructDumpStruct(const void* struc, const sStructDesc* desc);
 
 BOOL StructDescIsSimple(const sStructDesc* desc);
-BOOL StructToSimpleString(const void* struc, const sStructDesc* desc, char* out);
+BOOL StructToSimpleString(const void* struc, const sStructDesc* desc, char* out, int len);
 BOOL StructFromSimpleString(const void* struc, const sStructDesc* desc, char* in);
 
 BOOL StructToFullString(const void* struc, const sStructDesc* desc, char* out, int len);

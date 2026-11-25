@@ -10,9 +10,15 @@
 
 #ifndef __FL8LF_H
 #define __FL8LF_H
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern void flat8_uline_norm();
 extern void flat8_uline_clut();
 extern void flat8_uline_solid();
 extern void flat8_uline_xor();
 extern void flat8_uline_blend();
+#ifdef __cplusplus
+}
+#endif
 #endif

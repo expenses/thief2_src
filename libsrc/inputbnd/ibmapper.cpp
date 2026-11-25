@@ -1,5 +1,7 @@
+#include <windows.h>
 #include <math.h>
 #include <string.h>
+#include <utility>
 
 #include <str.h>
 
@@ -12,6 +14,8 @@
 #include "ibmapper.h"
 #include <keydefs.h>
 #include <ibvarman.h>
+#include <lg_file.h>
+#include <config.h>
 
 extern cIBVariableManager* g_IB_variable_manager;
 static void _RemoveCmdCtrlNode(cAnsiStrList* pList, char* pszCtrl);
@@ -30,50 +34,20 @@ cIBInputMapper* g_IB_input_mapper;
 
 static aatree<short> g_input_codes;
 static aatree<char> g_input_controls[3];
+
+struct uiJoyButtonEvent
+{
+	UIEVFRONT
+	short action;
+	uchar joynum;
+	uchar pad;
+	short joyaxis;
+	short buttons;
+};
+
 static aatree<unsigned char> g_input_down;
 static cControlDownList g_ctrldown_list;
 
-class cCmdCtrlHash : public cStrIHashSet<sCmdCtrlEntry*>
-{
-	tHashSetKey GetKey(tHashSetNode pItem) const
-	{
-		return (tHashSetKey)(reinterpret_cast<sCmdCtrlEntry*>(pItem)->cmd.operator const char*());
-	}
-
-	void DestroyAll()
-	{
-		if (!m_nItems)
-			return;
-
-		for (uint i = 0; i < m_nPts; i++)
-		{
-			sHashSetChunk* pNext;
-			for (sHashSetChunk* p = m_Table[i]; p; p = pNext)
-			{
-				pNext = p->pNext;
-				sCmdCtrlEntry* pEntry = reinterpret_cast<sCmdCtrlEntry*>(p->node);
-				cAnsiStrList& pList = pEntry->ctrlList;
-				cAnsiStrNode* pListNode;
-				while (pListNode = pList.GetFirst(), pListNode != NULL)
-				{
-					delete pListNode;
-				}
-				delete pEntry;
-				delete p;
-			}
-
-			m_Table[i] = 0;
-		}
-
-		m_nItems = 0;
-	}
-
-public:
-	cCmdCtrlHash()
-		: cStrIHashSet<sCmdCtrlEntry*>(101) {}
-};
-
-static cCmdCtrlHash g_CmdCtrlHash;
 
 static int g_id;
 static short g_prev_mousex;
@@ -90,6 +64,9 @@ static unsigned short g_shift_to_scan[KB_CNV_TBLSIZE];
 #define MASK_LALT      0x000080
 #define MASK_RALT      0x000100
 #define MASK_ALT       (MASK_LALT | MASK_RALT)
+
+#define JOYBTN_DOWN_BITS 0x5555
+#define JOYBTN_UP_BITS 0xAAAA
 
 #define SCANCODE_LCTRL 29
 #define SCANCODE_RCTRL 157
@@ -241,22 +218,15 @@ input_code g_valid_input_controls[202] = {
 	{"shift", -1},
 	{"lalt", -1},
 	{"lctrl", -1},
-	{"lshift", -1},
+	{"rshift", -1},
 	{"ralt", -1},
 	{"rctrl", -1},
 	{"rshift", -1},
 	{"mouse1", MOUSE_LDOWN},
 	{"mouse2", MOUSE_RDOWN},
 	{"mouse3", MOUSE_CDOWN},
-	{"mouse4", -1},
-	{"mousesingle1", UI_MOUSE_LTIMEOUT},
-	{"mousesingle2", UI_MOUSE_RTIMEOUT},
-	{"mousesingle3", UI_MOUSE_CTIMEOUT},
-	{"mousesingle4", -1},
-	{"mousedouble1", UI_MOUSE_LDOUBLE},
-	{"mousedouble2", UI_MOUSE_RDOUBLE},
-	{"mousedouble3", UI_MOUSE_CDOUBLE},
-	{"mousedouble4", -1},
+	{"mouse4", MOUSE_X1DOWN},
+	{"mouse5", MOUSE_X2DOWN},
 	{"mouse_axisx", -1},
 	{"mouse_axisy", -1},
 	{"mouse_axisz", -1},
@@ -324,16 +294,73 @@ char g_mods[3][3][8] = {
 	}
 };
 
-static double m = 2.0 / 65535.0;
+#define kMaxMouseSmoothFrames 30
+
+struct sMouseSmoothBuffer
+{
+	int cur;
+	double samples[kMaxMouseSmoothFrames];
+};
+
+static sMouseSmoothBuffer g_MouseSmoothX;
+static sMouseSmoothBuffer g_MouseSmoothY;
+static int g_nMouseSmoothFrames;
+static double g_MouseSmoothWeight = 0.5;
+
+extern float g_fD8ScreenScaleX;
+extern float g_fD8ScreenScaleY;
+
+static double __stdcall MouseSmooth(sMouseSmoothBuffer* buf, double val)
+{
+	if (g_nMouseSmoothFrames <= 1)
+		return val;
+
+	buf->cur = (buf->cur + 1) % g_nMouseSmoothFrames;
+	buf->samples[buf->cur] = val;
+
+	double sum = 0.0;
+	double weights = 0.0;
+	double weight = 1.0;
+	for (int i = 0; i < g_nMouseSmoothFrames; ++i)
+	{
+		sum += buf->samples[(buf->cur + g_nMouseSmoothFrames - 1 - i) % g_nMouseSmoothFrames] * weight;
+		weights += weight;
+		weight *= g_MouseSmoothWeight;
+	}
+	return sum / weights;
+}
 
 cIBInputMapper::cIBInputMapper()
-	: m_control_binds()
+	: m_control_binds(),
+	  m_mod_states(0),
+	  m_joyproc(NULL),
+	  m_trapping(false),
+	  m_pCtrlIterNode(NULL),
+	  m_valid_events(UINT_MAX)
 {
-	m_mod_states = 0;
-	m_trapping = false;
-	m_valid_events = UINT_MAX;
-	m_pCtrlIterNode = NULL;
-	m_joyproc = NULL;
+	memset(&g_MouseSmoothX, 0, sizeof(g_MouseSmoothX));
+	memset(&g_MouseSmoothY, 0, sizeof(g_MouseSmoothY));
+	g_nMouseSmoothFrames = 0;
+	if (config_get_int("mouse_smoothing", &g_nMouseSmoothFrames))
+	{
+		if (g_nMouseSmoothFrames <= 1)
+			g_nMouseSmoothFrames = 0;
+		else if (g_nMouseSmoothFrames > kMaxMouseSmoothFrames)
+			g_nMouseSmoothFrames = kMaxMouseSmoothFrames;
+
+		if (g_nMouseSmoothFrames)
+		{
+			float weight = 0.5;
+			if (config_get_float("mouse_smoothing_weight", &weight))
+			{
+				if (weight < 0.0)
+					weight = 0.0;
+				else if (weight > 1.0)
+					weight = 1.0;
+			}
+			g_MouseSmoothWeight = weight;
+		}
+	}
 
 	uiSetMouseMotionPolling(true);
 
@@ -341,7 +368,7 @@ cIBInputMapper::cIBInputMapper()
 	{
 		for (input_code* cur_control = g_valid_input_controls; cur_control->name != NULL; ++cur_control)
 		{
-			short* code = new short;
+			short* code = new short[1];
 			if (cur_control->code)
 				*code = cur_control->code;
 			else
@@ -375,7 +402,7 @@ cIBInputMapper::cIBInputMapper()
 		g_shift_to_scan[i] = 0;
 		for (int j = 0; j < 224; ++j)
 		{
-			if ((uchar)i == (uchar)kb_cnv_table[j][1])
+			if (i == (kb_cnv_table[j][1] & 0xff))
 			{
 				g_shift_to_scan[i] = j;
 				break;
@@ -402,11 +429,15 @@ char* cIBInputMapper::Bind(char** tokens)
 
 	delete[] tokens[0];
 #line 309
-	tokens[0] = new char[strlen(m_misc_str) + 1]();
+	tokens[0] = new char[strlen(m_misc_str) + 1];
 	strcpy(tokens[0], m_misc_str);
 
 	char* cmd = m_control_binds.Find(m_misc_str);
-	if (!cmd)
+	if (cmd)
+	{
+		delete[] cmd;
+	}
+	else
 	{
 		m_control_binds.Add(m_misc_str, 0, 1);
 
@@ -414,18 +445,14 @@ char* cIBInputMapper::Bind(char** tokens)
 		*pDown = 0;
 		g_input_down.Add(m_misc_str, pDown, 1);
 	}
-	else
-	{
-		delete[] cmd;
-	}
 
 	cmd = tokens[1];
-	sCmdCtrlEntry* pCmdCtrlEntry = g_CmdCtrlHash.Search(cmd);
+	sCmdCtrlEntry* pCmdCtrlEntry = m_CmdCtrlHash.Search(cmd);
 	if (!pCmdCtrlEntry)
 	{
 		pCmdCtrlEntry = new sCmdCtrlEntry();
 		pCmdCtrlEntry->cmd = cmd;
-		g_CmdCtrlHash.Insert(pCmdCtrlEntry);
+		m_CmdCtrlHash.Insert(pCmdCtrlEntry);
 	}
 	_RemoveCmdCtrlNode(&pCmdCtrlEntry->ctrlList, m_misc_str);
 
@@ -474,26 +501,25 @@ char* cIBInputMapper::Unbind(char* control, char** var_name)
 	strcpy(pszCmd, cmd);
 
 	char* pStr = strstr(pszCmd, " control: ");
-	if (pStr)
-	{
-		*pStr = '\0';
+	if (!pStr)
+		return g_err_msg[5];
 
-		sCmdCtrlEntry* pCmdCtrlEntry = g_CmdCtrlHash.Search(pszCmd);
-		if (pCmdCtrlEntry)
-			_RemoveCmdCtrlNode(&pCmdCtrlEntry->ctrlList, m_misc_str);
+	*pStr = '\0';
 
-		long num_tokens;
-		char** tokens = g_IB_variable_manager->Tokenize(cmd, &num_tokens, 1);
-		char first = tokens[0][0];
-		int active_toggle = (first == '+' || first == '=');
-		strcpy(*var_name, &(*tokens)[active_toggle]);
+	sCmdCtrlEntry* pCmdCtrlEntry = m_CmdCtrlHash.Search(pszCmd);
+	if (pCmdCtrlEntry)
+		_RemoveCmdCtrlNode(&pCmdCtrlEntry->ctrlList, m_misc_str);
 
-		m_control_binds.Delete(m_misc_str, 1, NULL);
-		g_input_down.Delete(m_misc_str, 1, NULL);
-		g_IB_variable_manager->FreeTokens(tokens, num_tokens);
-		return 0;
-	}
-	return g_err_msg[5];
+	long num_tokens;
+	char** tokens = g_IB_variable_manager->Tokenize(cmd, &num_tokens, 1);
+	char first = tokens[0][0];
+	bool active_toggle = (first == '+' || first == '=');
+	strcpy(*var_name, &(*tokens)[active_toggle]);
+
+	m_control_binds.Delete(m_misc_str, 1, NULL);
+	g_input_down.Delete(m_misc_str, 1, NULL);
+	g_IB_variable_manager->FreeTokens(tokens, num_tokens);
+	return 0;
 }
 
 char* cIBInputMapper::PeekBind(char* control, int strip_control)
@@ -533,7 +559,7 @@ void cIBInputMapper::TrapBind(char* p_cmd, tTrapBindFilter filter_cb, tTrapBindP
 
 	uiSlab* slab;
 	uiGetCurrentSlab(&slab);
-	uiInstallRegionHandler(slab->creg, SCANCODE_LCTRL, cIBInputMapper::StaticTrapHandler, NULL, &g_id);
+	uiInstallTrapHandler(slab->creg, UI_EVENT_KBD_RAW | UI_EVENT_MOUSE | UI_EVENT_MOUSE_MOVE | UI_EVENT_JOY | UI_EVENT_KBD_POLL, cIBInputMapper::StaticTrapHandler, NULL, &g_id);
 
 	m_bind_cmd = p_cmd;
 	m_filter_cb = filter_cb;
@@ -550,6 +576,7 @@ bool CDECL cIBInputMapper::StaticTrapHandler(uiEvent* p_event, Region* r, void* 
 bool cIBInputMapper::TrapHandler(uiEvent* p_event)
 {
 	char bind_control[128];
+	bind_control[0] = '\0';
 
 	switch (p_event->type)
 	{
@@ -599,6 +626,8 @@ bool cIBInputMapper::TrapHandler(uiEvent* p_event)
 					{
 						strcpy(bind_control, "shift");
 					}
+					else
+						return true;
 				}
 				else
 				{
@@ -619,11 +648,22 @@ bool cIBInputMapper::TrapHandler(uiEvent* p_event)
 	case UI_EVENT_MOUSE: {
 		uiMouseEvent* mouse_event = reinterpret_cast<uiMouseEvent*>(p_event);
 		short action = p_event->subtype & 0xFF;
-		if (action)
+		if (action || mouse_event->wheel)
 		{
-			if (mouse_event->wheel && action == 128)
+			if (mouse_event->wheel && !action)
 			{
-				strcpy(bind_control, "mouse_wheel");
+				if (config_is_defined("analog_mwheel_bind"))
+				{
+					strcpy(bind_control, "mouse_wheel");
+					break;
+				}
+				strcpy(bind_control, (mouse_event->wheel > 0) ? "mouse_wheel_up" : "mouse_wheel_down");
+				if ((m_mod_states & MASK_LALT) != 0)
+					strcat(bind_control, "+alt");
+				if ((m_mod_states & MASK_LCTRL) != 0)
+					strcat(bind_control, "+ctrl");
+				if ((m_mod_states & MASK_LSHIFT) != 0)
+					strcat(bind_control, "+shift");
 				break;
 			}
 			char butt_str[32];
@@ -639,6 +679,28 @@ bool cIBInputMapper::TrapHandler(uiEvent* p_event)
 	}
 	case UI_EVENT_MOUSE_MOVE: {
 		return true;
+	}
+	case UI_EVENT_KBD_POLL: {
+		uiJoyButtonEvent* event = reinterpret_cast<uiJoyButtonEvent*>(p_event);
+		if ((event->buttons & JOYBTN_UP_BITS) || !(event->buttons & JOYBTN_DOWN_BITS))
+			return true;
+
+		int button = 0;
+		for (int i = 0; i < 16; ++i)
+		{
+			if ((1 << i) & event->buttons & JOYBTN_DOWN_BITS)
+			{
+				button = (i >> 1) + 0x1001;
+				break;
+			}
+		}
+		char str[32];
+		sprintf(str, "%d", button);
+		char* control = g_input_controls[1].Find(str);
+		if (!control)
+			return true;
+		strcpy(bind_control, control);
+		break;
 	}
 	case UI_EVENT_JOY: {
 		uiJoyEvent* event = reinterpret_cast<uiJoyEvent*>(p_event);
@@ -720,7 +782,13 @@ bool cIBInputMapper::TrapHandler(uiEvent* p_event)
 
 	uiSlab* slab;
 	uiGetCurrentSlab(&slab);
-	uiRemoveRegionHandler(slab->creg, g_id);
+	if (slab->creg != NULL && ui_trap_slot.proc != NULL && ui_trap_slot.region == slab->creg)
+	{
+		ui_trap_slot.region = NULL;
+		ui_trap_slot.evmask = 0;
+		ui_trap_slot.proc = NULL;
+		ui_trap_slot.state = NULL;
+	}
 	m_mod_states = 0;
 	if (m_post_cb)
 		m_post_cb(bound);
@@ -732,7 +800,7 @@ char* cIBInputMapper::GetControlFromCmdStart(char* pszCmd, char* pszCtrlBuf)
 {
 	pszCtrlBuf[0] = '\0';
 
-	sCmdCtrlEntry* pCmdCtrlEntry = g_CmdCtrlHash.Search(pszCmd);
+	sCmdCtrlEntry* pCmdCtrlEntry = m_CmdCtrlHash.Search(pszCmd);
 	if (pCmdCtrlEntry)
 	{
 		m_pCtrlIterNode = pCmdCtrlEntry->ctrlList.GetFirst();
@@ -761,17 +829,17 @@ char* cIBInputMapper::GetControlFromCmdNext(char* pszCtrlBuf)
 
 char* cIBInputMapper::SaveBnd(char* filename, char* header)
 {
-	FILE* fp;
+	LGFILE* fp;
 	char** tokens;
 	char control_name[64];
 	long num_tokens;
 
-	fp = fopen(filename, "wt");
+	fp = lg_fopen(filename, "wt");
 	if (!fp)
 		return g_err_msg[4];
 
 	if (header)
-		fprintf(fp, "%s\n\n", header);
+		lg_fprintf(fp, "%s\n\n", header);
 
 	m_control_binds.ResetVisited(NULL);
 	while (true)
@@ -785,36 +853,19 @@ char* cIBInputMapper::SaveBnd(char* filename, char* header)
 			StripControl(m_misc_str, cmd);
 			tokens = g_IB_variable_manager->Tokenize(m_misc_str, &num_tokens, 0);
 			g_IB_variable_manager->FreeTokens(tokens, num_tokens);
-			if (num_tokens > 1)
-				fprintf(fp, "bind %s \"%s\"\r\n", control_name, m_misc_str);
+			if (num_tokens <= 1)
+				lg_fprintf(fp, "bind %s %s\n", control_name, m_misc_str);
 			else
-				fprintf(fp, "bind %s %s\r\n", control_name, m_misc_str);
+				lg_fprintf(fp, "bind %s \"%s\"\n", control_name, m_misc_str);
 		}
 	}
 
-	fclose(fp);
+	lg_fclose(fp);
 
 	return NULL;
 }
 
-void cIBInputMapper::PollAllKeys()
-{
-	ushort cooked;
-	bool results;
-
-	FlushKeys();
-	kbs_event keycode;
-	keycode.state = 0;
-	for (int i = 0; i < 224; ++i)
-	{
-		keycode.code = i;
-		kb_cook_real(keycode, &cooked, &results, 0); // fixme: assert on failure
-		ProcessRawKey(i, kb_state(cooked), 1);
-	}
-	kbd_modifier_state = 0;
-}
-
-void cIBInputMapper::FlushKeys()
+__forceinline void cIBInputMapper::FlushKeys()
 {
 	kb_flush();
 
@@ -826,36 +877,51 @@ void cIBInputMapper::FlushKeys()
 	}
 }
 
+void cIBInputMapper::PollAllKeys()
+{
+	FlushKeys();
+	for (int i = 0; i < 224; ++i)
+		ProcessRawKey(i, kb_state(i), 1);
+	kbd_modifier_state = 0;
+	if (GetKeyState(VK_NUMLOCK) & 1)
+		kbd_modifier_state |= KBM_NUM;
+	if (GetKeyState(VK_CAPITAL) & 1)
+		kbd_modifier_state |= KBM_CAPS;
+	if (GetKeyState(VK_SCROLL) & 1)
+		kbd_modifier_state |= KBM_SCROLL;
+}
+
 bool CDECL cIBInputMapper::InputBindingHandler(uiEvent* p_event, Region* r, void* state)
 {
-	uint valid_events = g_IB_input_mapper->m_valid_events;
-	uchar ret = 0;
-
 	switch (p_event->type)
 	{
 	case UI_EVENT_KBD_COOKED:
-		if (valid_events & UI_EVENT_KBD_COOKED)
-			ret = g_IB_input_mapper->ProcessCookedKey(p_event->subtype);
+		if (g_IB_input_mapper->m_valid_events & UI_EVENT_KBD_COOKED)
+			return g_IB_input_mapper->ProcessCookedKey(p_event->subtype);
 		break;
 	case UI_EVENT_KBD_RAW:
-		if (valid_events & UI_EVENT_KBD_RAW)
-			ret = g_IB_input_mapper->ProcessRawKey(p_event->subtype, p_event->data[0], 0);
+		if (g_IB_input_mapper->m_valid_events & UI_EVENT_KBD_RAW)
+			return g_IB_input_mapper->ProcessRawKey(p_event->subtype, p_event->data[0], 0);
 		break;
 	case UI_EVENT_MOUSE:
-		if (valid_events & UI_EVENT_MOUSE)
-			ret = g_IB_input_mapper->ProcessMouseButton(reinterpret_cast<uiMouseEvent*>(p_event));
+		if (g_IB_input_mapper->m_valid_events & UI_EVENT_MOUSE)
+			return g_IB_input_mapper->ProcessMouseButton(reinterpret_cast<uiMouseEvent*>(p_event));
 		break;
 	case UI_EVENT_MOUSE_MOVE:
-		if (valid_events & UI_EVENT_MOUSE_MOVE)
-			ret = g_IB_input_mapper->ProcessMouseMove(reinterpret_cast<uiMouseEvent*>(p_event));
+		if (g_IB_input_mapper->m_valid_events & UI_EVENT_MOUSE_MOVE)
+			return g_IB_input_mapper->ProcessMouseMove(reinterpret_cast<uiMouseEvent*>(p_event));
+		break;
+	case UI_EVENT_KBD_POLL:
+		if (g_IB_input_mapper->m_valid_events & UI_EVENT_KBD_POLL)
+			return g_IB_input_mapper->ProcessJoyButtons(reinterpret_cast<uiJoyButtonEvent*>(p_event));
 		break;
 	case UI_EVENT_JOY:
-		if (valid_events & UI_EVENT_JOY)
-			ret = g_IB_input_mapper->ProcessJoystick(reinterpret_cast<uiJoyEvent*>(p_event));
+		if (g_IB_input_mapper->m_valid_events & UI_EVENT_JOY)
+			return g_IB_input_mapper->ProcessJoystick(reinterpret_cast<uiJoyEvent*>(p_event));
 		break;
 	}
 
-	return ret;
+	return false;
 }
 
 cControlDownNode* GetControlDownNode(char* pControl)
@@ -960,6 +1026,10 @@ int cIBInputMapper::SendButtonCmd(char* control, int down, int mod)
 		{
 			mask = MASK_LCTRL;
 		}
+		else if (!strcmp("rctrl", control))
+		{
+			mask = MASK_RCTRL;
+		}
 		else if (!strcmp("caps_lock", control))
 		{
 			m_mod_states ^= MASK_CAPS_LOCK;
@@ -981,59 +1051,43 @@ int cIBInputMapper::ProcessRawKey(short scancode, uchar action, int polling)
 	switch (scancode)
 	{
 	case SCANCODE_LSHIFT:
-		if (m_mod_states & MASK_CAPS_LOCK)
-			return 0;
-		if (m_mod_states & MASK_LSHIFT && action)
-			return 0;
-		return ProcessRawMod("lshift", action, FALSE);
+		if (!(m_mod_states & MASK_CAPS_LOCK) && (!(m_mod_states & MASK_LSHIFT) || !action))
+			return ProcessRawMod("lshift", action, FALSE);
 		break;
 	case SCANCODE_RSHIFT:
-		if (m_mod_states & MASK_CAPS_LOCK)
-			return 0;
-		if (m_mod_states & MASK_RSHIFT && action)
-			return 0;
-		return ProcessRawMod("rshift", action, FALSE);
+		if (!(m_mod_states & MASK_CAPS_LOCK) && (!(m_mod_states & MASK_RSHIFT) || !action))
+			return ProcessRawMod("rshift", action, FALSE);
 		break;
 	case SCANCODE_LCTRL:
-		if (m_mod_states & MASK_LCTRL && action)
-			return 0;
-		return ProcessRawMod("lctrl", action, FALSE);
+		if (!(m_mod_states & MASK_LCTRL) || !action)
+			return ProcessRawMod("lctrl", action, FALSE);
 		break;
 	case SCANCODE_RCTRL:
-		if (m_mod_states & MASK_RCTRL && action)
-			return 0;
-		return ProcessRawMod("rctrl", action, FALSE);
+		if (!(m_mod_states & MASK_RCTRL) || !action)
+			return ProcessRawMod("rctrl", action, FALSE);
 		break;
 	case SCANCODE_LALT:
-		if (m_mod_states & MASK_LALT && action)
-			return 0;
-		return ProcessRawMod("lalt", action, FALSE);
+		if (!(m_mod_states & MASK_LALT) || !action)
+			return ProcessRawMod("lalt", action, FALSE);
 		break;
 	case SCANCODE_RALT:
-		if (m_mod_states & MASK_RALT && action)
-			return 0;
-		return ProcessRawMod("ralt", action, FALSE);
+		if (!(m_mod_states & MASK_RALT) || !action)
+			return ProcessRawMod("ralt", action, FALSE);
 		break;
 	case SCANCODE_CAPS_LOCK:
-		if (m_mod_states & MASK_SHIFT || action || polling)
-			return 0;
-		return ProcessRawMod("caps_lock", 0, TRUE);
+		if (!(m_mod_states & MASK_SHIFT) && !action && !polling)
+			return ProcessRawMod("caps_lock", 0, TRUE);
 		break;
 	default:
 		int strip_shift;
 		char* control = GetRawControl(scancode, (m_mod_states & MASK_LSHIFT || m_mod_states & MASK_RSHIFT) ^ ((m_mod_states & MASK_CAPS_LOCK) >> 2), &strip_shift);
-		if (control == NULL)
-			break;
-
-		uchar* down = g_input_down.Find(control);
-		if (down)
+		if (control != NULL)
 		{
-			if (*down != FALSE)
-				*down = FALSE;
-			else
-				*down = action;
+			uchar* down = g_input_down.Find(control);
+			if (down)
+				*down = (*down != FALSE) ? FALSE : action;
+			return AttachMods(control, action, strip_shift);
 		}
-		return AttachMods(control, action, strip_shift);
 		break;
 	}
 	return 0;
@@ -1049,7 +1103,7 @@ char* cIBInputMapper::GetRawControl(short scancode, int shifted, int* strip_shif
 
 	if (shifted)
 	{
-		if ((cnv & KB_FLAG_SPECIAL) == 0 && (cnv & 0xff) >= 'A' && (cnv & 0xff) <= 'Z')
+		if ((cnv & KB_FLAG_SPECIAL) == 0 && (uchar)cnv >= 'A' && (uchar)cnv <= 'Z')
 		{
 		    cnv += 'a' - 'A';
 		}
@@ -1077,7 +1131,7 @@ char* cIBInputMapper::GetRawControl(short scancode, int shifted, int* strip_shif
 int cIBInputMapper::AttachMods(char* control, uchar action, int strip_shift)
 {
 	static int valid_mod_fields[3][3];
-	valid_mod_fields[0][0] = ((m_mod_states & MASK_LSHIFT || m_mod_states & MASK_RSHIFT) ^ ((m_mod_states & MASK_CAPS_LOCK) >> 2)) && !strip_shift;
+	valid_mod_fields[0][0] = ((m_mod_states & MASK_LSHIFT || m_mod_states & MASK_RSHIFT) != ((m_mod_states & MASK_CAPS_LOCK) >> 2)) && !strip_shift;
 	valid_mod_fields[0][1] = ((m_mod_states & MASK_CAPS_LOCK) ^ ((m_mod_states & MASK_LSHIFT) >> 1)) && !strip_shift;
 	valid_mod_fields[0][2] = ((m_mod_states & MASK_CAPS_LOCK) ^ ((m_mod_states & MASK_RSHIFT) >> 2)) && !strip_shift;
 	if ((m_mod_states & MASK_LCTRL) || (m_mod_states & MASK_RCTRL))
@@ -1086,7 +1140,8 @@ int cIBInputMapper::AttachMods(char* control, uchar action, int strip_shift)
 		valid_mod_fields[1][0] = 0;
 	valid_mod_fields[1][1] = (m_mod_states & MASK_LCTRL) >> 5;
 	valid_mod_fields[1][2] = (m_mod_states & MASK_RCTRL) >> 6;
-	if ((m_mod_states & MASK_LALT) || (m_mod_states & MASK_RALT))
+	int mods = m_mod_states;
+	if ((mods & MASK_LALT) || (mods & MASK_RALT))
 		valid_mod_fields[2][0] = 1;
 	else
 		valid_mod_fields[2][0] = 0;
@@ -1107,7 +1162,7 @@ int cIBInputMapper::AttachMods(char* control, uchar action, int strip_shift)
 	{
 		if (i == 0)
 		{
-			if ((m_mod_states & MASK_LSHIFT || m_mod_states & MASK_RSHIFT) ^ ((m_mod_states & MASK_CAPS_LOCK) >> 2))
+			if (((m_mod_states & MASK_SHIFT) != 0) != ((m_mod_states & MASK_CAPS_LOCK) >> 2))
 				break;
 		}
 		else if (valid_mod_fields[i][0])
@@ -1128,7 +1183,7 @@ int cIBInputMapper::AttachMods(char* control, uchar action, int strip_shift)
 					cur_mask |= valid_mod_fields[2][a] << 2;
 					if (cur_mask == mod_mask)
 					{
-						static char final_control[64];
+						char final_control[64];
 						strcpy(final_control, control);
 						if (valid_mod_fields[2][a])
 							strcat(final_control, g_mods[2][a]);
@@ -1214,14 +1269,15 @@ int cIBInputMapper::ProcessRawMod(char* cmod, uchar action, int general)
 {
 	char* mod = (char*)cmod;
 
+	char other[128];
 	if (!general)
 	{
-		mod[0] = mod[0] == 'r' ? 'l' : 'r';
-		const uchar* down = g_input_down.Find(mod);
-		if (down == NULL || down[0] == '\0')
-			ProcessRawMod(&mod[1], action, TRUE);
-
-		mod[0] = mod[0] == 'r' ? 'l' : 'r';
+		strncpy(other, mod, sizeof(other));
+		other[sizeof(other) - 1] = '\0';
+		other[0] = other[0] != 'r' ? 'r' : 'l';
+		const uchar* down = g_input_down.Find(other);
+		if (down && down[0] == '\0')
+			ProcessRawMod(&other[1], action, TRUE);
 	}
 
 	SendButtonCmd(mod, action, 1);
@@ -1255,18 +1311,31 @@ int cIBInputMapper::ProcessRawMod(char* cmod, uchar action, int general)
 	return 0;
 }
 
+static const uchar g_numpad_scancodes[] = {
+	(uchar)KEY_PAD_DEL, 0,
+	(uchar)KEY_PAD_INS, (uchar)KEY_PAD_END, (uchar)KEY_PAD_DOWN, (uchar)KEY_PAD_PGDN, (uchar)KEY_PAD_LEFT,
+	(uchar)KEY_PAD_CENTER, (uchar)KEY_PAD_RIGHT, (uchar)KEY_PAD_HOME, (uchar)KEY_PAD_UP, (uchar)KEY_PAD_PGUP,
+};
+
 int cIBInputMapper::ProcessCookedKey(short code)
 {
-	ushort key = code & ~(KB_FLAG_DOWN | KB_FLAG_CTRL | KB_FLAG_ALT | KB_FLAG_SHIFT);
-	int letter_upp = 0;
+	if ((code & KB_FLAG_2ND) && !(code & KB_FLAG_SPECIAL))
+	{
+		uchar c = (uchar)code;
+		if ((c >= '0' && c <= '9') || c == '.')
+			code = (code & ~(KB_FLAG_2ND | 0xff)) | g_numpad_scancodes[c - '.'] | KB_FLAG_SPECIAL;
+	}
+
+	uint key = code & ~(KB_FLAG_DOWN | KB_FLAG_CTRL | KB_FLAG_ALT | KB_FLAG_SHIFT);
+	bool letter_upp = false;
 	if (key >= 'A' && key <= 'Z')
 	{
 		key += 'a' - 'A';
-		letter_upp = 1;
+		letter_upp = true;
 	}
 
 	char key_str[33];
-	sprintf(key_str, "%d", key);
+	sprintf(key_str, "%d", (ushort)key);
 	char* control = g_input_controls[0].Find(key_str);
 	if (!control)
 		return 0;
@@ -1281,57 +1350,51 @@ int cIBInputMapper::ProcessCookedKey(short code)
 	if ((code & 0x1000) == 0x1000 || letter_upp)
 		strcat(key_str, "+shift");
 
-	return SendButtonCmd(key_str, (code & 0x100) != 0, 0);
+	return SendButtonCmd(key_str, ((uint)code & KB_FLAG_DOWN) >> 8, 0);
 }
 
 int cIBInputMapper::ProcessMouseButton(uiMouseEvent* event)
 {
 	short action = event->action;
-	if (!action)
+	if (!action && !event->wheel)
 		return 0;
 
 	char butt_str[32];
-	char* control;
+	char final[128];
 	int isMouseWheel = FALSE;
-	int down = TRUE;
-
-	if (event->wheel && (action & 0x80))
-	{
-		action &= ~0x80;
+	if (event->wheel && !action)
 		isMouseWheel = TRUE;
-	}
 
 	for (int i = 0; i < 16; ++i)
 	{
 		int action_bit = 1 << i;
 		if (action & action_bit)
 		{
+			int ret;
 			sprintf(butt_str, "%d", action_bit);
-			control = g_input_controls[1].Find(butt_str);
-			if (!control)
-			{
-				down = FALSE;
-				sprintf(butt_str, "%d", action_bit >> 1);
-				control = g_input_controls[1].Find(butt_str);
-				if (control && SendButtonCmd(control, FALSE, 0))
-					return 1;
-			}
+			char* control = g_input_controls[1].Find(butt_str);
+			if (control)
+				ret = SendButtonCmd(control, TRUE, 0);
 			else
 			{
-				down = TRUE;
-				if (SendButtonCmd(control, TRUE, 0))
-					return 1;
+				sprintf(butt_str, "%d", action_bit >> 1);
+				control = g_input_controls[1].Find(butt_str);
+				if (!control)
+					continue;
+				ret = SendButtonCmd(control, FALSE, 0);
 			}
+			if (ret)
+				return ret;
 		}
 	}
 
-	if (isMouseWheel)
-	{
-		char* cmd = m_control_binds.Find("mouse_wheel");
-		if (cmd == NULL)
-			return 0;
+	if (!isMouseWheel)
+		return 0;
 
-		char final[64];
+	char* cmd = m_control_binds.Find("mouse_wheel");
+	if (cmd)
+	{
+		final[0] = '\0';
 		StripControl(final, cmd);
 		sprintf(butt_str, " %d", event->wheel);
 		strcat(final, butt_str);
@@ -1339,56 +1402,85 @@ int cIBInputMapper::ProcessMouseButton(uiMouseEvent* event)
 		return 1;
 	}
 
-	if (control)
-		return SendButtonCmd(control, down, 0);
+	char* wheel_control = (event->wheel > 0) ? "mouse_wheel_up" : "mouse_wheel_down";
+	if (!m_control_binds.Find(wheel_control))
+		return 0;
 
-	return 0;
+	int deadzone = 0;
+	if (!g_IB_variable_manager->GetVarVal(final, "mwheel_deadzone"))
+		deadzone = abs(atoi(final));
+	if (abs(event->wheel) < deadzone)
+		return 0;
+
+	strcpy(final, wheel_control);
+	if (m_mod_states & (MASK_LALT | MASK_LCTRL | MASK_LSHIFT))
+	{
+		if (m_mod_states & MASK_LALT)
+			strcat(final, "+alt");
+		if (m_mod_states & MASK_LCTRL)
+			strcat(final, "+ctrl");
+		if (m_mod_states & MASK_LSHIFT)
+			strcat(final, "+shift");
+		if (!m_control_binds.Find(final))
+			strcpy(final, wheel_control);
+	}
+	SendButtonCmd(final, TRUE, 0);
+	SendButtonCmd(final, FALSE, 0);
+	return 1;
 }
 
 int cIBInputMapper::ProcessMouseMove(uiMouseEvent* event)
 {
 	static char str[64];
-	static char final[64];
+	char final[64];
+	char* cmd;
+	float rel;
+	cIBInputMapper* mapper = g_IB_input_mapper;
 
-	short res_y = grd_canvas->bm.h;
-	short res_x = grd_canvas->bm.w;
-	short half_x = res_x >> 1;
-	short half_y = res_y >> 1;
-
-	uint8 old_mouse_mask = mouseMask;
 	mouseMask &= 254;
-	mouse_put_xy(half_x, half_y);
-	mouseMask = old_mouse_mask;
+	mouse_put_xy(grd_canvas->bm.w >> 1, grd_canvas->bm.h >> 1);
 
-	short x = event->pos.x;
-	short y = event->pos.y;
+	if (event->pos.x >= 0)
+	{
+		if (event->pos.x > grd_canvas->bm.w)
+			event->pos.x = grd_canvas->bm.w;
+	}
+	else
+		event->pos.x = 0;
+	if (event->pos.y >= 0)
+	{
+		if (event->pos.y > grd_canvas->bm.h)
+			event->pos.y = grd_canvas->bm.h;
+	}
+	else
+		event->pos.y = 0;
 
-	if (x < 0)
-		x = 0;
-	else if (x > res_x)
-		x = res_x;
-	if (y < 0)
-		y = 0;
-	else if (y > res_y)
-		y = res_y;
-
-	float rel_x = x - half_x;
-	float rel_y = y - half_y;
-
-	char* cmd = m_control_binds.Find("mouse_axisx");
+	cmd = mapper->m_control_binds.Find("mouse_axisx");
 	if (cmd)
 	{
+		final[0] = '\0';
 		StripControl(final, cmd);
-		sprintf(str, " %8.8f", rel_x);
+		rel = event->pos.x - (grd_canvas->bm.w >> 1);
+		if (event->tstamp == ui_float_mouse_tstamp)
+			rel = ui_mousestate_fx - (grd_canvas->bm.w >> 1);
+		rel *= g_fD8ScreenScaleX;
+		rel = MouseSmooth(&g_MouseSmoothX, rel);
+		sprintf(str, " %8.8f", rel);
 		strcat(final, str);
 		g_IB_variable_manager->Cmd(final, 0);
 	}
 
-	cmd = m_control_binds.Find("mouse_axisy");
+	cmd = mapper->m_control_binds.Find("mouse_axisy");
 	if (cmd)
 	{
+		final[0] = '\0';
 		StripControl(final, cmd);
-		sprintf(str, " %8.8f", -rel_y);
+		rel = event->pos.y - (grd_canvas->bm.h >> 1);
+		if (event->tstamp == ui_float_mouse_tstamp)
+			rel = ui_mousestate_fy - (grd_canvas->bm.h >> 1);
+		rel *= g_fD8ScreenScaleY;
+		rel = MouseSmooth(&g_MouseSmoothY, rel);
+		sprintf(str, " %8.8f", -rel);
 		strcat(final, str);
 		g_IB_variable_manager->Cmd(final, 0);
 	}
@@ -1399,7 +1491,7 @@ int cIBInputMapper::ProcessMouseMove(uiMouseEvent* event)
 void cIBInputMapper::StripSendDoubleCmd(char* control, double a)
 {
 	static char str[64];
-	static char final[64];
+	char final[64];
 
 	char* cmd = m_control_binds.Find(control);
 	if (cmd == NULL)
@@ -1411,6 +1503,26 @@ void cIBInputMapper::StripSendDoubleCmd(char* control, double a)
 	g_IB_variable_manager->Cmd(final, 0);
 }
 
+int cIBInputMapper::ProcessJoyButtons(uiJoyButtonEvent* event)
+{
+	if (event->buttons)
+	{
+		int mask = event->buttons;
+		for (int i = 0; i < 16; i++)
+		{
+			if (mask & (1 << i))
+			{
+				char str[32];
+				sprintf(str, "%d", (i >> 1) + 0x1001);
+				char* control = g_input_controls[1].Find(str);
+				if (control && SendButtonCmd(control, (i & 1) == 0, 0))
+					return 1;
+			}
+		}
+	}
+	return 0;
+}
+
 int cIBInputMapper::ProcessJoystick(uiJoyEvent* event)
 {
 	if (event->action == 1 || event->action == 3)
@@ -1418,14 +1530,16 @@ int cIBInputMapper::ProcessJoystick(uiJoyEvent* event)
 		char str[32];
 		sprintf(str, "joy%d", event->joynum + 1);
 		char* control = g_input_controls[2].Find(str);
-		if (control == NULL)
-			return 0;
+		if (control != NULL)
+			return SendButtonCmd(control, event->action == 3, 0);
 
-		return SendButtonCmd(control, event->action == 3, 0);
+		return 0;
 	}
 	else if (event->action == 0)
 	{
-		if (event->joynum == 0)
+		switch (event->joynum)
+		{
+		case 0:
 		{
 			double x = ShortScaleDouble(event->joypos.x);
 			double y = ShortScaleDouble(event->joypos.y);
@@ -1434,8 +1548,9 @@ int cIBInputMapper::ProcessJoystick(uiJoyEvent* event)
 
 			StripSendDoubleCmd("joy_axisx", x);
 			StripSendDoubleCmd("joy_axisy", y);
+			break;
 		}
-		else if (event->joynum == 1)
+		case 1:
 		{
 			double r = ShortScaleDouble(event->joypos.x);
 			double z = ShortScaleDouble(event->joypos.y);
@@ -1444,9 +1559,9 @@ int cIBInputMapper::ProcessJoystick(uiJoyEvent* event)
 
 			StripSendDoubleCmd("joy_axisz", z);
 			StripSendDoubleCmd("joy_axisr", r);
+			break;
 		}
-		else if (event->joynum == 2)
-		{
+		case 2:
 			if (event->joypos.y == 1)
 			{
 				SendButtonCmd("joy_hatup", 1, 0);
@@ -1473,6 +1588,7 @@ int cIBInputMapper::ProcessJoystick(uiJoyEvent* event)
 				SendButtonCmd("joy_hatlt", 0, 0);
 				SendButtonCmd("joy_hatrt", 0, 0);
 			}
+			break;
 		}
 	}
 
@@ -1480,37 +1596,34 @@ int cIBInputMapper::ProcessJoystick(uiJoyEvent* event)
 }
 static double ShortScaleDouble(short a)
 {
-	return (double)(a - 0x7FFF) * m + 1.0;
+	return (double)(a - 0x7FFF) / 32767.0 + 1.0;
 }
 
 char* cIBInputMapper::DecomposeControl(char* control_str, char controls[][32], long* num_controls)
 {
 	char* err = NULL;
 	int i, j;
-	char** tmp_controls = new char*[4];
-	for (i = 0; i < 4; ++i)
-		tmp_controls[i] = new char[32];
+	char tmp_buf[4][32];
+	char* tmp_controls[4] = { tmp_buf[0], tmp_buf[1], tmp_buf[2], tmp_buf[3] };
 
 	int num = 0;
-	char c;
 	i = 0;
-	while (1)
+	while (*control_str != '\0')
 	{
-		if (*control_str == '\0')
-			break;
-		if ((c = *control_str) == '+' && i)
+		char c = *control_str;
+		if (c == '+' && i > 0)
 		{
 			tmp_controls[num++][i] = '\0';
 			if (num == 4)
-				goto split_done;
+				break;
 			i = 0;
 			c = *++control_str;
 		}
 		tmp_controls[num][i++] = c;
 		++control_str;
 	}
-	tmp_controls[num++][i] = '\0';
-split_done:
+	if (num < 4)
+		tmp_controls[num++][i] = '\0';
 
 	*num_controls = num;
 	for (i = 0; i < num; ++i)
@@ -1518,41 +1631,35 @@ split_done:
 		if (!IsCtrlModifier(tmp_controls[i]))
 		{
 			if (i != 0)
-			{
-				char* tmp = tmp_controls[0];
-				tmp_controls[0] = tmp_controls[i];
-				tmp_controls[i] = tmp;
-			}
+				std::swap(tmp_controls[0], tmp_controls[i]);
 			break;
 		}
 		if (num != 1 && i == num - 1)
 			err = g_err_msg[2];
 	}
 
-	for (int k = num; k > 2 && !err; )
+	if (!err)
 	{
-		--k;
-		for (j = 1; j < k; ++j)
+		for (int k = num - 1; k >= 2; --k)
 		{
-			if (!IsCtrlModifier(tmp_controls[j]) || !IsCtrlModifier(tmp_controls[j + 1]))
+			for (j = 1; j < k; ++j)
 			{
-				err = g_err_msg[1];
-				break;
-			}
+				if (!IsCtrlModifier(tmp_controls[j]) || !IsCtrlModifier(tmp_controls[j + 1]))
+				{
+					err = g_err_msg[1];
+					break;
+				}
 
-
-
-			int cmp = strcmp(tmp_controls[j], tmp_controls[j + 1]);
-			if (cmp > 0)
-			{
-				char* tmp = tmp_controls[j];
-				tmp_controls[j] = tmp_controls[j + 1];
-				tmp_controls[j + 1] = tmp;
-			}
-			else if (cmp == 0)
-			{
-				err = g_err_msg[3];
-				break;
+				int cmp = strcmp(tmp_controls[j], tmp_controls[j + 1]);
+				if (cmp > 0)
+				{
+					std::swap(tmp_controls[j], tmp_controls[j + 1]);
+				}
+				else if (cmp == 0)
+				{
+					err = g_err_msg[3];
+					break;
+				}
 			}
 		}
 	}
@@ -1562,10 +1669,6 @@ split_done:
 
 	for (i = 0; i < num && !err; ++i)
 		strcpy(controls[i], tmp_controls[i]);
-
-	for (i = 0; i < 4; ++i)
-		delete[] tmp_controls[i];
-	delete[] tmp_controls;
 
 	for (i = num - 1; i >= 0; --i)
 	{
@@ -1582,7 +1685,7 @@ void cIBInputMapper::RecomposeControl(char* control_str, char controls[][32], lo
 	control_str[0] = '\0';
 	for (int i = 0; i < num_controls; i++)
 	{
-		if (i != 0)
+		if (i > 0)
 			strcat(control_str, "+");
 		strcat(control_str, controls[i]);
 	}
@@ -1632,16 +1735,10 @@ void cIBJoyAxisProcess::ApplyDeadzone(double* axis, double deadzone)
 {
 	double aAxis = fabs(*axis);
 	double result;
-	double inv;
 
-	if (aAxis < deadzone)
+	if (aAxis >= deadzone)
 	{
-		*axis = 0;
-	}
-	else
-	{
-		inv = 1.0 / (1.0 - deadzone);
-		result = (aAxis - deadzone) * inv;
-		*axis = (*axis < 0) ? -result : result;
+		result = (aAxis - deadzone) / (1.0 - deadzone);
+		*axis = (*axis >= 0) ? result : -result;
 	}
 }

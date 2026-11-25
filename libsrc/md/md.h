@@ -50,6 +50,7 @@ EXTERN int md_rg_indexed_tmap(int n, short *vi, r3s_texture bm);
 EXTERN void md_use_render_g();
 EXTERN void md_use_msh_render_g();
 EXTERN void md_use_lgd3d();
+EXTERN void md_use_hw2d();
 
 // Normal way to render a model.  Pass in pointer to the model and parms
 // list
@@ -60,6 +61,7 @@ EXTERN void md_render_vcall(mds_model *m);
 
 // Given a model, returns the needed size of the buffer for it
 EXTERN int md_buffsize(mds_model *m);
+EXTERN void md_free_temp_buff(void);
 
 // Use this buffer for the next model rendered
 EXTERN void md_set_buff(mds_model *m,void *buff);
@@ -108,6 +110,11 @@ EXTERN void md_eval_vhots(mds_model *m,mds_parm parms[]);
 // Does not need a 3d context, actually ignores the 3d context
 // and just gets all the points relative to the object space
 EXTERN void md_eval_vhots_object(mds_model *m,mds_parm parms[]);
+
+// Get the object space transform of a vhot or subobject.  Like
+// md_eval_vhots_object, ignores the 3d context.
+EXTERN int md_get_vhot_trans_object(mds_model *m, int vhot, mds_parm parms[], mxs_trans *t);
+EXTERN int md_get_subobj_trans_object(mds_model *m, int subobj, mds_parm parms[], mxs_trans *t);
 
 // These tables are for the vcolors, textures, vcalls, and for reading the result of vhots.  The vhots are in 
 // world coords.  You set the vcolor to the color index (if 8 bit) or color (if 16 bit or higher).  You set the 

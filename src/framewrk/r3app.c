@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/framewrk/r3app.c,v 1.9 2000/02/19 13:16:29 toml Exp $
 
 #include <aggmemb.h>
@@ -44,6 +43,11 @@ static STDMETHODIMP _InitFunc(IUnknown* goof)
 #pragma off(unreferenced)
 static STDMETHODIMP _ShutdownFunc(IUnknown* goof)
 {
+   if (sim_context)
+   {
+      r3_free_context(sim_context);
+      sim_context = NULL;
+   }
    mm_close();
    r3_close();
 

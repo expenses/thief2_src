@@ -34,35 +34,18 @@ cResourceTypeData::~cResourceTypeData()
 #line 68
 	AssertMsg1(m_pData == NULL, "Not freeing Data for resource %s\n", GetName());
 
-	if (m_pResMem)
-	{
-		m_pResMem->Release();
-		m_pResMem = NULL;
-	}
-
-	if (m_pType)
-	{
-		m_pType->Release();
-	}
-
-	if (m_pRes)
-	{
-		m_pRes = NULL;
-	}
+	SafeRelease(m_pResMem);
+	SafeRelease(m_pType);
+	m_pRes = NULL;
 }
 
 cHashByResourceType::cHashByResourceType()
 {
 }
 
-cHashByResourceType::~cHashByResourceType()
-{
-	DestroyAll();
-}
-
 tHashSetKey cHashByResourceType::GetKey(tHashSetNode p) const
 {
-	if (((cResourceTypeData*)p)->m_pType)
+	if (p)
 		return (tHashSetKey)((cResourceTypeData*)p)->m_pType->GetName();
 	else
 		return NULL;
@@ -78,8 +61,6 @@ cResourceData::cResourceData(IStore* pStore, cResourceName* pNameData)
 
 cResourceData::~cResourceData()
 {
-	m_ResourceTypeHash.DestroyAll();
-
 	SafeRelease(m_pStore);
 }
 
@@ -92,7 +73,7 @@ cResourceName::cResourceName(const char* pResName)
 	if (pResName)
 	{
 		size_t len = strlen(pResName);
-		m_pName = static_cast<char*>(Malloc(len + 1));
+		m_pName = new char[len + 1];
 		memmove(m_pName, pResName, len + 1);
 		strlwr(m_pName);
 	}
@@ -107,7 +88,7 @@ cResourceName::~cResourceName()
 	if (m_fFlags & 1)
 	{
 		for (int i = 0; i < m_ppFullNames->Size(); ++i)
-			Free((*m_ppFullNames)[i]);
+			delete [] (*m_ppFullNames)[i];
 
 		delete m_ppFullNames;
 	}
@@ -125,7 +106,7 @@ cResourceName::~cResourceName()
 	m_pFirstStream = NULL;
 	if (m_pName)
 	{
-		Free(m_pName);
+		delete m_pName;
 		m_pName = NULL;
 	}
 }
@@ -134,11 +115,6 @@ cResourceName::~cResourceName()
 
 cHashByResName::cHashByResName()
 {
-}
-
-cHashByResName::~cHashByResName()
-{
-	DestroyAll();
 }
 
 cResourceData* cHashByResName::FindResData(const char* pName, IStore* pStore, BOOL bCreate)
@@ -230,7 +206,7 @@ cResourceData* cHashByResName::FindResData(const char* pName, IStore* pStore, BO
 					Insert(pNameData);
 				}
 
-				char* pNameCopy = static_cast<char*>(Malloc(strlen(pName) + 1));
+				char* pNameCopy = new char[strlen(pName) + 1];
 				strcpy(pNameCopy, pName);
 				pNameData->m_ppFullNames->Append(pNameCopy);
 			}
@@ -282,11 +258,6 @@ cInstalledResTypeHash::cInstalledResTypeHash()
 {
 }
 
-cInstalledResTypeHash::~cInstalledResTypeHash()
-{
-	DestroyAll();
-}
-
 cNamedResType::cNamedResType(IResType* pType)
 {
 
@@ -303,16 +274,10 @@ cNamedResType::cNamedResType(IResType* pType)
 cNamedResType::~cNamedResType()
 {
 	m_pType->Release();
-	m_pType = NULL;
 }
 
 cInstalledResTypeByName::cInstalledResTypeByName()
 {
-}
-
-cInstalledResTypeByName::~cInstalledResTypeByName()
-{
-	DestroyAll();
 }
 
 tHashSetKey cInstalledResTypeByName::GetKey(tHashSetNode p) const

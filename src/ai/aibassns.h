@@ -86,6 +86,7 @@ private:
    
    static int CalculateLightRating(ObjID objId, const sAIVisibilityControl * pVisCtrl);
    friend void AIUpdateVisibility(ObjID objId);
+   friend void AIUpdateLightBasedAlpha();
 
    ////////////////////////////////////
    

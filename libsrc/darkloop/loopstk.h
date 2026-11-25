@@ -7,9 +7,9 @@
 
 struct sModeData
 {
-	sModeData(struct ILoopDispatch* dispatch = NULL, sLoopFrameInfo frame = sLoopFrameInfo(), uint flags = 128)
+	sModeData() : dispatch(NULL), flags(128) { }
+	sModeData(struct ILoopDispatch* dispatch, sLoopFrameInfo frame, uint flags)
 		: dispatch(dispatch), frame(frame), flags(flags) { }
-	sModeData(const sModeData& d);
 
 	ILoopDispatch* dispatch;
 	sLoopFrameInfo frame;
@@ -19,8 +19,8 @@ struct sModeData
 class cLoopModeElem : public cDListNode <cLoopModeElem, 1>
 {
 public:
-	cLoopModeElem(sModeData* data)
-		: modedata(*data) { }
+	cLoopModeElem(const sModeData& data)
+		: modedata(data) { }
 
 	sModeData modedata;
 };
@@ -30,7 +30,7 @@ class cLoopModeStack : public cDList<cLoopModeElem, 1>
 public:
 	cLoopModeStack() { }
 
-	void Push(sModeData data);
+	void Push(const sModeData& data);
 
 	sModeData Pop()
 	{

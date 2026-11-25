@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/framewrk/netsim.cpp,v 1.9 1999/08/31 14:44:40 Justin Exp $
 //
 // Network controller for the simulation
@@ -278,10 +277,7 @@ static void netSimNumPlayersChanged(eNetListenMsgs situation,
          // everyone is out of sim.
          // It's not good enough to check in our own loop client,
          // because that only runs during game mode:
-         if (!g_NetworkDead)
-            // Have to be careful; a reset message also gets sent after
-            // a NetworkLost one...
-            g_PlayersInSim = 0;
+         g_PlayersInSim = 0;
          // Also, don't accept any messages until we resynchronize;
          // otherwise, we get bogus leaving-mode messages that the
          // other players sent before they reset:

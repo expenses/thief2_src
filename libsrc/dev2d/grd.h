@@ -34,6 +34,8 @@ extern void (**grd_device_table)();
 
 extern void (**gdd_flat8_canvas_table)();
 extern void (**gdd_flat16_canvas_table)();
+extern void (**gdd_flat32_canvas_table)();
+extern void (**gdd_hw2d_canvas_table)();
 extern void (**gdd_flat24_canvas_table)();
 extern void (**gdd_bank8_canvas_table)();
 extern void (**gdd_bank16_canvas_table)();
@@ -59,6 +61,14 @@ extern grs_rgb *grd_bpal;
 extern ushort **grd_ltab816_list;
 extern ushort *grd_ltab816;
 extern uchar *grd_light_table;
+#define GR_8888_ALPHA_MASK 0xff000000
+#define GR_565_TO_8888(c) (0xff000000 | (((c) & 0xf800) << 8) | (((c) & 0xe000) << 3) | (((c) & 0x7e0) << 5) \
+                           | (((c) & 0x600) >> 1) | (((c) & 0x1f) << 3) | (((c) & 0x1c) >> 2))
+#define GR_565_TO_888(c) ((((c) & 0xf800) << 8) | (((c) & 0xe000) << 3) | (((c) & 0x7e0) << 5) \
+                          | (((c) & 0x600) >> 1) | (((c) & 0x1f) << 3) | (((c) & 0x1c) >> 2))
+#define GR_8888_TO_555(c) ((((c) >> 9) & 0x7c00) | (((c) >> 6) & 0x3e0) | (((c) >> 3) & 0x1f))
+#define GR_8888_TO_565(c) ((((c) >> 8) & 0xf800) | (((c) >> 5) & 0x7e0) | (((c) >> 3) & 0x1f))
+
 extern int grd_light_table_size;
 extern uchar *grd_unpack_buf;
 extern uint grd_unpack_buf_size;

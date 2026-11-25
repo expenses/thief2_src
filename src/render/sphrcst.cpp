@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ////////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/render/sphrcst.cpp,v 1.37 2000/02/19 12:35:38 toml Exp $
 //
@@ -50,6 +49,7 @@
 
 #include <sphrcst.h>
 #include <sphrcsts.h>
+#include <phcontct.h>
 #include <memall.h>
 #include <dbmem.h>   // must be last header! 
 
@@ -105,7 +105,9 @@ static mxs_vector cast_min, cast_max;
 // This is overkill, but we burn only a few bytes and we have a real
 // mean attitude.
 #define MAX_POINTS_PER_PLANE 128
-#define MAX_PLANES_PER_CELL 64
+#define MAX_PLANES_PER_CELL 256
+
+bool plane_has_solid_polys[MAX_PLANES_PER_CELL];
 
 // How does each vertex relate to the cast's plane and bounding box?
 #define VERTEX_TESTED           (1 << 0)
@@ -601,8 +603,7 @@ static bool TestPolygonsInPlane(int cell_index, int current_plane_index,
    // If the cast is parallel to the target plane (that is,
    // perpendicular to the target plane's normal) then we will have to
    // rely on our edge and vertex tests to catch any intersections.
-   if (norm_dot_cast_vector < PARALLEL_EPSILON
-    && norm_dot_cast_vector > -PARALLEL_EPSILON)
+   if (fabs(norm_dot_cast_vector) < PARALLEL_EPSILON)
       return FALSE;
 
    norm_dot_cast_vector *= cast_length;
@@ -932,7 +933,7 @@ static bool VertexCloseToRay(mxs_vector *point,
    because the physics will want to know what poly we hit.
 
 \* ----- \-\-\-\-\-\-\-\-\ <<< (((((( \/ )))))) >>> /-/-/-/-/-/-/-/-/ ----- */
-static void TestVerticesInPlane(int cell_index, int current_plane_index,
+static bool TestVerticesInPlane(int cell_index, int current_plane_index,
                                 int *cell_output, int *cell_count)
 {
    #ifdef FULL_PROFILE
@@ -996,7 +997,7 @@ static void TestVerticesInPlane(int cell_index, int current_plane_index,
                                          cell_index, polygon_index, 
                                          vertex_offset, vertex_index,
                                          contact_time))
-                        return;
+                        return TRUE;
                   } else
                      AddCellToList(polygon->destination, contact_time,
                                    cell_output, cell_count);
@@ -1007,6 +1008,7 @@ static void TestVerticesInPlane(int cell_index, int current_plane_index,
       vertex_offset += num_sides;
       ++polygon;
    }                    
+   return FALSE;
 }
 
 
@@ -1097,15 +1099,20 @@ static bool ParallelVectors(mxs_vector *edge_1, mxs_vector *edge_2)
 static bool ColinearEdges(mxs_vector *start_1, mxs_vector *end_1,
                           mxs_vector *start_2, mxs_vector *end_2)
 {
-   mxs_vector edge_1, edge_2, start_to_start;
+   mxs_vector edge_2, start_to_start;
 
-   mx_sub_vec(&edge_1, end_1, start_1);
-   mx_sub_vec(&edge_2, end_2, start_2);
+   {
+      mxs_vector edge_1;
+      mx_sub_vec(&edge_1, end_1, start_1);
+      mx_sub_vec(&edge_2, end_2, start_2);
 
-   if (!ParallelVectors(&edge_1, &edge_2))
-      return FALSE;
+      if (!ParallelVectors(&edge_1, &edge_2))
+         return FALSE;
+   }
 
    mx_sub_vec(&start_to_start, start_2, start_1);
+   if (start_to_start.x == 0.0 && start_to_start.y == 0.0 && start_to_start.z == 0.0)
+      return TRUE;
    return ParallelVectors(&start_to_start, &edge_2);
 }
 
@@ -1266,7 +1273,7 @@ static int FindPolygonWithEdgeContact(sSphrContactData *contact_data,
                                        mxs_vector *point)
 {
    int plane_index, polygon_index;
-   BOOL plane_near_point[MAX_PLANES_PER_CELL];
+   bool plane_near_point[MAX_PLANES_PER_CELL];
    int cell_index = contact_data->cell_index;
    PortalCell *cell = WR_CELL(cell_index);
    PortalPlane *plane = cell->plane_list;
@@ -1303,6 +1310,9 @@ static int FindPolygonWithEdgeContact(sSphrContactData *contact_data,
 }
 
 
+
+static BOOL g_bSphrRaycast = FALSE;
+
 /* ----- /-/-/-/-/-/-/-/-/ <<< (((((( /\ )))))) >>> \-\-\-\-\-\-\-\-\ ----- *\
 
    An edge we can hit is in just two cells.  But we need both of them
@@ -1319,6 +1329,9 @@ static void FindMatchingEdge(int contact_index)
 {
    int contact_data_index, polygon_index;
    sSphrContactData *contact_data;
+
+   if (g_bSphrRaycast)
+      return;
 
    sSphrContact *contact = &gaSphrContact[contact_index];
    mxs_vector *contact_point = &contact->point_in_world;
@@ -1465,6 +1478,9 @@ static void FindMatchingVertices(int contact_index)
    int contact_data_index, next_index, polygon_index;
    sSphrContactData *contact_data;
 
+   if (g_bSphrRaycast)
+      return;
+
    sSphrContact *contact = &gaSphrContact[contact_index];
    mxs_vector *contact_point = &contact->point_in_world;
    int original_contact_data_index = contact->first_contact_data;
@@ -1598,14 +1614,7 @@ int SphrSpherecast(Location *start_loc, Location *end_loc,
    bool player_bounding_box_set = FALSE;
    bool post_early_out_init = FALSE;
 
-   static bool plane_has_solid_polys[MAX_PLANES_PER_CELL];
-   static BOOL solid_polys_initialized = FALSE;
 
-   if (!solid_polys_initialized)
-   {
-      memset(plane_has_solid_polys, 0, sizeof(bool) * MAX_PLANES_PER_CELL);
-      solid_polys_initialized = TRUE;
-   }
 
    cell_index = CellFromLoc(start_loc);
 
@@ -1650,7 +1659,12 @@ int SphrSpherecast(Location *start_loc, Location *end_loc,
    bsphere_loc.cell = CELL_INVALID;
    bsphere_loc.hint = (start_loc->cell == CELL_INVALID) ? start_loc->hint : start_loc->cell;;
 
-   bsphere_radius = mx_dist_vec(&start_loc->vec, &end_loc->vec) + radius;
+   mxs_vector bsphere_delta;
+   mx_sub_vec(&bsphere_delta, &end_loc->vec, &start_loc->vec);
+   bsphere_radius = mx_mag_vec(&bsphere_delta);
+   if (bsphere_radius == 0.0)
+      return 0;
+   bsphere_radius += radius;
 
    *cell_output_count = portal_cells_intersecting_sphere(&bsphere_loc, bsphere_radius, cell_output);
    MarkCells(cell_output, *cell_output_count);
@@ -1749,6 +1763,9 @@ int SphrSpherecast(Location *start_loc, Location *end_loc,
             post_early_out_init = TRUE;
          }
 
+         if (mx_dot_vec(current_plane_normal, &cast_unit_direction) > 0.0)
+            goto next_plane;
+
          if (TestPolygonsInPlane(cell_index, current_plane_index,
                                  cell_output, cell_output_count))
             goto next_plane;
@@ -1802,6 +1819,94 @@ int SphrSpherecastStatic(Location *start_loc, Location *end_loc,
 {
    return SphrSpherecast(start_loc, end_loc, sphere_radius, flags,
                          &gaSphrCellsReached[0], &gSphrCellCount);
+}
+
+
+bool SphrRaycast(Location *start_loc, Location *end_loc, Location *hit_loc, float *hit_time,
+                 int *hit_polygon, mxs_vector *hit_normal, mxs_real sphere_radius)
+{
+   int i, best = 0;
+   int count;
+   sSphrContact *contact;
+   sSphrContactData *contact_data;
+
+   g_bSphrRaycast = TRUE;
+   count = SphrSpherecastStatic(start_loc, end_loc, sphere_radius, 0);
+   g_bSphrRaycast = FALSE;
+
+   if (count == 0)
+      return TRUE;
+
+   if (gSphrContactCount > 1)
+   {
+      mxs_real best_time;
+
+      if (hit_time == NULL && hit_loc == NULL)
+         return FALSE;
+
+      best_time = gaSphrContact[0].time;
+      contact = gaSphrContact;
+      for (i = 1; i < gSphrContactCount; ++i)
+      {
+         ++contact;
+         if (contact->time < best_time)
+         {
+            best_time = contact->time;
+            best = i;
+         }
+      }
+   }
+
+   contact = &gaSphrContact[best];
+
+   if (hit_time != NULL)
+      *hit_time = contact->time;
+
+   if (hit_loc != NULL)
+   {
+      contact_data = &gaSphrContactData[contact->first_contact_data];
+      while (contact_data->next != NO_NEXT_CONTACT_DATA)
+         contact_data = &gaSphrContactData[contact_data->next];
+
+      hit_loc->vec = contact->point_on_ray;
+      hit_loc->cell = CELL_INVALID;
+      hit_loc->hint = contact_data->cell_index;
+
+      if (hit_polygon != NULL)
+         *hit_polygon = contact_data->polygon_index;
+
+      if (hit_normal != NULL)
+      {
+         PortalCell *cell = WR_CELL(contact_data->cell_index);
+         PortalPolygonCore *polygon = &cell->poly_list[contact_data->polygon_index];
+
+         switch (contact->kind)
+         {
+            case kSphrEdge:
+            {
+               uchar *vertex_list = cell->vertex_list + contact_data->vertex_offset;
+               int v0 = vertex_list[contact_data->vertex_in_poly];
+               int v1 = vertex_list[(contact_data->vertex_in_poly + 1) % polygon->num_vertices];
+               cEdgeContact edge(cell->vpool[v0], cell->vpool[v1]);
+
+               *hit_normal = edge.GetNormal(start_loc->vec);
+               break;
+            }
+            case kSphrVertex:
+            {
+               cVertexContact vertex(cell->vpool[cell->vertex_list[contact_data->vertex_offset + contact_data->vertex_in_poly]]);
+
+               *hit_normal = vertex.GetNormal(start_loc->vec);
+               break;
+            }
+            default:
+               *hit_normal = cell->plane_list[polygon->planeid].normal;
+               break;
+         }
+      }
+   }
+
+   return FALSE;
 }
 
 

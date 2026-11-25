@@ -7,48 +7,42 @@
 
 #include <windows.h>
 
-int AdjustWindow(HWND hwnd, int displayWidth, int displayHeight, BOOL fToDisplay)
+extern HMONITOR g_hD3DMonitor;
+void D3DClipCursorToWindow(HWND hwnd);
+
+// centre a window of the given size on the d3d monitor, else on the primary screen
+static void GetCenteredWindowOrigin(int displayWidth, int displayHeight, POINT * pOrigin)
+{
+    if (g_hD3DMonitor)
+    {
+        MONITORINFO mi = { 0 };
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfo(g_hD3DMonitor, &mi))
+        {
+            pOrigin->x = mi.rcMonitor.left + (mi.rcMonitor.right - mi.rcMonitor.left - displayWidth) / 2;
+            pOrigin->y = mi.rcMonitor.top + (mi.rcMonitor.bottom - mi.rcMonitor.top - displayHeight) / 2;
+            return;
+        }
+    }
+    pOrigin->x = (GetSystemMetrics(SM_CXSCREEN) - displayWidth) / 2;
+    pOrigin->y = (GetSystemMetrics(SM_CYSCREEN) - displayHeight) / 2;
+}
+
+int AdjustWindow(HWND hwnd, int displayWidth, int displayHeight)
 {
     RECT rect;
+    POINT origin;
     const long ulWindowStyle   = GetWindowLong(hwnd, GWL_STYLE);
-    const long ulWindowExStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-    int scaleFactor = 0;
+    const long ulWindowExStyle = GetWindowLong(hwnd, GWL_EXSTYLE) & ~WS_EX_CLIENTEDGE;
 
-    if (fToDisplay)
-    {
-        const int xOrigin = GetPrivateProfileInt("WinShell", "GDIOriginX", (GetSystemMetrics(SM_CXSCREEN) - displayWidth) / 2, "lg.ini");
-        const int yOrigin = GetPrivateProfileInt("WinShell", "GDIOriginY", (GetSystemMetrics(SM_CYSCREEN) - displayHeight) / 2, "lg.ini");
+    GetCenteredWindowOrigin(displayWidth, displayHeight, &origin);
+    const int xOrigin = GetPrivateProfileInt("WinShell", "GDIOriginX", origin.x, ".\\lg.ini");
+    const int yOrigin = GetPrivateProfileInt("WinShell", "GDIOriginY", origin.y, ".\\lg.ini");
 
-        rect.left   = xOrigin;
-        rect.top    = yOrigin;
-        rect.right  = rect.left + displayWidth;
-        rect.bottom = rect.top + displayHeight;
-    }
-    else
-    {
-        POINT originClient = { 0, 0 };
-
-        GetClientRect(hwnd, &rect);
-
-        int widthClient     = rect.right;
-        int heightClient    = rect.bottom;
-        int targetWidth     = displayWidth;
-        int targetHeight    = displayHeight;
-
-        while (targetWidth > widthClient || targetHeight > heightClient)
-        {
-            scaleFactor--;
-            targetHeight >>= 1;
-            targetWidth >>= 1;
-        }
-
-        ClientToScreen(hwnd, &originClient);
-
-        rect.left   = originClient.x;
-        rect.top    = originClient.y;
-        rect.right  = rect.left + targetWidth;
-        rect.bottom = rect.top + targetHeight;
-    }
+    rect.left   = xOrigin;
+    rect.top    = yOrigin;
+    rect.right  = rect.left + displayWidth;
+    rect.bottom = rect.top + displayHeight;
 
     AdjustWindowRectEx(&rect, ulWindowStyle, !!GetMenu(hwnd), ulWindowExStyle);
 
@@ -57,5 +51,8 @@ int AdjustWindow(HWND hwnd, int displayWidth, int displayHeight, BOOL fToDisplay
                rect.right - rect.left, rect.bottom - rect.top,
                TRUE);
 
-    return scaleFactor;
+    if (GetActiveWindow() == hwnd && !IsIconic(hwnd))
+        D3DClipCursorToWindow(hwnd);
+
+    return 0;
 }

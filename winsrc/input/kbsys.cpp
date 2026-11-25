@@ -51,27 +51,32 @@ kbs_event kb_null_event={0xff,0x00};
 // @TBD (toml 11-22-96): changed constants -- no L/R distinguising: something in windows to investigate
 static int KBCToVK(uchar code)
     {
-    if ((code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9'))
-        return code;
-    if (code >= 'a' && code <= 'z')
-        return code - 0x20;
     switch(code)
         {
         case KBC_PAUSE:     return VK_PAUSE;
-        case KBC_LSHIFT:    return VK_SHIFT; //VK_LSHIFT;
-        case KBC_RSHIFT:    return VK_SHIFT; //VK_RSHIFT;
-        case KBC_LCTRL:     return VK_CONTROL; //VK_LCONTROL;
-        case KBC_RCTRL:     return VK_CONTROL; //VK_RCONTROL;
-        case KBC_LALT:      return VK_MENU; //VK_LMENU;
-        case KBC_RALT:      return VK_MENU; //VK_RMENU;
+        case KBC_LSHIFT:    return VK_SHIFT;
+        case KBC_RSHIFT:    return VK_SHIFT;
+        case KBC_LCTRL:     return VK_CONTROL;
+        case KBC_RCTRL:     return VK_CONTROL;
+        case KBC_LALT:      return VK_MENU;
+        case KBC_RALT:      return VK_MENU;
         case KBC_CAPS:      return VK_CAPITAL;
-        case KBC_NUM:       return VK_NUMLOCK;
-        case KBC_SCROLL:    return VK_SCROLL;
+        case KBC_NUM:       return 0;
+        case KBC_SCROLL:    return 0;
         }
-    return 0;
+    return MapVirtualKey(code, MAPVK_VSC_TO_VK_EX);
     }
 
-uchar _kb_state(uchar code)                      { return ((GetAsyncKeyState(KBCToVK(code)) & 0x8000) >> 15); }
+uchar _kb_state(uchar code)
+{
+   int vk = KBCToVK(code);
+   if (vk)
+   {
+      if (!g_pInputWinApp || GetActiveWindow() != g_pInputWinApp->GetMainWnd())
+         return (ushort)GetAsyncKeyState(vk) >> 15;
+   }
+   return 0;
+}
 uchar _kb_get_state(uchar kb_code)               { return _kb_state(kb_code); }
 void   kb_clear_state(uchar kb_code, uchar bits) { return; }
 void   kb_set_state(uchar kb_code, uchar bits)   { return; }

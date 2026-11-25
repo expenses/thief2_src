@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkstats.cpp,v 1.10 2000/02/09 19:29:13 bfarquha Exp $
 // dark specific stat gathering
 
@@ -37,6 +36,12 @@
 #include <invtype.h> // this is in /dark
 #include <drkloot.h>
 #include <picklock.h>
+#include <traitman.h>
+#include <traitbas.h>
+#include <objquery.h>
+#include <osysbase.h>
+#include <aiapi.h>
+#include <tmpalloc.h>
 
 #include <dbmem.h>
 
@@ -155,6 +160,35 @@ void DarkStatFinishMission(void)
 }
 
 
+static ulong *g_pSecretObjBits;
+static ITraitManager *g_pSecretTraitMan;
+
+#define SECRET_OBJ_WORD(obj)  (g_pSecretObjBits[((obj) - gMinObjID) / 32])
+#define SECRET_OBJ_BIT(obj)   (1 << (((obj) - gMinObjID) & 31))
+
+static void CountSecretDescendents(ObjID obj, int *pCount)
+{
+   IObjectQuery *pQuery = g_pSecretTraitMan->Query(obj, kTraitQueryDescendents);
+
+   if (pQuery == NULL)
+      return;
+
+   for (; !pQuery->Done(); pQuery->Next())
+   {
+      ObjID child = pQuery->Object();
+
+      if (!(SECRET_OBJ_WORD(child) & SECRET_OBJ_BIT(child)))
+      {
+         SECRET_OBJ_WORD(child) |= SECRET_OBJ_BIT(child);
+         if (OBJ_IS_CONCRETE(child))
+            (*pCount)++;
+         else
+            CountSecretDescendents(child, pCount);
+      }
+   }
+   pQuery->Release();
+}
+
 // Helper function to return total # of secrets in mission
 static int GetTotalSecrets()
    {
@@ -163,11 +197,37 @@ static int GetTotalSecrets()
    ObjID ThisObject;
    int bits;
 
+   if (gMaxObjID == 0)
+      return 0;
+
+   int count = (gMaxObjID - gMinObjID + 32) / 32;
+   int size = count * sizeof(ulong);
+   g_pSecretObjBits = (ulong *)temp_malloc(size);
+   memset(g_pSecretObjBits, 0, size);
+
+   AutoAppIPtr(TraitManager);
+   g_pSecretTraitMan = pTraitManager;
+
    pDarkStatProp->IterStart(&It);
    while (pDarkStatProp->IterNext(&It, &ThisObject))
-      if (pDarkStatProp->Get(ThisObject, &bits) && OBJ_IS_CONCRETE(ThisObject) && (bits & kDarkStatBitHidden))
-         nNumSecrets++;
+      if (pDarkStatProp->Get(ThisObject, &bits) && !(bits & kDarkStatBitHidden))
+         SECRET_OBJ_WORD(ThisObject) |= SECRET_OBJ_BIT(ThisObject);
    pDarkStatProp->IterStop(&It);
+
+   pDarkStatProp->IterStart(&It);
+   while (pDarkStatProp->IterNext(&It, &ThisObject))
+      if (pDarkStatProp->Get(ThisObject, &bits) && (bits & kDarkStatBitHidden))
+         if (!(SECRET_OBJ_WORD(ThisObject) & SECRET_OBJ_BIT(ThisObject)))
+         {
+            SECRET_OBJ_WORD(ThisObject) |= SECRET_OBJ_BIT(ThisObject);
+            if (OBJ_IS_CONCRETE(ThisObject))
+               nNumSecrets++;
+            else
+               CountSecretDescendents(ThisObject, &nNumSecrets);
+         }
+   pDarkStatProp->IterStop(&It);
+
+   temp_free(g_pSecretObjBits);
 
    return nNumSecrets;
    }
@@ -177,6 +237,7 @@ void DarkStatInitMission(void)
 {
    stat_track(("DarkStat StartMission\n"));
    AutoAppIPtr(QuestData);
+   AutoAppIPtr(AIManager);
    if (!pQuestData->Exists("InitStatsBuilt"))
    {
       pQuestData->Create("InitStatsBuilt",1,kQuestDataMission);
@@ -184,12 +245,26 @@ void DarkStatInitMission(void)
       cAutoLinkQuery query("Contains",LINKOBJ_WILDCARD,LINKOBJ_WILDCARD);
       int belt_cnt=0;
       for (; !query->Done(); query->Next())
-	{
-         if ((*(eContainType *)query->Data())==kContainTypeBelt)
-            belt_cnt++;
-	 if ((*(eContainType *)query->Data())==kContainTypeAlt)
-	   belt_cnt++;
-       }
+      {
+         sLink link;
+         query->Link(&link);
+         if (link.source > 0)
+         {
+            IAI *pAI = pAIManager->GetAI(link.source);
+            if (pAI)
+            {
+               BOOL dead = pAI->IsDead();
+               pAI->Release();
+               if (!dead)
+               {
+                  if ((*(eContainType *)query->Data())==kContainTypeBelt)
+                     belt_cnt++;
+                  if ((*(eContainType *)query->Data())==kContainTypeAlt)
+                     belt_cnt++;
+               }
+            }
+         }
+      }
       DarkStatIntSet(kDarkStatPickPocketAble,belt_cnt);
 
       DarkStatIntSet(kDarkStatLockPickAble,PickLockCountPickableLockedDoors());

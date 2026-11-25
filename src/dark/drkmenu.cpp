@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkmenu.cpp,v 1.26 2000/02/19 13:09:08 toml Exp $
 #include <drkmenu.h>
 #include <appagg.h>
@@ -67,7 +66,7 @@ protected:
    void InitUI()
    {
       cDarkPanel::InitUI(); 
-      cUiAnim::InitUI();
+      cUiAnim::InitUI(mpPanelMode && mpPanelMode->Describe() ? mpPanelMode->Describe()->pal : NULL);
    }
 
    void TermUI()
@@ -529,6 +528,208 @@ protected:
    }
 }; 
 
+class cNewGameT1: public cDarkPanel
+{
+   static sDarkPanelDesc gDesc; 
+
+public:
+   cNewGameT1() 
+      : cDarkPanel(&gDesc)
+   {
+   };
+
+   enum eRects
+   {
+      kStartTraining,
+      kSkipTraining,
+      kOptions,
+      kCancel, 
+      kNumButts, 
+
+      kDifficulty = kNumButts, 
+      kDiff0,
+      kDiff1,
+      kDiff2,
+
+      kNumRects,
+
+      kNumDiffs = kNumRects - kDiff0,
+   };
+
+protected:
+   guiStyle mDiffStyle; 
+   LGadButtonList mDiffButtons; 
+   DrawElement mDiffElems[kNumDiffs];
+   cStr mDiffStrs[kNumDiffs]; 
+
+   static bool DiffCB (ushort action, int button, void *data, LGadBox *)
+   {
+      g_diff = button;
+      return FALSE;
+   }
+
+   void InitUI()
+   {
+      cDarkPanel::InitUI(); 
+      
+      // default to current style colors
+      AssertMsg(GetCurrentStyle(),"No current style for diff defaults"); 
+      memset(&mDiffStyle,0,sizeof(mDiffStyle));
+      memcpy(mDiffStyle.colors,GetCurrentStyle()->colors,sizeof(mDiffStyle.colors)); 
+      uiGameLoadStyle("diff_",&mDiffStyle,mResPath); 
+
+      // set up drawlelems for diff 
+      for (int i = 0; i < kNumDiffs; i++)
+      {
+         DrawElement& elem = mDiffElems[i];
+         memset(&elem,0,sizeof(elem)); 
+
+         char buf[16];
+         sprintf(buf,"diff_%d",i); 
+         mDiffStrs[i] = FetchUIString(panel_name,buf,mResPath); 
+         elem.draw_type = DRAWTYPE_TEXT; 
+         elem.draw_data = (void*)(const char*)mDiffStrs[i]; 
+      }
+
+      LGadButtonListDesc desc = 
+      { 
+         kNumDiffs,
+         &mRects[(int)kDiff0], 
+         mDiffElems,
+         DiffCB,
+         0,
+         BUTTONLIST_RADIO_FLAG,
+      };
+
+      memset( &mDiffButtons, 0, sizeof(LGadButtonList) );
+      LGadCreateButtonListDesc(&mDiffButtons,LGadCurrentRoot(),&desc); 
+
+      //set the current difficulty setting
+      LGadRadioButtonSelect (&mDiffButtons, g_diff); 
+
+      LGadBoxSetStyle(&mDiffButtons,&mDiffStyle); 
+   }
+
+   void TermUI()
+   {
+      g_diff = LGadRadioButtonSelection(&mDiffButtons); 
+      LGadDestroyButtonList(&mDiffButtons); 
+      memset(&mDiffElems,0,sizeof(mDiffElems)); 
+      for (int i = 0; i < kNumDiffs; i++)
+         mDiffStrs[i] = ""; 
+
+      uiGameUnloadStyle(&mDiffStyle); 
+      cDarkPanel::TermUI(); 
+   }
+
+   void RedrawDisplay()
+   {
+
+      // Draw the difficulty string.  This is a lot of code to draw a lousy string. 
+
+      cStr str = FetchUIString(panel_name,"difficulty",mResPath);  // copy the string 
+      char* s = (char*)(const char*)str;  // get a mutable pointer
+
+      Rect& r = mRects[(int)kDifficulty]; 
+
+      GUIcompose c; 
+      GUIsetup(&c,&r,GUIcomposeFlags(ComposeFlagClear|ComposeFlagRead),GUI_CANV_ANY); 
+
+      guiStyleSetupFont(&mDiffStyle,StyleFontTitle); 
+      gr_set_fcolor(guiStyleGetColor(&mDiffStyle,StyleColorText)); 
+
+      gr_font_string_wrap(gr_get_font(),s,RectWidth(&r)); 
+
+      short w,h; 
+      gr_string_size(s,&w,&h); 
+
+      gr_string(s,(RectWidth(&r) - w)/2,(RectHeight(&r) - h)/2); 
+      //      gr_string(s,gr_char_width('X'),(RectHeight(&r) - h)/2); 
+
+      guiStyleCleanupFont(&mDiffStyle,StyleFontTitle) ;
+
+      GUIdone(&c); 
+
+      // 
+      // Make sure the buttonlist gets drawn
+      //
+      region_expose(LGadBoxRegion(&mDiffButtons),LGadBoxRect(&mDiffButtons)); 
+      
+   }
+
+   void StartGame(BOOL bSkipTraining)
+   {
+      // Reset the campaign
+      AutoAppIPtr(Campaign); 
+      pCampaign->New(); 
+
+      // Set the difficulty
+      g_diff = LGadRadioButtonSelection(&mDiffButtons); 
+      AutoAppIPtr(QuestData); 
+      pQuestData->Create (DIFF_QVAR, g_diff, kQuestDataCampaign);
+
+      int mission = GetNextMission(); 
+
+      if (bSkipTraining)
+      {
+         int skip = 1;
+         int cnt = 1;
+         if (config_get_value("starting_mission",CONFIG_INT_TYPE,(config_valptr)&mission,&cnt) && cnt > 0)
+         {
+            static int mission_map[32] = { 1,2,3,4,5,6,7,9,10,11,12,13,14 }; 
+            cnt = sizeof(mission_map)/sizeof(mission_map[0]); 
+
+            if (!config_get_value("mission_map",CONFIG_INT_TYPE,(config_valptr)mission_map,&cnt))
+               cnt = 13;
+
+            if (mission >= 0 && mission < cnt && mission_map[mission] != 0)
+            {
+               mission = mission_map[mission];
+               skip = 0;
+            }
+            else
+               mission = GetNextMission(); 
+         }
+         mission += skip;
+      }
+
+      SetNextMission(mission); 
+
+      // Start the mission loop 
+      MissionLoopReset(kMissLoopStartLoop); 
+      UnwindToMissionLoop(); 
+   }
+
+   void OnButtonList(ushort action, int button)
+   {
+      if (!(action & BUTTONGADG_LCLICK))
+         return ;
+
+      switch (button)
+      {
+
+         case kStartTraining:
+            StartGame(FALSE); 
+            break; 
+
+         case kSkipTraining:
+            StartGame(TRUE); 
+            break; 
+
+         case kOptions:
+            SwitchToOptionsMode(TRUE);
+            break; 
+
+         case kCancel:
+         {
+            cAutoIPtr<IPanelMode> mode = GetPanelMode(); 
+            mode->Exit(); 
+         }
+         break; 
+      }
+   }
+}; 
+
 //
 // NewGame Menu descriptor 
 //
@@ -552,14 +753,42 @@ sDarkPanelDesc cNewGame::gDesc =
    kMetaSndPanelMain,
 }; 
 
+static const char* newgame_t1_button_names[] = 
+{
+   "start_training",
+   "skip_training",
+   "options",
+   "cancel"
+}; 
+
+sDarkPanelDesc cNewGameT1::gDesc = 
+{
+   "newgame",
+   cNewGameT1::kNumButts,
+   cNewGameT1::kNumRects,
+   cNewGameT1::kNumButts,
+   newgame_t1_button_names,
+   NULL,
+   0,
+   kMetaSndPanelMain,
+}; 
+
+
+EXTERN BOOL g_bDark1;
 
 static cNewGame* gpNewGame = NULL; 
+static cNewGameT1* gpNewGameT1 = NULL; 
 
 void SwitchToNewGameMode(BOOL push) 
 {
    if (gpNewGame)
    {
       cAutoIPtr<IPanelMode> panel = gpNewGame->GetPanelMode(); 
+      panel->Switch((push) ? kLoopModePush : kLoopModeSwitch);  
+   }
+   else if (gpNewGameT1)
+   {
+      cAutoIPtr<IPanelMode> panel = gpNewGameT1->GetPanelMode(); 
       panel->Switch((push) ? kLoopModePush : kLoopModeSwitch);  
    }
 }
@@ -592,7 +821,10 @@ void DarkMenusInit()
 {
    gpMainMenu = new cMainMenu; 
    gpSimMenu = new cSimMenu; 
-   gpNewGame = new cNewGame; 
+   if (g_bDark1)
+      gpNewGameT1 = new cNewGameT1; 
+   else
+      gpNewGame = new cNewGame; 
    OptionsMenuInit ();
 
    init_commands(); 

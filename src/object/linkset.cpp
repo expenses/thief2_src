@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/object/linkset.cpp,v 1.4 1998/01/27 18:49:35 mahk Exp $
 #include <lnkquer_.h>
 #include <linkset.h>
@@ -45,7 +44,34 @@ public:
    STDMETHOD(Link)(sLink* link) const;
    STDMETHOD(Next)();
    STDMETHOD_(LinkID,ID)() const { return (LinkID)Iter.Value();};
+   void * operator new(size_t n);
+   void operator delete(void * p);
 };
+
+static void * gpSimpleLinkSetQueryFreeList = NULL;
+
+void * cSimpleLinkSetQuery::operator new(size_t n)
+{
+   void ** p;
+   if (gpSimpleLinkSetQueryFreeList)
+   {
+      p = (void **) gpSimpleLinkSetQueryFreeList;
+      gpSimpleLinkSetQueryFreeList = *p;
+      return p + 1;
+   }
+   p = (void **) Malloc(n + sizeof(void *));
+   return p + 1;
+}
+
+void cSimpleLinkSetQuery::operator delete(void * p)
+{
+   if (p)
+   {
+      void ** pNode = (void **) p - 1;
+      *pNode = gpSimpleLinkSetQueryFreeList;
+      gpSimpleLinkSetQueryFreeList = pNode;
+   }
+}
 
 
 STDMETHODIMP_(BOOL) cSimpleLinkSetQuery::Done() const
@@ -104,7 +130,34 @@ public:
    STDMETHOD(Link)(sLink* link) const;
    STDMETHOD(Next)();
    STDMETHOD_(LinkID,ID)() const { return (LinkID)Iter.Value();};
+   void * operator new(size_t n);
+   void operator delete(void * p);
 };
+
+static void * gpLinkSetQueryFreeList = NULL;
+
+void * cLinkSetQuery::operator new(size_t n)
+{
+   void ** p;
+   if (gpLinkSetQueryFreeList)
+   {
+      p = (void **) gpLinkSetQueryFreeList;
+      gpLinkSetQueryFreeList = *p;
+      return p + 1;
+   }
+   p = (void **) Malloc(n + sizeof(void *));
+   return p + 1;
+}
+
+void cLinkSetQuery::operator delete(void * p)
+{
+   if (p)
+   {
+      void ** pNode = (void **) p - 1;
+      *pNode = gpLinkSetQueryFreeList;
+      gpLinkSetQueryFreeList = pNode;
+   }
+}
 
 
 STDMETHODIMP_(BOOL) cLinkSetQuery::Done() const

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/framewrk/dxload.cpp,v 1.9 2000/02/27 15:31:22 adurant Exp $
 
 extern BOOL LoadDirectSound();
@@ -15,6 +14,8 @@ extern BOOL LoadDirectDraw();
 #include <lgd3d.h>
 
 #include <dxload.h>
+
+extern "C" BOOL UseD3DDisplay(void);
 #include <memall.h>
 #include <dbmem.h>   // must be last header! 
 
@@ -45,6 +46,7 @@ static BOOL GetErrorMessage(char *msgbuffer,const char *basename, int buflen)
    BOOL successful = TRUE;
 
    strncpy(shortbase,basename,32);
+   shortbase[31] = '\0';
    if (!config_get_raw("language",lang,28))
       strcpy(lang,"english");
    sprintf(cfgvar,"%snum_%s",shortbase,lang);
@@ -91,7 +93,7 @@ BOOL LoadDirectX(void)
       }
    if (!GetErrorMessage(msgbuffer,"no_directdraw_",512))
       strcpy(msgbuffer,sNoDDraw); //default message for ddraw
-   if (!config_is_defined("skip_ddraw_check"))
+   if (!UseD3DDisplay() && !config_is_defined("skip_ddraw_check"))
       if (config_is_defined("fail_ddraw_check") || (!LoadDirectDraw()))
       {
          HRESULT retval = MessageBox ((HWND)NULL, msgbuffer, (LPCSTR)NULL, MB_ICONWARNING);

@@ -12,6 +12,7 @@
 // free the history buffers and exit 
 //   (these might write to history.cfg? should that be implied or built?)
 EXTERN void history_free_all(void);
+EXTERN char *CmdTermGetArg(void);
 EXTERN void history_start(void);
 
 //

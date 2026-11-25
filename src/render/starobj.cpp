@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/starobj.cpp,v 1.6 2000/02/21 18:49:54 bfarquha Exp $
 
 
@@ -12,11 +11,13 @@
 #include <lg.h>
 #include <lgd3d.h>
 #include <r3d.h>
+#include <config.h>
 #include <filevar.h>
 #include <sdesbase.h>
 #include <sdesc.h>
 #include <resapi.h>
 #include <binrstyp.h>
+#include <imgdds.h>
 
 #include <command.h>
 
@@ -42,6 +43,9 @@
 
 extern "C" BOOL g_lgd3d;
 extern "C" BOOL portal_fog_on;
+extern "C" int g_nMipmapMode;
+extern "C" BOOL UseD3DDisplay(void);
+extern "C" float lgd3d_get_rect_scale(void);
 
 
 
@@ -64,6 +68,7 @@ struct sMissionStarObj
    float fDensity;
    float fStarOffset; // 0 says no offset - stars fog like sky, higher numbers make stars "closer" than sky, in feet.
    float fMaxIntensity;
+   float fGlobalTransparency;
 };
 
 
@@ -100,6 +105,8 @@ static sFieldDesc g_aStarObjField[] =
      FieldLocation(sMissionStarObj, fStarOffset), },
    { "Max Sky Intensity", kFieldTypeFloat,
      FieldLocation(sMissionStarObj, fMaxIntensity), },
+   { "Global Transparency", kFieldTypeFloat,
+     FieldLocation(sMissionStarObj, fGlobalTransparency), },
 };
 
 static sStructDesc g_SDesc = StructDescBuild(sMissionStarObj, kStructFlagNone,
@@ -112,6 +119,7 @@ static inline void SetDefaults()
    g_StarObj.fDensity = 1;
    g_StarObj.fStarOffset = 0;
    g_StarObj.fMaxIntensity = 0.4;
+   g_StarObj.fGlobalTransparency = 0;
 }
 
 
@@ -142,10 +150,16 @@ static uchar *pStarColors = 0;
 static mxs_vector *pStarPositions = 0;
 static int nNumStars = 0;
 
-static ushort g_aBitmapBits[256];
+static ulong g_aBitmapBits[256];
 static grs_bitmap g_Bitmap;
 static g2s_point g_HWp[4];
 static g2s_point *g_aHWPt[4] = {&g_HWp[0], &g_HWp[1], &g_HWp[2], &g_HWp[3]};
+
+#define STAR_SIZE_REF_WIDTH 1280.0
+#define STAR_SIZE 3.0
+
+static fix g_StarOffset = fix_make(-1, 32767);
+static fix g_StarSize = fix_make(3, 0);
 
 static BOOL bSpinStars = FALSE;
 static tSimTime nLastTimeTime;
@@ -158,7 +172,7 @@ extern "C"
 
 
 
-#define STAR_ALPHA_MIN 64
+#define STAR_ALPHA_MIN 4
 #define STAR_ALPHA_MAX 255
 
 //
@@ -174,6 +188,10 @@ static BOOL CalcStarData()
    // We'll do Winter solstice, at about 42 degrees latitude:
    mxs_vector TempVec;
    float fMag;
+   float fMinMag;
+   float fMaxMag;
+   float fMagRange;
+   float fAlphaScale;
    float fDist;
    float fStarYAng = fDeg180;     // Winter, midnight
    float fStarXAng = 42.0*PI/180; // 42 degrees latitude.
@@ -208,6 +226,24 @@ static BOOL CalcStarData()
       fStarYAng += (GetSimTime()/(float)SIM_TIME_SECOND)*fRadsPerSecond;
 #endif
 
+   float *pMag = (float *)pStarData + 3;
+   fMinMag = *pMag;
+   fMaxMag = *pMag;
+   pMag += 4;
+   for (int j = 1; j < nNumRawStars; j++)
+   {
+      if (*pMag < fMinMag)
+         fMinMag = *pMag;
+      else if (*pMag > fMaxMag)
+         fMaxMag = *pMag;
+      pMag += 4;
+   }
+   if (fMinMag > 0)
+      fMinMag = 0;
+   fMagRange = fMaxMag - fMinMag;
+
+   fAlphaScale = 1 - __min(__max(g_StarObj.fGlobalTransparency, 0), 1);
+
    nNumStars = 0;
    for (int i = 0; i < nNumRawStars; i++)
    {
@@ -218,7 +254,7 @@ static BOOL CalcStarData()
       pStarPositions[nNumStars].z = *(float *)pStarData;
       pStarData += sizeof(float);
 
-      fMag = (1-*(float *)pStarData); // 0 mag is really highest, for astronomical reasons, reverse it.
+      fMag = 1 - (*(float *)pStarData - fMinMag)/fMagRange; // 0 mag is really highest, for astronomical reasons, reverse it.
       pStarData += sizeof(float);
 
       mx_rot_y_vec(&TempVec, pStarPositions+nNumStars, mx_rad2ang(fStarYAng));
@@ -230,13 +266,17 @@ static BOOL CalcStarData()
       if ((fClipAng >= 0) && pStarPositions[nNumStars].z > fMaxZ) // above clip, don't render.
          continue;
 
-      if (fMag < (1-g_StarObj.fDensity))
+      if ((1-g_StarObj.fDensity) > fMag)
          continue;
 
       // Base alpha on star's magnitude and intensity of sky:
       fIntensity = SkyRendererGetSkyIntensity(pStarPositions+nNumStars);
+      if (fIntensity < 0)
+         fIntensity = 0;
+      else if (1 < fIntensity)
+         fIntensity = 1;
       fIntensity = __min(g_StarObj.fMaxIntensity, fIntensity)/g_StarObj.fMaxIntensity;
-      pStarColors[nNumStars] = STAR_ALPHA_MIN + (STAR_ALPHA_MAX-STAR_ALPHA_MIN)*fMag*(1-fIntensity);
+      pStarColors[nNumStars] = STAR_ALPHA_MIN - (int)((STAR_ALPHA_MIN-STAR_ALPHA_MAX)*fMag*(1-fIntensity)*fAlphaScale);
 
       // @TBD: set dist of stars based on sky dist minus a little? so stars will fog correctly.
       fDist = SkyRendererGetSkyDist(pStarPositions+nNumStars);
@@ -278,19 +318,41 @@ void cStars::Init()
    StarSet(nNumStars,pStarPositions,pStarColors);
 
    // Now build star texture:
-   float fDist;
-   float fAlpha;
-   ushort nAlpha;
-   for (int u = 0; u < 16; ++u)
-      for (int v = 0; v < 16; ++v) {
-         fDist = sqrt((8 - u) * (8 - u) + (8 - v) * (8 - v));
-         fAlpha = 8.0 - (ushort) ((fDist > 8.0)? 8.0 : fDist);  // clamp
-         nAlpha = fAlpha * 15.0 / 8.0;
-         g_aBitmapBits[u + 16 * v] = 0xfff | (nAlpha << 12);
-      }
+   if (g_bForce32BitTextures)
+   {
+      float fDist;
+      float fAlpha;
+      ulong nAlpha;
+      for (int u = 0; u < 16; ++u)
+         for (int v = 0; v < 16; ++v) {
+            fDist = sqrt((float)((8 - u) * (8 - u) + (8 - v) * (8 - v)));
+            fAlpha = 8.0 - (ushort) ((fDist > 8.0)? 8.0 : fDist);  // clamp
+            nAlpha = fAlpha * 255.0 / 8.0;
+            g_aBitmapBits[u + 16 * v] = 0xffffff | (nAlpha << 24);
+         }
 
-   gr_init_bitmap(&g_Bitmap, (uchar*) g_aBitmapBits,
-                  BMT_FLAT16, BMF_RGB_4444, 16, 16);
+      gr_init_bitmap(&g_Bitmap, (uchar*) g_aBitmapBits,
+                     BMT_FLAT32, BMF_RGB_8888, 16, 16);
+   }
+   else
+   {
+      float fDist;
+      float fAlpha;
+      ushort nAlpha;
+      for (int u = 0; u < 16; ++u)
+         for (int v = 0; v < 16; ++v) {
+            fDist = sqrt((float)((8 - u) * (8 - u) + (8 - v) * (8 - v)));
+            fAlpha = 8.0 - (ushort) ((fDist > 8.0)? 8.0 : fDist);  // clamp
+            nAlpha = fAlpha * 15.0 / 8.0;
+            ((ushort *)g_aBitmapBits)[u + 16 * v] = 0xfff | (nAlpha << 12);
+         }
+
+      gr_init_bitmap(&g_Bitmap, (uchar*) g_aBitmapBits,
+                     BMT_FLAT16, BMF_RGB_4444, 16, 16);
+   }
+
+   if (g_nMipmapMode && !config_is_defined("disable_star_mipmaps"))
+      g_Bitmap.flags |= BMF_MIPMAP;
 
    g_HWp[0].i = 1;
    g_HWp[0].u = 0;
@@ -311,6 +373,40 @@ void cStars::Init()
    g_HWp[3].u = 0;
    g_HWp[3].v = 1;
    g_HWp[3].w = .00001;
+
+   int cnt = 1;
+   float fSize = -1;
+   config_get_value("fixed_star_size", CONFIG_FLOAT_TYPE, (config_valptr)&fSize, &cnt);
+
+   if (g_lgd3d && UseD3DDisplay())
+   {
+      float fScale = lgd3d_get_rect_scale();
+      if (fSize > 0)
+      {
+         double fPixels = grd_bm.w / STAR_SIZE_REF_WIDTH * STAR_SIZE * fSize;
+         g_StarSize = fix_from_float(fPixels / fScale);
+         g_StarOffset = fix_from_float(fPixels / (fScale * -2.0));
+      }
+      else
+      {
+         g_StarSize = fix_from_float(STAR_SIZE / fScale);
+         g_StarOffset = fix_from_float(-(STAR_SIZE / 2) / fScale);
+      }
+   }
+   else
+   {
+      if (fSize > 0)
+      {
+         double fPixels = grd_bm.w / STAR_SIZE_REF_WIDTH * STAR_SIZE * fSize;
+         g_StarSize = fix_from_float(fPixels);
+         g_StarOffset = fix_from_float(fPixels * -0.5);
+      }
+      else
+      {
+         g_StarSize = fix_make(3, 0);
+         g_StarOffset = fix_make(-1, 32767);
+      }
+   }
 
    nLastTimeTime = 0;
    bDidGameInit = TRUE;
@@ -353,10 +449,6 @@ void cStars::Term()
    bDidGameInit = FALSE;
 }
 
-// From lgd3d:
-extern double z2d;
-extern double w2d;
-
 void cStars::Render()
 {
    if (!g_lgd3d || !bDidGameInit)
@@ -370,7 +462,7 @@ void cStars::Render()
    r3e_space nOldSpace = r3_get_space();
    r3_set_space(R3_CLIPPING_SPACE);
 
-   r3_set_clipmode(R3_CLIP);
+   r3_set_clipmode(R3_NO_CLIP);
    r3_set_clip_flags(R3_CLIP_UV);
    gr_set_fill_type(FILL_BLEND);
    r3_set_polygon_context(R3_PL_POLYGON|R3_PL_TEXTURE);
@@ -378,6 +470,9 @@ void cStars::Render()
 
    lgd3d_set_blend(TRUE);
    lgd3d_set_texture(&g_Bitmap);
+   lgd3d_set_alpha(1.0);
+   lgd3d_flush();
+   int nOldAlphaRef = lgd3d_set_alpha_test_ref(0);
 
    BOOL bRestoreZWrite = lgd3d_is_zwrite_on();
    BOOL bRestoreZCompare = lgd3d_is_zcompare_on();
@@ -392,42 +487,43 @@ void cStars::Render()
    gr_set_fill_type(FILL_NORM);
    r3_set_prim();
    lgd3d_set_blend(FALSE);
+   lgd3d_set_alpha_test_ref(nOldAlphaRef);
    lgd3d_set_zwrite(bRestoreZWrite);
    lgd3d_set_zcompare(bRestoreZCompare);
    lgd3d_set_fog_enable(portal_fog_on);
    r3_set_space(nOldSpace);
-   z2d = 1;
-   w2d = 1;
 }
 
 
 extern "C" BOOL StarRenderCallback(sStarRenderCallbackData *pData)
 {
-   w2d = pData->pPoint->grp.w;
-   z2d = pData->pPoint->p.z;
+   r3s_point *pPoint = pData->pPoint;
+   float z = pPoint->p.z;
 
-   // upper left
-   g_HWp[0].sx = pData->pPoint->grp.sx - fix_make(-1, 32767);
-   g_HWp[0].sy = pData->pPoint->grp.sy - fix_make(-1, 32767);
-   g_HWp[0].w = pData->pPoint->grp.w;
+   if (!(z < r3_get_near_plane() || fabs(pPoint->p.x) > z || fabs(pPoint->p.y) > z))
+   {
+      // upper left
+      g_HWp[0].sx = pPoint->grp.sx - g_StarOffset;
+      g_HWp[0].sy = pPoint->grp.sy - g_StarOffset;
+      g_HWp[0].w = pPoint->grp.w;
 
-   // upper right
-   g_HWp[1].sx = g_HWp[0].sx + fix_make(3, 0);
-   g_HWp[1].sy = g_HWp[0].sy;
-   g_HWp[1].w = pData->pPoint->grp.w;
+      // upper right
+      g_HWp[1].sx = g_HWp[0].sx + g_StarSize;
+      g_HWp[1].sy = g_HWp[0].sy;
+      g_HWp[1].w = pPoint->grp.w;
 
-   // lower right
-   g_HWp[2].sx = g_HWp[1].sx;
-   g_HWp[2].sy = g_HWp[0].sy + fix_make(3, 0);
-   g_HWp[2].w = pData->pPoint->grp.w;
+      // lower right
+      g_HWp[2].sx = g_HWp[1].sx;
+      g_HWp[2].sy = g_HWp[0].sy + g_StarSize;
+      g_HWp[2].w = pPoint->grp.w;
 
-   // lower left
-   g_HWp[3].sx = g_HWp[0].sx;
-   g_HWp[3].sy = g_HWp[2].sy;
-   g_HWp[3].w = pData->pPoint->grp.w;
+      // lower left
+      g_HWp[3].sx = g_HWp[0].sx;
+      g_HWp[3].sy = g_HWp[2].sy;
+      g_HWp[3].w = pPoint->grp.w;
 
-   lgd3d_set_alpha(pData->color/(float)255);
-   lgd3d_g2trifan(4, g_aHWPt);
+      lgd3d_g2tex_poly(4, g_aHWPt, pData->color);
+   }
 
    return FALSE; // Don't pass on to previous handler
 }

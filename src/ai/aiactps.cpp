@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aiactps.cpp,v 1.26 2000/02/28 11:29:40 toml Exp $
 //
@@ -41,6 +40,7 @@
 #include <aitagtyp.h>
 #include <aiapibhv.h>
 
+#include <objremap.h>
 #include <dbmem.h>
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -794,6 +794,8 @@ STDMETHODIMP_(BOOL) cAIPsdScrAction::Load(ITagFile * pTagFile)
    AITagMoveDynarray(pTagFile, &m_actions);
    AITagMove(pTagFile, &m_source);
    AITagMove(pTagFile, &m_dest);
+   m_source = ObjRemapOnLoad(m_source);
+   m_dest = ObjRemapOnLoad(m_dest);
    BOOL hasCurrentAction;
    AITagMove(pTagFile, &hasCurrentAction);
    if (hasCurrentAction)

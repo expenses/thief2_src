@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sim/headmove.c,v 1.29 2000/02/19 12:36:57 toml Exp $
 //
 
@@ -36,6 +35,7 @@ static int mouse_head_dead_zone=0;
 static float mouse_rel_x;
 static float mouse_rel_y;
 
+#define HEAD_REF_WIDTH 640
 #define HEADRATE  (mouse_head_speed)
 #define DEAD_ZONE (mouse_head_dead_zone)
 #define KBD_TILT_TOP_CLAMP 50.0
@@ -193,10 +193,6 @@ bool headmoveLookAround(Camera *cam, int ms)
 {
    bool ret;
    mxs_angvec ang;
-   short centerx, centery;
-
-   centerx = grd_visible_canvas->bm.w / 2;
-   centery = grd_visible_canvas->bm.h / 2;
 
    if ((cam == PlayerCamera()) && (CameraGetMode(cam) == VIEW_CAM) && (PhysObjHasPhysics(CameraGetObjID(cam))))
      return FALSE;
@@ -221,9 +217,8 @@ bool headmoveLookAround(Camera *cam, int ms)
    if ((fabs(mouse_rel_x)<=DEAD_ZONE)&&(fabs(mouse_rel_y)<=DEAD_ZONE)) {
       ret = FALSE;                   // "dead zone"
    } else {
-      // calc. the new offset --- TODO: make this screen size independant????
-      ang.tz -= (HEADRATE*mouse_rel_x*ms)/(100*3*centerx);   // since ms/100 is unit based scale
-      ang.ty += (HEADRATE*mouse_rel_y*ms)/(100*2*centery);   //   of these sort of motions
+      ang.tz -= (HEADRATE*mouse_rel_x*ms)/(100.0*3*HEAD_REF_WIDTH);   // since ms/100 is unit based scale
+      ang.ty += (HEADRATE*mouse_rel_y*ms)/(100.0*2*HEAD_REF_WIDTH);   //   of these sort of motions
       ret = TRUE;
    }
 
@@ -431,7 +426,7 @@ void playerHeadControl(void)
   int i;
 
 
-  if (CameraIsRemote(cam))
+  if (obj == OBJ_NULL || CameraIsRemote(cam))
     return;
   
   cur_pos = ObjPosGet(obj);

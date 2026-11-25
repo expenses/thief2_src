@@ -41,6 +41,8 @@ EXTERN cPhysModels & g_PhysModels;
 EXTERN cPhysClsns &  g_PhysClsns;
 
 EXTERN int g_PhysVersion;
+EXTERN int g_nPhysFrameDepth;
+EXTERN void PhysDeleteDeferredModels(void);
 EXTERN const int  g_PhysCurrentVersion;
 
 EXTERN cSubscribeService *pPhysSubscribeService;

@@ -43,6 +43,7 @@ extern volatile fix tm_fix;
 #else
 EXTERN long LGAPI tm_get_millisec(void);
 EXTERN long LGAPI tm_get_millisec_unrecorded(void);
+EXTERN __int64 LGAPI tm_get_timer_tick_unrecorded(void);
 EXTERN fix LGAPI tm_get_fix(void);
 #endif
 

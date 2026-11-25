@@ -56,14 +56,17 @@ template <typename T>
 inline aatree<T>::aatree()
 {
 	#line 70
-	null_node = root = new aa_node();
+	null_node = root = new aa_node;
 	num_nodes = 0;
 	null_node->level = 0;
 	null_node->name = NULL;
 	null_node->info = NULL;
-	root = null_node;
+	null_node->info_array_size = 0;
 	null_node->right = root;
 	null_node->left = null_node->right;
+	null_node->parent = NULL;
+	null_node->visited = 0;
+	cur_visited = NULL;
 }
 
 template <typename T>
@@ -149,10 +152,8 @@ void aatree<T>::Insert(char* name, T* info, typename aatree<T>::aa_node** ppOutN
 
 	if (strcmp(name, (*ppOutNode)->name) <= 0)
 		Insert(name, info, &(*ppOutNode)->left, *ppOutNode, info_array_size);
-	else if (strcmp(name, (*ppOutNode)->name) > 0)
-		Insert(name, info, &(*ppOutNode)->right, *ppOutNode, info_array_size);
 	else
-		return;
+		Insert(name, info, &(*ppOutNode)->right, *ppOutNode, info_array_size);
 	Skew(ppOutNode);
 	Split(ppOutNode);
 }
@@ -226,16 +227,14 @@ T* aatree<T>::Search(char* name, typename aatree<T>::aa_node* cur)
 	if (cur == null_node)
 		return NULL;
 
-	if (strcmp(name, cur->name) == 0)
-	{
-		cur_visited = cur;
-		return cur->info;
-	}
-
-	if (strcmp(name, cur->name) < 0)
+	int cmp = strcmp(name, cur->name);
+	if (cmp > 0)
+		return Search(name, cur->right);
+	if (cmp < 0)
 		return Search(name, cur->left);
 
-	return Search(name, cur->right);
+	cur_visited = cur;
+	return cur->info;
 }
 
 template <typename T>
@@ -276,32 +275,35 @@ void aatree<T>::VisitBefore(T* info, typename aatree<T>::aa_node* cur)
 template<typename T>
 T* aatree<T>::GetNextInOrder(char* str)
 {
+	T* next;
+
 	if (cur_visited == null_node)
 		return NULL;
 
 	if (cur_visited->left != null_node && cur_visited->left->visited == 0)
 	{
 		cur_visited = cur_visited->left;
-		return GetNextInOrder(str);
+		next = GetNextInOrder(str);
+		return next;
 	}
 
-	if (cur_visited->visited == 0)
+	if (cur_visited->visited != 0)
 	{
-		cur_visited->visited = 1;
-		if (str)
-			strcpy(str, cur_visited->name);
-		return cur_visited->info;
+		if (cur_visited->right != null_node && cur_visited->right->visited == 0)
+		{
+			cur_visited = cur_visited->right;
+			next = GetNextInOrder(str);
+			return next;
+		}
+		cur_visited = cur_visited->parent;
+		next = GetNextInOrder(str);
+		return next;
 	}
 
-	if (cur_visited->right != null_node && cur_visited->right->visited == 0)
-	{
-		cur_visited = cur_visited->right;
-		return GetNextInOrder(str);
-	}
-
-	cur_visited = cur_visited->parent;
-
-	return GetNextInOrder(str);
+	cur_visited->visited = 1;
+	if (str)
+		strcpy(str, cur_visited->name);
+	return cur_visited->info;
 }
 
 template<typename T>
@@ -314,14 +316,14 @@ int aatree<T>::Remove(char* name, typename aatree<T>::aa_node** ppOutNode, int d
 	if (*ppOutNode != null_node)
 	{
 		last_ptr = *ppOutNode;
-		if (strcmp(name, (*ppOutNode)->name) < 0)
-		{
-			Remove(name, &(*ppOutNode)->left, delete_info, info);
-		}
-		else
+		if (strcmp(name, (*ppOutNode)->name) >= 0)
 		{
 			del_ptr = *ppOutNode;
 			Remove(name, &(*ppOutNode)->right, delete_info, info);
+		}
+		else
+		{
+			Remove(name, &(*ppOutNode)->left, delete_info, info);
 		}
 
 		if (*ppOutNode == last_ptr)
@@ -334,7 +336,7 @@ int aatree<T>::Remove(char* name, typename aatree<T>::aa_node** ppOutNode, int d
 			}
 			else
 			{
-				operator delete(del_ptr->name);
+				delete[] del_ptr->name;
 				if (del_ptr != *ppOutNode)
 				{
 					del_ptr->name = new char[strlen((*ppOutNode)->name) + 1];
@@ -378,11 +380,11 @@ void aatree<T>::FreeTree(typename aatree<T>::aa_node** ppOutNode, int delete_inf
 	FreeTree(&(*ppOutNode)->left, delete_info);
 	FreeTree(&(*ppOutNode)->right, delete_info);
 
-	delete (*ppOutNode)->name;
+	delete[] (*ppOutNode)->name;
 	--num_nodes;
 
 	if (delete_info)
-		delete (*ppOutNode)->info;
+		delete[] (*ppOutNode)->info;
 
 	delete *ppOutNode;
 	*ppOutNode = null_node;

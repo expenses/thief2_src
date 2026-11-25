@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ////////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phscrpt.h,v 1.18 1999/12/10 14:45:33 PATMAC Exp $
 //
@@ -70,6 +69,33 @@ DECLARE_SCRIPT_SERVICE(Physics, 0x141)
    STDMETHOD(Activate)(const object obj) PURE;
 
    STDMETHOD_(BOOL, ValidPos)(const object obj) PURE;
+
+   STDMETHOD_(BOOL, IsRope)(const object ref obj) PURE;
+
+   STDMETHOD_(void, GetClimbingObject)(const object ref climber, object ref climbobj) PURE;
+};
+
+DECLARE_SCRIPT_SERVICE(PhysicsT1, 0x141)
+{
+   STDMETHOD(SubscribeMsg)(object phys_obj, int message_types) PURE;
+   STDMETHOD(UnsubscribeMsg)(object phys_obj, int message_types) PURE;
+   STDMETHOD_(object,LaunchProjectile)(object launcher, object proj, real power, integer flags, const vector ref add_vel) PURE; 
+   STDMETHOD(SetVelocity)(object obj, const vector ref vel) PURE; 
+   STDMETHOD(GetVelocity)(object obj, vector ref vel) PURE; 
+   STDMETHOD(SetGravity)(object obj, float gravity) PURE;
+   STDMETHOD_(float, GetGravity)(object obj) PURE;
+   STDMETHOD_(BOOL, HasPhysics)(object obj) PURE;
+   STDMETHOD_(BOOL, IsSphere)(object obj) PURE;
+   STDMETHOD_(BOOL, IsOBB)(object obj) PURE;
+   STDMETHOD(ControlCurrentLocation)(object obj) PURE;
+   STDMETHOD(ControlCurrentRotation)(object obj) PURE;
+   STDMETHOD(ControlCurrentPosition)(object obj) PURE;
+   STDMETHOD(DeregisterModel)(object obj) PURE;
+   STDMETHOD_(void, PlayerMotionSetOffset)(int subModel, vector ref offset) PURE;
+   STDMETHOD(Activate)(const object obj) PURE;
+   STDMETHOD_(BOOL, ValidPos)(const object obj) PURE;
+   STDMETHOD_(BOOL, IsRope)(const object ref obj) PURE;
+   STDMETHOD_(void, GetClimbingObject)(const object ref climber, object ref climbobj) PURE;
 };
 
 

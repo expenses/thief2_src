@@ -51,6 +51,9 @@ typedef void (*mmf_attachment_cback)(mxs_trans *trans,
                                      mms_attachment *attachment);
 EXTERN mmf_attachment_cback mm_set_attachment_cback(mmf_attachment_cback func);
 
+// uniform scale applied to the model's vertices by the scaled transform paths (1.0 = unscaled)
+EXTERN float mm_object_scale;
+
 // Sets the light callback, and gets the old one back
 // lighting callback for per object setup
 typedef void (*mmf_light_setup_cback)(mxs_vector *bmin,mxs_vector *bmax);

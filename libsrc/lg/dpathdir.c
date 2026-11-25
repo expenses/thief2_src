@@ -54,10 +54,10 @@ DatapathDir *DatapathOpenDir(Datapath *dpath,char *name,int flags)
    return dpd;
 }
 
-char *DatapathReadDir(DatapathDir *dpd)
+__declspec(noinline) char *DatapathReadDir(DatapathDir *dpd)
 {
    int err;
-   char path[128];
+   char path[_MAX_PATH];
 
    // works on a null datapath
    while((dpd->dp->datapath[dpd->curp]!=NULL) || (dpd->curp==0))

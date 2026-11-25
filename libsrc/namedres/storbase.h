@@ -7,17 +7,23 @@
 
 #define STORAGE_CONTEXT_ROOT 0x01
 
+class cSearchPath;
+
 class cStorageBase : public IStore, public IStoreHierarchy
 {
 public:
+	friend class cSearchPath;
 	cStorageBase();
 	virtual ~cStorageBase();
 	STDMETHODIMP_(ULONG) AddRef();
 	STDMETHODIMP_(ULONG) Release();
 	STDMETHODIMP QueryInterface(REFIID id, void **ppI);
+	int GetNDBase() { return (int)m_pNDBase; }
 
 private:
-	ULONG m_ulRefs;
+	LONG m_ulRefs;
+protected:
+	void* m_pNDBase;
 };
 
 class cZipSubstorage;
@@ -39,7 +45,6 @@ private:
 	char* m_pName;
 };
 
-template cStrIHashSet<cNamedStorage*>;
 
 class cStorageHashByName : public cStrIHashSet<cNamedStorage*>
 {
@@ -65,7 +70,6 @@ private:
 	BOOL m_bExists;
 };
 
-template cStrIHashSet<cNamedStream*>;
 
 class cStreamHashByName : public cStrIHashSet<cNamedStream*>
 {

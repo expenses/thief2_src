@@ -365,10 +365,15 @@ typedef int eLoopModeChangeKind;
 //
 struct sLoopFrameInfo
 {
+#ifdef __cplusplus
+   sLoopFrameInfo() : fMinorMode(0), nCount(0), nTicks(0), dTicks(0) {}
+#endif
    int         fMinorMode;
    unsigned    nCount;
    unsigned long  nTicks; // current timer ticks
    unsigned long  dTicks; // time since last frame
+   unsigned __int64 nTicks64;
+   unsigned __int64 dTicks64;
 };
 
 typedef struct sLoopFrameInfo sLoopFrameInfo;

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/libsrc/script/scrobj.cpp,v 1.8 2000/02/22 19:49:45 toml Exp $
 //
@@ -13,6 +12,9 @@
 #include <lg.h>
 #include <scrobj.h>
 #include <scrptman.h>
+#include "../../src/object/objtype.h"
+#include "../../src/object/iobjsys.h"
+#include "../../src/framewrk/dbasemsg.h"
 #include <cfgdbg.h>
 
 #include <allocapi.h>
@@ -25,6 +27,8 @@
 PERSIST_IMPLEMENT_PERSISTENT(sScrDatum)
 {
    Persistent(objId);
+   if (Reading() && g_pfnPersistObjRemap)
+      objId = (*g_pfnPersistObjRemap)(objId);
    Persistent(pszClass);
    Persistent(pszName);
    Persistent(value);
@@ -311,6 +315,25 @@ int cScrObjsTable::CountUninitializedAll()
 
 ///////////////////////////////////////
 
+int cScrObjsTable::CountUninitializedInPartition()
+{
+   cScrObj *      pScrObj;
+   tHashSetHandle iter;
+   int rv = 0;
+
+   pScrObj = GetFirst(iter);
+
+   while (pScrObj)
+   {
+      if (g_pObjectSystem->IsObjSavePartition(pScrObj->GetObjID(), kScrSavePartition))
+         rv += pScrObj->CountUninitialized();
+      pScrObj = GetNext(iter);
+   }
+   return rv;
+}
+
+///////////////////////////////////////
+
 void cScrObjsTable::SetInfoFlagsAll(int iFlags)
 {
    cScrObj *      pScrObj;
@@ -337,6 +360,23 @@ void cScrObjsTable::SaveScrInfo(tPersistIOFunc pfnIO, void *pContextIO)
    while (pScrObj)
    {
       pScrObj->SaveScrInfo(pfnIO, pContextIO);
+      pScrObj = GetNext(iter);
+   }
+}
+
+///////////////////////////////////////
+
+void cScrObjsTable::SaveScrInfoInPartition(tPersistIOFunc pfnIO, void *pContextIO)
+{
+   cScrObj *      pScrObj;
+   tHashSetHandle iter;
+
+   pScrObj = GetFirst(iter);
+
+   while (pScrObj)
+   {
+      if (g_pObjectSystem->IsObjSavePartition(pScrObj->GetObjID(), kScrSavePartition))
+         pScrObj->SaveScrInfo(pfnIO, pContextIO);
       pScrObj = GetNext(iter);
    }
 }

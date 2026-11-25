@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/objshape.cpp,v 1.24 2000/03/07 19:58:47 toml Exp $
 // this module provides basic shape info about an object, based on its renderer model
 
@@ -706,6 +705,11 @@ static int GetSparkWorldBBox(ObjID obj, int idx, mxs_vector *bmin, mxs_vector *b
 static float GetBitmapSize(ObjID obj, int idx)
 {
    grs_bitmap *bm = objmodelSetupBitmapTexture(idx, 0); // get first frame
+   if (!bm)
+   {
+      bm = (grs_bitmap *)objmodelGetModel(idx);
+      return bm ? (bm->w > bm->h ? bm->w : bm->h) / 16.0 : 0.0;
+   }
    float size = (bm->w > bm->h ? bm->w : bm->h) / 16.0; // 16 texels per foot
    objmodelReleaseBitmapTexture(idx, 0);
    return size;
@@ -737,6 +741,10 @@ static int GetBitmapObjRelBBox(ObjID obj, int idx,
    if (ObjBitmapWorldspace(obj, &pBWS)) {
       mx_mk_vec(bmin, -.5 * pBWS->m_fXSize, -.5 * pBWS->m_fYSize, 0);
       mx_mk_vec(bmax, .5 * pBWS->m_fXSize, .5 * pBWS->m_fYSize, 0);
+      if (pBWS->m_iFlags & kBWSFaceCameraAxial) {
+         bmin->z = bmin->x;
+         bmax->z = bmax->x;
+      }
    } else {
       float sz = GetBitmapSize(obj, idx) / 2;
       mx_mk_vec(bmin, -sz, -sz, -sz);

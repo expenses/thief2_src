@@ -35,6 +35,7 @@ enum eAnimTexFlags
    kAnimTexRanding  = 1 << 1, 
    kAnimTexReverse  = 1 << 2,
    kAnimTexPortal   = 1 << 3,
+   kAnimTexDirty    = 1 << 9,
 }; 
 
 //

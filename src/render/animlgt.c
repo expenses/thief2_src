@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/animlgt.c,v 1.35 2000/02/02 21:19:57 bfarquha Exp $
 
 /* ----- /-/-/-/-/-/-/-/-/ <<< (((((( /\ )))))) >>> \-\-\-\-\-\-\-\-\ ----- *\
@@ -95,6 +94,8 @@ void AnimLightClear(void)
 {
    g_iCurAnimLightToCell = 0;
    num_lit = 0;
+   if (portal_anim_light_intensity)
+      memset(portal_anim_light_intensity, 0, sizeof(uchar) * MAX_ANIM_LIGHTS);
 }
 
 
@@ -119,6 +120,7 @@ void AnimLightInit(void)
 void AnimLightCleanup(void)
 {
    Free(portal_anim_light_intensity);
+   portal_anim_light_intensity = NULL;
 }
 
 
@@ -233,7 +235,7 @@ void AnimLightSetCellList(sAnimLight *light, uint light_data_index)
 
    if ((g_iCurAnimLightToCell + num_reached) >= MAX_ANIM_LIGHT_TO_CELLS) {
 #ifndef SHIP
-      mprintf("Ran out of pairings from anim lights to cells!\n");
+      mprintf("WARNING: Ran out of pairings from anim lights to cells!\n");
 #endif
       return;
    }

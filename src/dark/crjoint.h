@@ -15,6 +15,7 @@
 
 #include <objtype.h>
 #include <matrixs.h>
+#include <wrtype.h>
 
 
 // List of joints you may request
@@ -58,6 +59,12 @@ EXTERN mxs_matrix &GetCreatureJointOrient(ObjID creature, int joint);
 #endif
 
 EXTERN void GetCreatureJointPosC(ObjID creature, int joint, mxs_vector *vec);
+EXTERN BOOL GetCreatureNeckLoc(ObjID creature, Location *loc);
 EXTERN void GetCreatureJointOrientC(ObjID creature, int joint, mxs_matrix *mat);
+EXTERN void GetCreatureJointPosAndOrient(ObjID creature, int joint, mxs_vector *pos, mxs_matrix *orient);
+#ifdef __cplusplus
+struct sCreatureDesc;
+EXTERN const sCreatureDesc *GetCreatureJointPosAndOrientRef(ObjID creature, int joint, mxs_vector **ppos, mxs_matrix **porient, mxs_matrix *orientBuf, mxs_vector *posBuf);
+#endif
 
 #endif

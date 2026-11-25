@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aiutils.cpp,v 1.39 2000/03/19 13:35:54 adurant Exp $
 //
@@ -32,6 +31,8 @@
 
 #include <aipthobb.h>
 #include <aitagtyp.h>
+#include <qt.h>
+#include <aiman.h>
 #include <aiutils.h>
 
 #include <matrix.h>
@@ -374,7 +375,7 @@ static void GetFloorLoc(ObjID objID, const mxs_vector * pAltLoc, mxs_vector * pL
 
 extern BOOL AIPathExactOBB(ObjID object); // clean up properly after ship T2 (toml 03-06-00)
 
-BOOL AIGetObjFloorBBox(ObjID object, tAIFloorBBox * pBBox, const mxs_vector * pAltLoc, const mxs_angvec * pAltFac)
+BOOL AIGetObjFloorBBox(ObjID object, tAIFloorBBox * pBBox, const mxs_vector * pAltLoc, const mxs_angvec * pAltFac, quat * pOrient, mxs_vector * pHalfExtents)
 {
    AssertMsg(!IsSimTimePassing(), "Calling function too slow for sim time!");
    
@@ -399,6 +400,22 @@ BOOL AIGetObjFloorBBox(ObjID object, tAIFloorBBox * pBBox, const mxs_vector * pA
       int        i;
       mxs_angvec fac = (!pAltFac) ? baseFac : *pAltFac;
       mxs_vector temp;
+
+      if (pHalfExtents)
+      {
+         pHalfExtents->x = fabs(boxMinMax[0].x - boxMinMax[1].x) * 0.5;
+         pHalfExtents->y = fabs(boxMinMax[0].y - boxMinMax[1].y) * 0.5;
+         pHalfExtents->z = fabs(boxMinMax[0].z - boxMinMax[1].z) * 0.5;
+      }
+
+      if (pOrient)
+      {
+         mx_ang2mat(&orientation, &fac);
+         quat_from_matrix(pOrient, &orientation);
+         pOrient->x = -pOrient->x;
+         pOrient->y = -pOrient->y;
+         pOrient->z = -pOrient->z;
+      }
 
       // Detect possible 0-dimension door.
       if (fabs(boxMinMax[0].x-boxMinMax[1].x) < 0.001)
@@ -473,10 +490,9 @@ static int DoorSearch(const void * pKey, const sAIDoorInfo * pRight)
 }
 
 
-BOOL DoorIsBig(ObjID door)
+int AIDoorIndex(ObjID door)
 {
-   int nIndex = _g_Doors.BSearch((void *)door, DoorSearch);
-   return (nIndex != BAD_INDEX) && (_g_Doors[nIndex].flags & kAIDF_LargeDoor);
+   return _g_Doors.BSearch((void *)door, DoorSearch);
 }
 
 
@@ -496,19 +512,59 @@ static int DoorCompare(const sAIDoorInfo *pLeft, const sAIDoorInfo *pRight)
 extern float *g_pLargeDoorSize;
 
 
+static __forceinline void AIFinishDoorInfo(sAIDoorInfo & info, tAIFloorBBox & bbox)
+{
+   mxs_vector diagnal;
+   float fSize;
+
+   mx_sub_vec(&diagnal, bbox, bbox+2);
+   fSize = sqrt((double)mx_mag2_vec(&diagnal));
+   if (fSize >= *g_pLargeDoorSize)
+      info.flags |= kAIDF_LargeDoor;
+   if (g_bAIUseExDoors && fSize >= 4.5f)
+      info.flags |= kAIDF_ExDoor;
+
+   info.clearance2 = 0;
+   cPhysModel * pModel = g_PhysModels.GetActive(info.obj);
+   if (pModel)
+      info.clearance2 = pModel->GetSize();
+   info.clearance2 += 4.5;
+   if (info.clearance2 < 4.5f)
+      info.clearance2 = 4.5f;
+   info.clearance2 *= info.clearance2;
+
+   int axis;
+   if (info.halfExtents.y < info.halfExtents.x)
+   {
+      axis = 1;
+      if (info.halfExtents.z < info.halfExtents.y)
+         axis = 2;
+   }
+   else if (info.halfExtents.z < info.halfExtents.x)
+      axis = 2;
+   else
+      axis = 0;
+   info.thinAxis = axis;
+   info.halfExtents.el[axis] += 4.5;
+   int i = (axis + 1) % 3;
+   if (info.halfExtents.el[i] > 6.0f)
+      info.halfExtents.el[i] -= 1.0;
+   i = (i + 1) % 3;
+   if (info.halfExtents.el[i] > 6.0f)
+      info.halfExtents.el[i] -= 1.0;
+
+   _g_Doors.Append(info);
+}
+
 void AIUpdateDoors()
 {
-   _g_Doors.SetSize(0);
-
    sAIDoorInfo       info;
    sPropertyObjIter  iter;
    ObjID             obj;
    sRotDoorProp *    pRotDoor;
    sTransDoorProp *  pTransDoor;
-   sAIDoorBBox      current;
-   BOOL             pathable;
-   mxs_vector diagnal;
-   float fSize;
+   tAIFloorBBox      bbox;
+   BOOL              pathable;
 
    _g_Doors.SetSize(0);
 
@@ -524,23 +580,15 @@ void AIUpdateDoors()
 
       g_pRotDoorProperty->Get(obj, &pRotDoor);
       info.obj = obj;
-      info.flags = 0;  //Clear the flags.
+      info.flags = 0;
       if (pRotDoor->vision_blocking)
-         info.flags |= kAIDF_BlocksVision;
+         info.flags = kAIDF_BlocksVision;
 
-      // See what the rotated X/Y extents are, set bit.
-      // Use diagnal of bounding box. Double doors are problem for now...
-      current.object = obj;
-      AIGetObjFloorBBox(obj,
-                        &current.bbox,
+      AIGetObjFloorBBox(obj, &bbox,
                         &pRotDoor->base_closed_location,
-                        &pRotDoor->base_closed_facing);
-      mx_sub_vec(&diagnal, current.bbox, current.bbox+2);
-      fSize = mx_mag_vec(&diagnal);
-      if (fSize >= *g_pLargeDoorSize)
-         info.flags |= kAIDF_LargeDoor;
-
-      _g_Doors.Append(info);
+                        &pRotDoor->base_closed_facing,
+                        &info.orient, &info.halfExtents);
+      AIFinishDoorInfo(info, bbox);
    }
    g_pRotDoorProperty->IterStop(&iter);
 
@@ -555,23 +603,14 @@ void AIUpdateDoors()
 
       g_pTransDoorProperty->Get(obj, &pTransDoor);
       info.obj = obj;
-      info.flags = 0; //Clear the flags
+      info.flags = 0;
       if (pTransDoor->vision_blocking)
-         info.flags |= kAIDF_BlocksVision;
+         info.flags = kAIDF_BlocksVision;
 
-      // See what the rotated X/Y extents are, set bit. Double doors are problem for now...
-
-      current.object = obj;
-      AIGetObjFloorBBox(obj,
-                        &current.bbox,
-                        &pTransDoor->base_closed_location);
-
-      mx_sub_vec(&diagnal, current.bbox, current.bbox+2);
-      fSize = mx_mag_vec(&diagnal);
-      if (fSize >= *g_pLargeDoorSize)
-         info.flags |= kAIDF_LargeDoor;
-
-      _g_Doors.Append(info);
+      AIGetObjFloorBBox(obj, &bbox,
+                        &pTransDoor->base_closed_location, NULL,
+                        &info.orient, &info.halfExtents);
+      AIFinishDoorInfo(info, bbox);
    }
    g_pTransDoorProperty->IterStop(&iter);
 
@@ -582,8 +621,10 @@ void AIUpdateDoors()
 
 BOOL AICanOpenDoor(ObjID ai, ObjID obj)
 {
-   if (!IsDoor(obj) || GetDoorStatus(obj) == kDoorOpen || GetDoorStatus(obj) == kDoorOpening ||
-                       GetDoorStatus(obj) == kDoorHalt)
+   if (!IsDoor(obj))
+      return TRUE;
+   int status = GetDoorStatus(obj);
+   if (status == kDoorOpen || status == kDoorOpening || status == kDoorHalt)
       return TRUE;
 
    sObjAccess accesses[MAX_OBJ_ACCESS];
@@ -646,9 +687,10 @@ void AIOpenDoor(ObjID ai, ObjID obj)
    if (!IsDoor(obj))
       return;
 
-   if ((GetDoorStatus(obj) == kDoorOpen) ||
-       (GetDoorStatus(obj) == kDoorOpening) ||
-       (GetDoorStatus(obj) == kDoorHalt)) 
+   int status = GetDoorStatus(obj);
+   if ((status == kDoorOpen) ||
+       (status == kDoorOpening) ||
+       (status == kDoorHalt)) 
       return;
 
    if (!AIUseDoorControllers(ai,obj,FALSE))
@@ -662,8 +704,9 @@ void AICloseDoor(ObjID ai, ObjID obj, BOOL all)
    if (!IsDoor(obj))
       return;
 
-   if ((GetDoorStatus(obj) == kDoorClosed) ||
-       (GetDoorStatus(obj) == kDoorClosing))
+   int status = GetDoorStatus(obj);
+   if ((status == kDoorClosed) ||
+       (status == kDoorClosing))
       return;
 
    if (!AIUseDoorControllers(ai,obj,all)) //all defaults to TRUE, old behaviour.
@@ -779,6 +822,11 @@ void CalcArc(mxs_vector* pDir, float initVelocity, float gravity)
       {
          // compensate.  Done here from last time's gravloss.
          pDir->z = initpz - gravloss;
+         if (fabs(pDir->z) > 1000000.0)
+         {
+            loopbreak = 20;
+            break;
+         }
          //get range
          range = mx_mag_vec(pDir);
          //t = r/v
@@ -798,7 +846,7 @@ void CalcArc(mxs_vector* pDir, float initVelocity, float gravity)
          arcsin_val = (gravity * kGravityDir.z * kGravityAmt * range / 100.0) / sq(initVelocity);      
          
          if (abs(arcsin_val) >= 1.0)         
-            angle = 3.1416 / 4;      
+            angle = (arcsin_val < 0) ? -MX_REAL_PI / 4 : MX_REAL_PI / 4;
          else         
             angle = asin(arcsin_val) / 2;
 

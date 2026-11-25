@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ////////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/framewrk/subscrip.cpp,v 1.3 1998/10/09 17:17:34 mahk Exp $
 //
@@ -13,6 +12,7 @@
 #include <subscrip.h>
 
 // Must be last header
+#include <objremap.h>
 #include <dbmem.h>
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -150,6 +150,7 @@ void cSubscribeService::Read(ReadWriteFunc read)
    for (int i=0; i<counter; i++)
    {
       read(&objID, sizeof(ObjID), 1);
+      objID = ObjRemapOnLoad(objID);
       pSubscription = new cSubscription(objID);
 
       read(pSubscription->bitCount, sizeof(short), MAX_NUM_BITS);

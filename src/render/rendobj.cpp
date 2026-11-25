@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/rendobj.cpp,v 1.5 2000/02/28 16:50:59 MAT Exp $
 
 // Render an object
@@ -17,6 +16,7 @@ extern "C" {
 #include <g2pt.h>
 #include <2d.h>
 #include <lgd3d.h>
+#include <resmtl.h>
 #include <md.h>
 #include <md_.h>
 #include <mds.h>
@@ -38,6 +38,7 @@ extern "C" {
 #include <editbr.h>
 #include <editobj.h>
 #include <objmodel.h>
+#include <hw2dapi.h>
 #include <objspace.h>
 #include <rendobj.h>
 #include <robjbase.h>
@@ -61,6 +62,7 @@ extern "C" {
 #include <playrobj.h>
 #include <roomsys.h>
 #include <pgroup.h>
+#include <pgrpprop.h>
 #include <scrnman.h>
 #include <fas.h>
 #include <fasprop.h>
@@ -95,6 +97,17 @@ extern "C" {
 #include <gfxprop.h>
 #include <simtime.h>
 
+extern IJointPosProperty *JointPosProp;
+
+#define kRenderCoronaOnly 4
+
+extern IIntProperty *g_pRenderOrderProp;
+extern IIntProperty *g_pBlendModeProp;
+extern IBoolProperty *RefProp;
+extern int g_nAlphaTestRef;
+EXTERN double g_obj_zbias_d;
+extern "C" int g_nAlphaTestMode;
+
 extern "C" { 
 
 // so we can draw cell ids
@@ -103,23 +116,40 @@ extern BOOL g_AIPathDBDrawCellIds;
 
 extern BOOL g_lgd3d;
 extern BOOL g_zbuffer;
+extern BOOL r3d_using_g2;
+extern BOOL g_bAlphaTestAsOpaque;
+extern BOOL g_bWRRenderZComp;
+extern int portal_fog_zone;
+extern int portal_env_zone;
+extern DWORD r3d_hw2d_alpha;
+extern BOOL r3d_hw2d_blend;
+extern void r3_hw2d_update_alpha(void);
+extern BOOL portal_fog_on;
+extern void portal_set_fog_zone(int zone);
+extern void portal_set_env_zone(int zone);
+extern void r3_hw2d_push_zbias_i(int nZBias);
+extern void r3_hw2d_pop_zbias(void);
+extern float r3_hw2d_get_alpha(void);
+extern int mtl_only_convert_poly(int n, r3s_phandle *vp);
 
-extern BOOL portal_allow_object_splitting;
-extern void portal_render_water_polys(int n);
+extern bool portal_allow_object_splitting;
+extern void portal_render_water_polys(int n, BOOL reverse);
 extern void (*portal_post_render_cback)(void);
 extern void (*portal_queue_water_poly)();
 extern int mCellRefSys;
 extern mxs_vector portal_camera_loc;
+extern Position portal_camera_pos;
 extern void set_mm_sort(bool);
 
 #ifdef RGB_LIGHTING
-#define RGB_MD()   (g_lgd3d)
+#define RGB_MD()   (g_lgd3d || r3d_using_g2)
 #endif
 
 // This should always be commented out on the backing tree, since it
 // adds overhead.
 //#define CTIMER_ON
 #include <ctimer.h>
+#include <cretprop.h>
 
 #include <dbmem.h>
 
@@ -230,12 +260,34 @@ static int polys[][4] =
 
 int rendobj_type(ObjID obj_id);
 
+static ObjID rq_alpha_obj;
+static BOOL rq_alpha_blended;
+
+static BOOL rq_compute_obj_alpha(ObjID obj)
+{
+   int idx;
+   rq_alpha_obj = obj;
+   if (!ObjGetModelNumber(obj, &idx))
+      return rq_alpha_blended = TRUE;
+   return rq_alpha_blended = (objmodelGetTexFlags(idx, obj) & OBJMODEL_TEX_ALPHA_BLENDED) != 0;
+}
+
+static __declspec(noinline) BOOL rq_obj_alpha(ObjID obj)
+{
+   if (obj == rq_alpha_obj)
+      return rq_alpha_blended;
+   return rq_compute_obj_alpha(obj);
+}
+
 static bool is_tluc(ObjID obj)
 {
    float alpha;
    int type;
    if (PROPERTY_GET(gAlphaRenderProp, obj, &alpha))
-      return TRUE;
+   {
+      if (!g_bAlphaTestAsOpaque || !g_nAlphaTestMode || alpha < 1.0 || ObjHasDistAlpha(obj) || rq_compute_obj_alpha(obj))
+         return TRUE;
+   }
    type = rendobj_type(obj);
    if (type == OM_TYPE_BITMAP)
       return TRUE;
@@ -248,29 +300,68 @@ static bool is_tluc(ObjID obj)
 // at once, so we just need to set the alpha.
 // if we're not zbuffering, we draw as normal,
 // so we have to turn blending on and off around the object
+static uint rq_saved_hw2d_zmode;
+
 static void rendobj_start_translucency(ObjID obj)
 {
+   float alpha;
+
    if (g_lgd3d) {
-      float alpha;
       if (PROPERTY_GET(gAlphaRenderProp, obj, &alpha)) {
+         ObjApplyDistAlpha(obj, &alpha);
          lgd3d_set_alpha(alpha);
-       //zb  if (!g_zbuffer)
-		 {
-            lgd3d_set_blend(TRUE);
-         }
+         lgd3d_set_blend(TRUE);
       }
+      return;
    }
+   if (!r3d_using_g2)
+      return;
+
+   if (!is_tluc(obj)) {
+      if (!PROPERTY_GET(gAlphaRenderProp, obj, &alpha)) {
+         rq_saved_hw2d_zmode = g_pHW2D->SetZMode(3);
+         return;
+      }
+   } else if (!PROPERTY_GET(gAlphaRenderProp, obj, &alpha))
+      goto no_alpha;
+   ObjApplyDistAlpha(obj, &alpha);
+   alpha = alpha * 0.9999;
+   r3d_hw2d_alpha = alpha * 255.0;
+   if ((int)r3d_hw2d_alpha > 255) {
+      r3d_hw2d_alpha = 255;
+      r3d_hw2d_blend = FALSE;
+      rq_saved_hw2d_zmode = g_pHW2D->SetZMode(2);
+      return;
+   }
+   r3_hw2d_update_alpha();
+no_alpha:
+   rq_saved_hw2d_zmode = g_pHW2D->SetZMode(2);
 }
 
 static void rendobj_stop_translucency(ObjID obj)
 {
-   if (g_lgd3d /*zb&& !g_zbuffer*/) {
-      float alpha;
+   float alpha;
+
+   if (g_lgd3d) {
       if (PROPERTY_GET(gAlphaRenderProp, obj, &alpha)) {
          lgd3d_set_blend(FALSE);
          lgd3d_set_alpha(1.0);
       }
+   } else if (r3d_using_g2) {
+      if (PROPERTY_GET(gAlphaRenderProp, obj, &alpha)) {
+         r3d_hw2d_alpha = 255;
+         r3d_hw2d_blend = FALSE;
+      }
+      g_pHW2D->SetZMode(rq_saved_hw2d_zmode);
    }
+}
+
+static int rq_obj_alpha_ref(ObjID obj, int default_ref)
+{
+   float ref;
+   if (PROPERTY_GET(gAlphaRefRenderProp, obj, &ref))
+      return (int)(ref * 255.0);
+   return default_ref;
 }
 
 /////////////////////////////
@@ -872,20 +963,35 @@ void GetObjScreenBounds(ObjID obj, fix *mn, fix *mx, enum bounds bound)
    Position *pos = ObjPosGet(obj);
    BOOL startObj;
    int saveflags;
+   int nStride;
 
    boxType=ObjGetFavoriteBBox(obj,&bmin,&bmax);
    if(boxType==OBJ_BBOX_TYPE_NONE)
    {
-      *mx=*mn=0;
+      if (bound == BOUNDING_OCTAGON) {
+         mn[2] = 0x7fffffff;
+         mn[3] = 0x7fffffff;
+         mx[2] = 0x80000000;
+         mx[3] = 0x80000000;
+      }
+      mn[0] = 0x7fffffff;
+      mn[1] = 0x7fffffff;
+      mx[0] = 0x80000000;
+      mx[1] = 0x80000000;
       return;
    }
    if(TRUE==(startObj=(boxType!=OBJ_BBOX_TYPE_WORLD)))
       r3_start_object_angles(&pos->loc.vec, &pos->fac, R3_DEFANG);
 
+   nStride = r3d_glob.cur_stride;
+   r3d_glob.cur_stride = sizeof(r3s_point);
    r3_start_block();
    r3_set_clipmode(R3_CLIP);
    saveflags = r3d_state.cur_con->clip.clip_flags;
    r3_set_clip_flags(0);
+
+   for (i=0; i < 8; ++i)
+      box_pts[i].ccodes = 0;
 
    // note that if we used delta transformations, we could do this faster!
 
@@ -928,11 +1034,108 @@ void GetObjScreenBounds(ObjID obj, fix *mn, fix *mx, enum bounds bound)
    }
 
    r3_end_block();
+   r3d_glob.cur_stride = nStride;
 
    if(startObj)
       r3_end_object();
 
    r3_set_clip_flags(saveflags);
+}
+
+EXTERN r3s_xform_context portal_saved_xform;
+EXTERN r3s_global_context portal_saved_glob;
+EXTERN float portal_saved_near_plane;
+EXTERN int r3_clip_quad_saved(r3s_global_context *glob, r3s_phandle *src, r3s_phandle **dest);
+EXTERN void _r3_concat_matrix(mxs_matrix *m, mxs_angvec *a, r3e_order o);
+
+BOOL GetObjScreenBoundsSaved(ObjID obj, fix *mn, fix *mx)
+{
+   mxs_vector vec[8], bmin, bmax;
+   mxs_trans obj_trans, tmp;
+   mxs_trans *pTrans;
+   r3s_phandle *vl;
+   int i, j, n, boxType;
+   ulong codes_or, codes_and;
+   Position *pos = ObjPosGet(obj);
+
+   if (!pos)
+      return FALSE;
+
+   boxType = ObjGetFavoriteBBox(obj, &bmin, &bmax);
+   if (boxType == OBJ_BBOX_TYPE_NONE)
+      return FALSE;
+
+   if (boxType != OBJ_BBOX_TYPE_WORLD)
+   {
+      _r3_concat_matrix(&obj_trans.mat, &pos->fac, R3_DEFANG);
+      obj_trans.vec = pos->loc.vec;
+      mx_mul_trans(&tmp, &portal_saved_xform.o2w.t, &obj_trans);
+      mx_mul_trans(&obj_trans, &portal_saved_xform.w2c.t, &tmp);
+      pTrans = &obj_trans;
+   }
+   else
+      pTrans = &portal_saved_xform.w2c.t;
+
+   codes_or = 0;
+   codes_and = 0xffffffff;
+
+   vec[0].x = vec[2].x = vec[4].x = vec[6].x = bmin.x;
+   vec[1].x = vec[3].x = vec[5].x = vec[7].x = bmax.x;
+
+   vec[0].y = vec[1].y = vec[4].y = vec[5].y = bmin.y;
+   vec[2].y = vec[3].y = vec[6].y = vec[7].y = bmax.y;
+
+   vec[0].z = vec[1].z = vec[2].z = vec[3].z = bmin.z;
+   vec[4].z = vec[5].z = vec[6].z = vec[7].z = bmax.z;
+
+   for (i = 0; i < 8; i++)
+   {
+      r3s_point *p = &box_pts[i];
+      p->ccodes = 0;
+      mx_trans_mul_vec(&p->p, pTrans, &vec[i]);
+
+      double w = 1.0 / p->p.z;
+      p->grp.sx = (fix)(p->p.x * w) + portal_saved_glob.x_off;
+      p->grp.sy = (fix)(p->p.y * w) + portal_saved_glob.y_off;
+      p->grp.w = w;
+
+      float xclip = portal_saved_glob.x_clip * p->p.z;
+      float yclip = portal_saved_glob.y_clip * p->p.z;
+
+      if (p->p.z < portal_saved_near_plane)
+         p->ccodes |= R3C_BEHIND;
+      if (p->p.x < -xclip)
+         p->ccodes |= R3C_OFF_LEFT;
+      if (p->p.x > xclip)
+         p->ccodes |= R3C_OFF_RIGHT;
+      if (p->p.y < -yclip)
+         p->ccodes |= R3C_OFF_TOP;
+      if (p->p.y > yclip)
+         p->ccodes |= R3C_OFF_BOTTOM;
+
+      codes_or |= p->ccodes;
+      codes_and &= p->ccodes;
+   }
+
+   mn[0] = mn[1] = 0x7fffffff;
+   mx[0] = mx[1] = 0x80000000;
+
+   if (codes_or && codes_and)
+      return FALSE;
+
+   for (i = 0; i < 6; ++i)
+   {
+      n = r3_clip_quad_saved(&portal_saved_glob, box_vlist[i], &vl);
+      for (j = 0; j < n; ++j)
+      {
+         grs_point *gp = &vl[j]->grp;
+         if (gp->sx < mn[0]) mn[0] = gp->sx;
+         if (gp->sx > mx[0]) mx[0] = gp->sx;
+         if (gp->sy < mn[1]) mn[1] = gp->sy;
+         if (gp->sy > mx[1]) mx[1] = gp->sy;
+      }
+   }
+   return TRUE;
 }
 
 struct obj_bounds
@@ -942,6 +1145,50 @@ struct obj_bounds
 };
 
 static cObjArray<obj_bounds*,kOAF_NoAbstracts|kOAF_Static> obj_cache;
+
+static int bounds_pool_overflow;
+static int bounds_pool_max_overflow;
+static int bounds_pool_used;
+static int bounds_pool_live;
+static int bounds_pool_size;
+static obj_bounds *bounds_pool;
+static obj_bounds *bounds_pool_end;
+
+static obj_bounds *alloc_obj_bounds(void)
+{
+   obj_bounds *p;
+   int used = bounds_pool_used + 1;
+   if (used <= bounds_pool_size) {
+      p = bounds_pool + bounds_pool_used;
+      ++bounds_pool_live;
+      bounds_pool_used = used;
+      return p;
+   }
+   ++bounds_pool_overflow;
+   if (bounds_pool_overflow > bounds_pool_max_overflow)
+      bounds_pool_max_overflow = bounds_pool_overflow;
+   return (obj_bounds *)Malloc(sizeof(obj_bounds));
+}
+
+static void free_obj_bounds(obj_bounds *p)
+{
+   if (p >= bounds_pool && p < bounds_pool_end) {
+      if (--bounds_pool_live)
+         return;
+      if (bounds_pool_max_overflow) {
+         if (bounds_pool)
+            Free(bounds_pool);
+         bounds_pool_size += (bounds_pool_max_overflow + 0x40) & ~0x3f;
+         bounds_pool = (obj_bounds *)Malloc(bounds_pool_size * sizeof(obj_bounds));
+         bounds_pool_end = bounds_pool + bounds_pool_size;
+         bounds_pool_max_overflow = 0;
+      }
+      bounds_pool_used = 0;
+   } else if (p) {
+      --bounds_pool_overflow;
+      Free(p);
+   }
+}
 
  EXTERN ParticleGroup *ObjGetParticleGroup(ObjID obj);
 #include<parttype.h>
@@ -968,7 +1215,13 @@ void portal_obj_bounds(ObjID obj, mxs_vector **mn, mxs_vector **mx,
 
    if( !o )
    {
-      o = obj_cache[obj] = new obj_bounds;
+      o = obj_cache[obj] = alloc_obj_bounds();
+      o->bmin.x = 1.1e20f;
+      o->bmin.y = 1.1e20f;
+      o->bmin.z = 1.1e20f;
+      o->bmax.x = 1e20f;
+      o->bmax.y = 1e20f;
+      o->bmax.z = 1e20f;
 
       if( rendobj_type(obj) == OM_TYPE_PARTICLES )
       {  // we are counting on the fact that this is the ACTUAL property data
@@ -1171,9 +1424,9 @@ typedef struct // typedefed in robjbase.h
 // #define QUEUE_SIZE  4096
 // Ack, let's give Terri's complex trees a little more breathing space.
 #define OLD_QUEUE_SIZE 4096
-#define QUEUE_SIZE  12288
+#define QUEUE_SIZE  32768
 
-#define MAX_MODELS  256
+#define MAX_MODELS  512
 
 static void *pgon_queue[QUEUE_SIZE];
 static int num_pgon_in_queue;
@@ -1252,15 +1505,16 @@ BOOL    portal_model;
 // we should just plain know this by fiat - this wastes time
 // i mean, it is per model, not per frame, that we need to figure this out
 
-static mds_parm zero_parms[8];
+mds_parm zero_parms[8];
 static mds_parm use_parms[8];
 
 mds_parm *getRendParms(ObjID obj, mds_model *m)
 {
-   float *parms=ObjJointPos(obj);
-   mds_subobj *sub_list=md_subobj_list(m);
+   float *parms=NULL;
+   JointPosProp->Get(obj,(sJointPos **)&parms);
    if (parms)
    {
+      mds_subobj *sub_list=md_subobj_list(m);
       int i, parm_ang=0, mask, max=0;
       for (i=0; i<m->subobjs; i++)
       {  // find out which parms are angle - this is idiotic
@@ -1270,6 +1524,8 @@ mds_parm *getRendParms(ObjID obj, mds_model *m)
          if (ms->parm>=max)
             max=ms->parm+1;
       }              // i totally dont understand what m->parms is about?
+      if (max>MAX_REND_JOINTS)
+         max=MAX_REND_JOINTS;
       for (i=0, mask=1; i<max; mask<<=1, i++)  // angle convert, when we know how
          if (parm_ang&mask)
             use_parms[i].ang=degrees_to_fixang(parms[i]);
@@ -1281,28 +1537,78 @@ mds_parm *getRendParms(ObjID obj, mds_model *m)
       return zero_parms;
 }
 
+typedef struct {
+   int mdd_rgb_lighting;
+   int mmd_rgb_lighting;
+   int mld_multi_rgb;
+   int cur_stride;
+} stride_state;
+
+#define MAX_STRIDE_DEPTH 4
+static stride_state stride_stack[MAX_STRIDE_DEPTH];
+static int stride_depth;
+
 static void start_md_stride(void)
 {
+   stride_state *s = &stride_stack[stride_depth++];
+
+   if (stride_depth > 1) {
+      s->mdd_rgb_lighting = mdd_rgb_lighting;
+      s->mmd_rgb_lighting = mmd_rgb_lighting;
+      s->mld_multi_rgb = mld_multi_rgb;
+      s->cur_stride = r3d_glob.cur_stride;
+   } else {
+      s->mdd_rgb_lighting = FALSE;
+      s->mmd_rgb_lighting = FALSE;
+      s->mld_multi_rgb = FALSE;
+      s->cur_stride = sizeof(r3s_point);
+   }
 #ifdef RGB_LIGHTING
    if (RGB_MD()) {
       r3d_glob.cur_stride = sizeof(r3s_point) + 2*sizeof(float);
       mdd_rgb_lighting = TRUE;
+      mmd_rgb_lighting = TRUE;
       mld_multi_rgb  = TRUE;
       return;
    }
    mld_multi_rgb  = FALSE;
 #endif
    mdd_rgb_lighting = FALSE;
+   mmd_rgb_lighting = FALSE;
    r3d_glob.cur_stride = sizeof(r3s_point);
 }
 
 static void end_md_stride(void)
 {
-   r3d_glob.cur_stride = sizeof(r3s_point);
-   mld_multi_rgb = FALSE;
+   stride_state *s = &stride_stack[--stride_depth];
+
+   mdd_rgb_lighting = s->mdd_rgb_lighting;
+   mmd_rgb_lighting = s->mmd_rgb_lighting;
+   mld_multi_rgb = s->mld_multi_rgb;
+   r3d_glob.cur_stride = s->cur_stride;
 }
 
 static char new_clut[256];
+
+static void *md_buffer;
+static uint md_buffer_size;
+static BOOL md_buffer_in_use;
+
+static void *get_md_buffer(uint size)
+{
+   if (!md_buffer_in_use) {
+      md_buffer_in_use = TRUE;
+      if (size > md_buffer_size) {
+         if (md_buffer)
+            Free(md_buffer);
+         size = (size + 0x4000) & ~0x3fff;
+         md_buffer = Malloc(size);
+         md_buffer_size = size;
+      }
+      return md_buffer;
+   }
+   return Malloc(size);
+}
 static void set_lit_clut(uchar *clut, ObjID o)
 {
    // use arbitrary scale factor to compensate for lack of normal-based
@@ -1400,8 +1706,11 @@ static BOOL render_md(int idx, ObjID obj, int fragment, int color, uchar *clut)
       nZBias = 0;
       bZBias = ObjGetZBiasProp( obj, &nZBias );
 
-      if( bZBias )
+      if( bZBias ) {
           lgd3d_push_zbias_i( nZBias );
+          if (r3d_using_g2)
+              r3_hw2d_push_zbias_i( nZBias );
+      }
 
     //  bBumpIt = ObjGetBumpProp( obj );
 
@@ -1412,17 +1721,21 @@ static BOOL render_md(int idx, ObjID obj, int fragment, int color, uchar *clut)
          loc_render_model(m,parms);
       else
       {
-          mds_model *new_md=md_scale_model(NULL,m,rendobjScaleVec,TRUE);
+          mds_model *buf=(mds_model *)get_md_buffer(m->mod_size);
+          mds_model *new_md=md_scale_model(buf,m,rendobjScaleVec,TRUE);
           if (new_md!=NULL)
-          {  // NEED TO ADD CACHING CODE/CONTROL HERE
               loc_render_model(new_md,parms);
-              if (new_md!=m)
-                  Free(new_md);
-          }
+          if (buf==md_buffer)
+              md_buffer_in_use=FALSE;
+          else
+              Free(buf);
       }
 
-      if( bZBias )
+      if( bZBias ) {
           lgd3d_pop_zbias();
+          if (r3d_using_g2)
+              r3_hw2d_pop_zbias();
+      }
 
       if (clut) end_md_clut();
 
@@ -1486,7 +1799,7 @@ static void record_pgon(mds_pgon *p)
       Warning(("Wow. There are a lot of object polys in this scene (%d)\n", num_pgon_in_queue));
 
    if (num_pgon_in_queue >= QUEUE_SIZE)
-      Error(1, "Too many polygons in queue.\n");
+      return;
 
    pgon_queue[num_pgon_in_queue++] = (void *)p;
 }
@@ -1537,12 +1850,14 @@ static void queue_render_md(void *q, uchar *clut)
    if (qm->clipmode == R3_NO_CLIP) {
       r3_set_clipmode(R3_USER_CLIP);
       for (i=0; i < m->verts; ++i)
-         buf[i].ccodes = 0;
+         ((r3s_point *)((uchar *)buf + r3d_glob.cur_stride * i))->ccodes = 0;
    } else
 #endif // OPT_CLIPPING - if we just want to be safe, always clip
       r3_set_clipmode(R3_CLIP);
 
    mdd_tmap_mode = qm->tmap_mode;
+
+   rendobj_start_translucency(qm->obj_id);
 
    if (clut) start_md_clut(clut, qm->obj_id);
 
@@ -1606,6 +1921,8 @@ static void queue_render_md(void *q, uchar *clut)
 
    if (clut) end_md_clut();
 
+   rendobj_stop_translucency(qm->obj_id);
+
    CTIMER_RETURN(kCTimerRendMD);
 }
 
@@ -1614,9 +1931,6 @@ BOOL queue_store_md(int idx, ObjID obj, int fragment, int color, uchar *clut)
    mds_model *m;
    BOOL rv=TRUE;
    CTIMER_START(kCTimerRendMD);
-
-   if (num_models_in_queue >= MAX_MODELS)
-      CTIMER_RETVAL(kCTimerRendMD, FALSE);
 
    start_md_stride();
 
@@ -1630,8 +1944,8 @@ BOOL queue_store_md(int idx, ObjID obj, int fragment, int color, uchar *clut)
    {
       queued_model_info *qm;
       mdf_pgon_cback old;
-      mds_model *new_md = NULL;
       int bufsize;
+      mds_model *new_md = NULL;
 
       mds_parm *parms=NULL;
       if (m->parms)
@@ -1652,6 +1966,7 @@ BOOL queue_store_md(int idx, ObjID obj, int fragment, int color, uchar *clut)
 
       if (!md_fancy_setup_model(new_md, parms)) {
          --num_models_in_queue;
+         end_md_stride();
          CTIMER_RETVAL(kCTimerRendMD, FALSE);
       }
 
@@ -1757,26 +2072,6 @@ static void leave_mesh(ObjID obj)
 {
    r3_end_object();
    return;
-}
-
-static void start_mm_stride(void)
-{
-#ifdef RGB_LIGHTING
-   if (RGB_MD()) {
-      r3d_glob.cur_stride = sizeof(r3s_point) + 2*sizeof(float);
-      mmd_rgb_lighting = TRUE;
-      mld_multi_rgb  = TRUE;
-      return;
-   }
-#endif
-   r3d_glob.cur_stride = sizeof(r3s_point);
-}
-
-static void end_mm_stride(void)
-{
-   r3d_glob.cur_stride = sizeof(r3s_point);
-   mld_multi_rgb = FALSE;
-   mmd_rgb_lighting = FALSE;
 }
 
 static void record_pgon_block(mms_pgon *p, int num)
@@ -1892,7 +2187,7 @@ static BOOL render_mesh(int idx, ObjID obj, int fragment,
     float       fOldAlpha;
     float       fGlow;
     float       fOldGlow;
-    BOOL        bBumpIt;
+    float       fOldScale;
 
     mms_model *m;
     mms_custom_data *pcustom;
@@ -1916,7 +2211,7 @@ static BOOL render_mesh(int idx, ObjID obj, int fragment,
 
     if ((m=(mms_model *)objmodelGetModel(idx))!=NULL)
     {
-        start_mm_stride();
+        start_md_stride();
 
         pcustom = MeshAttachRenderSetup(obj, m, clut);
 
@@ -1925,7 +2220,6 @@ static BOOL render_mesh(int idx, ObjID obj, int fragment,
         mm_set_tmap_mode(R3_PL_TEXTURE_LINEAR);
         if (clut) start_mm_clut(clut, obj);
 
-        if (g_bRenderMesh)
         {
             if (PlayerObjectExists())
             {
@@ -1939,17 +2233,17 @@ static BOOL render_mesh(int idx, ObjID obj, int fragment,
                 fOldGlow = mm_set_global_glow_level( fGlow );
 
             bAlphaUsed = PROPERTY_GET(gAlphaRenderProp, obj, &fAlpha);
+            ObjApplyDistAlpha(obj, &fAlpha);
 
             if( bAlphaUsed )
                 fOldAlpha = mm_set_global_alpha( fAlpha );
 
-            bBumpIt = ObjGetBumpProp( obj );
             MeshTexPrerender(obj, m);
 
-            //if( bBumpIt )
-            //    do something smart with it
-
+            fOldScale = mm_object_scale;
+            mm_object_scale = ObjCreatureScale(obj);
             mm_render_model(m, pcustom, g_MeshRenderFlags);
+            mm_object_scale = fOldScale;
 
             MeshTexPostrender();
             if( bGlowing )
@@ -2001,11 +2295,9 @@ static BOOL render_mesh(int idx, ObjID obj, int fragment,
               lgd3d_set_zbias(old_bias);
         }
 #endif
-        end_mm_stride();
+        end_md_stride();
 
-    } else if (color!=-1)
-        render_wedge((uchar)color,clut);
-    else
+    } else if (color==-1)
         rv=FALSE;
 
     CTIMER_RETVAL(kCTimerRendMesh, rv);
@@ -2092,31 +2384,90 @@ static void finish_null(ObjID obj)
 //   first we have the generic function which can be used for
 //   lightweight particles
 
-void RenderBitmapGeneric(Position *pos, int idx, int frame, mxs_vector *scale)
+struct sBitmapPoint
 {
-   r3s_point pt[4], *vlist[4];
-   r3s_texture bm = objmodelSetupBitmapTexture(idx, frame);
+   mxs_vector p;
+   ulong ccodes;
+   g2s_point grp;
+};
+
+static __forceinline grs_bitmap *SetupBitmapTexture(int idx, int frame, BOOL *pLocked)
+{
+   grs_bitmap *bm = objmodelSetupBitmapTexture(idx, frame);
+
+   *pLocked = TRUE;
+   if (bm == NULL)
+   {
+      bm = (grs_bitmap *)objmodelGetModel(idx);
+      if (bm == NULL)
+         return NULL;
+      *pLocked = FALSE;
+   }
+   if (!(bm->flags & BMF_POW2))
+   {
+      if (*pLocked)
+         objmodelReleaseBitmapTexture(idx, frame);
+      return NULL;
+   }
+   return bm;
+}
+
+static __forceinline void SetBitmapPointColor(sBitmapPoint *pt, float r, float g, float b, float a)
+{
+   pt->grp.r = r;
+   pt->grp.g = g;
+   pt->grp.b = b;
+   pt->grp.a = a;
+}
+
+static __forceinline int DrawBitmapPoly(grs_bitmap *bm, r3s_phandle *vlist, mxs_vector *normal, mxs_vector *center)
+{
+   sMaterial *mtl = (sMaterial *)bm->extra;
+   int res;
+
+   if (mtl == NULL || !(mtl->flags & kMtlHasLayers) || !g_lgd3d)
+      return r3_draw_poly(4, vlist);
+
+   if (mtl->flags & kMtlRenderMtlOnly) {
+      int (*convert)(int n, r3s_phandle *vp) = r3d_glob.prim_tab.convert_poly;
+      r3d_glob.prim_tab.convert_poly = mtl_only_convert_poly;
+      res = r3_draw_poly(4, vlist);
+      r3d_glob.prim_tab.convert_poly = convert;
+   } else
+      res = r3_draw_poly(4, vlist);
+
+   if (res != CLIP_ALL)
+      lgd3d_draw_material((sMaterial *)bm->extra, r3d_last_poly_n, r3d_last_poly_vlist, NULL, normal, center);
+   return res;
+}
+
+void RenderBitmapGeneric(Position *pos, int idx, int frame, mxs_vector *scale, float *color)
+{
+   sBitmapPoint pt[4];
+   r3s_phandle vlist[4];
+   BOOL locked;
+   int stride;
+   float alpha;
+   r3s_texture bm = SetupBitmapTexture(idx, frame, &locked);
+
+   if (bm == NULL)
+      return;
+
+   stride = r3d_glob.cur_stride;
+   r3d_glob.cur_stride = sizeof(sBitmapPoint);
 
    r3_set_clipmode(R3_CLIP);
    r3_start_block();
-   r3_set_polygon_context(R3_PL_TEXTURE | R3_PL_POLYGON);
+   if (RGB_MD())
+      r3_set_polygon_context(R3_PL_POLYGON | R3_PL_TEXTURE | R3_PL_RGBA_GOURAUD);
+   else
+      r3_set_polygon_context(R3_PL_POLYGON | R3_PL_TEXTURE | R3_PL_GOURAUD);
    r3_set_texture(bm);
    r3_set_prim();
 
-   // you know, the following code belongs in the r3d
+   alpha = g_lgd3d ? lgd3d_get_alpha() : r3_hw2d_get_alpha();
 
-
-   r3_transform_point(&pt[0], &pos->loc.vec);
-
-   // now compute the surrounding vertices by displacing x&y
-   // how much do we displace x&y by?  that depends on the space!
-
-   // #define cx (r3d_state.cur_con->trans)
-   //    cx.cspace_vec.x = 1.0;
-   //    cx.cspace_vec.y = 1.0;
-   //    cx.cspace_vec.z = 1.0;
-
-   // compute the object extents in worldspace
+   r3_transform_point((r3s_point *)&pt[0], &pos->loc.vec);
 
    {
       float w,h;
@@ -2145,90 +2496,319 @@ void RenderBitmapGeneric(Position *pos, int idx, int frame, mxs_vector *scale)
       pt[0].p.x = pt[0].p.x - w;
       pt[0].p.y = pt[0].p.y - h;
 
-      // @HACK: if we're not in project space, we'll never clip code!!!
-      r3_project_block(4, pt);
+      SetBitmapPointColor(&pt[0], color[0], color[1], color[2], alpha);
+      SetBitmapPointColor(&pt[1], color[0], color[1], color[2], alpha);
+      SetBitmapPointColor(&pt[2], color[0], color[1], color[2], alpha);
+      SetBitmapPointColor(&pt[3], color[0], color[1], color[2], alpha);
+
+      r3_project_block(4, (r3s_point *)pt);
    }
 
-   // Now we should find out how big it is and mipmap!  But we never will.
    pt[0].grp.u = pt[3].grp.u = 0;
-   pt[1].grp.u = pt[2].grp.u = 0.9999;
+   pt[1].grp.u = pt[2].grp.u = 1.0;
    pt[0].grp.v = pt[1].grp.v = 0;
-   pt[2].grp.v = pt[3].grp.v = 0.9999;
+   pt[2].grp.v = pt[3].grp.v = 1.0;
 
-   vlist[0] = &pt[0];
-   vlist[1] = &pt[1];
-   vlist[2] = &pt[2];
-   vlist[3] = &pt[3];
-   r3_draw_poly(4, vlist);
+   vlist[0] = (r3s_point *)&pt[0];
+   vlist[1] = (r3s_point *)&pt[1];
+   vlist[2] = (r3s_point *)&pt[2];
+   vlist[3] = (r3s_point *)&pt[3];
+
+   lgd3d_set_texture_wrapping(0, FALSE);
+   {
+      sMaterial *mtl = (sMaterial *)bm->extra;
+
+      if (mtl == NULL || !(mtl->flags & kMtlHasLayers) || !g_lgd3d)
+         r3_draw_poly(4, vlist);
+      else
+      {
+         int res;
+
+         if (mtl->flags & kMtlRenderMtlOnly) {
+            int (*convert)(int n, r3s_phandle *vp) = r3d_glob.prim_tab.convert_poly;
+            r3d_glob.prim_tab.convert_poly = mtl_only_convert_poly;
+            res = r3_draw_poly(4, vlist);
+            r3d_glob.prim_tab.convert_poly = convert;
+         } else
+            res = r3_draw_poly(4, vlist);
+
+         if (res != CLIP_ALL)
+         {
+            mxs_vector normal;
+
+            mx_sub_vec(&normal, &r3d_state.cur_con->trans.vino, &pos->loc.vec);
+            mx_normeq_vec_safe(&normal);
+            lgd3d_draw_material((sMaterial *)bm->extra, r3d_last_poly_n, r3d_last_poly_vlist, NULL, &normal, &pos->loc.vec);
+         }
+      }
+   }
+   lgd3d_set_texture_wrapping(0, TRUE);
    r3_end_block();
 
-   objmodelReleaseBitmapTexture(idx, frame);
+   if (locked)
+      objmodelReleaseBitmapTexture(idx, frame);
+   r3d_glob.cur_stride = stride;
 }
 
 
 EXTERN IVectorProperty      *g_pPhysConveyorVelProp;
 
-void RenderBitmapWorldspace(Position *pos, int idx, int frame, ObjID obj,
-                            mxs_vector *scale, sBitmapWorldspace *pBWS)
+static BOOL BitmapAxialFade(sBitmapWorldspace *pBWS, Position *pos, mxs_vector *yaxis, float *alpha, mxs_matrix *orient)
+{
+   mxs_vector view, tip;
+   float dist, dot;
+   double fade;
+
+   if (pBWS->m_fAxialFade > 0)
+   {
+      mx_add_vec(&tip, &pos->loc.vec, yaxis);
+      mx_sub_vec(&view, &r3d_state.cur_con->trans.vino, &tip);
+      dist = mx_normeq_vec_safe(&view);
+      if (dist > 0.000001)
+      {
+         fade = pBWS->m_fAxialFade;
+         if (dist >= 1.0)
+         {
+            double scale = pow(1.0 / dist, 0.5);
+            fade = scale * fade;
+         }
+         dot = 1.0 - fabs(mx_dot_vec(&orient->vec[1], &view));
+         if (dot < fade)
+         {
+            if (dot <= 0)
+               return FALSE;
+            float t = dot / fade;
+            *alpha = t * t * *alpha;
+            return TRUE;
+         }
+         return TRUE;
+      }
+      return FALSE;
+   }
+   return TRUE;
+}
+
+#define BITMAP_WS_SETUP() \
+   bm = SetupBitmapTexture(idx, frame, &locked); \
+   if (bm == NULL) \
+      return; \
+   stride = r3d_glob.cur_stride; \
+   r3d_glob.cur_stride = sizeof(sBitmapPoint); \
+   r3_set_clipmode(R3_CLIP); \
+   r3_start_block(); \
+   r3_set_polygon_context(RGB_MD() ? (R3_PL_POLYGON | R3_PL_TEXTURE | R3_PL_RGBA_GOURAUD) : (R3_PL_POLYGON | R3_PL_TEXTURE | R3_PL_GOURAUD)); \
+   r3_set_texture(bm); \
+   r3_set_prim(); \
+   alpha = g_lgd3d ? lgd3d_get_alpha() : r3_hw2d_get_alpha(); \
+   mx_ang2mat(&orient, &pos->fac); \
+   mx_scale_vec(&yaxis, &orient.vec[1], .5 * pBWS->m_fYSize)
+
+#define BITMAP_WS_VERTS() \
+   mx_sub_vec(&v[3], &pos->loc.vec, &xaxis); \
+   mx_add_vec(&v[0], &yaxis, &v[3]); \
+   mx_add_vec(&v[2], &pos->loc.vec, &xaxis); \
+   mx_add_vec(&v[1], &v[2], &yaxis); \
+   mx_subeq_vec(&v[2], &yaxis); \
+   mx_subeq_vec(&v[3], &yaxis); \
+   if (pBWS->m_fXSize \
+    && PROPERTY_GET(g_pPhysConveyorVelProp, obj, &pScrollSpeed) \
+    && pScrollSpeed->x) { \
+      float fObjectsPerSecond = pScrollSpeed->x / pBWS->m_fXSize; \
+      float fTilesPerSecond = fXTilesPerObject * fObjectsPerSecond; \
+      float fTimeSec = GetSimTime() * (1.0 / SIM_TIME_SECOND); \
+      pt[0].grp.u = pt[3].grp.u = -fmod(fTimeSec * fTilesPerSecond, 1.0f); \
+      pt[1].grp.u = pt[2].grp.u = pt[0].grp.u + fXTilesPerObject; \
+   } else { \
+      pt[0].grp.u = pt[3].grp.u = 0; \
+      pt[1].grp.u = pt[2].grp.u = fXTilesPerObject; \
+   } \
+   pt[0].grp.v = pt[1].grp.v = 0; \
+   pt[2].grp.v = pt[3].grp.v = fYTilesPerObject; \
+   if (pBWS->m_iFlags & kBitmapWSNoUVTiling) \
+      lgd3d_set_texture_wrapping(0, FALSE)
+
+#define BITMAP_WS_BACKSIDE() \
+   vlist[4] = (r3s_point *)&pt[4]; \
+   vlist[5] = (r3s_point *)&pt[5]; \
+   vlist[6] = (r3s_point *)&pt[6]; \
+   vlist[7] = (r3s_point *)&pt[7]; \
+   v[4] = v[3]; \
+   v[5] = v[2]; \
+   v[6] = v[1]; \
+   v[7] = v[0]; \
+   pt[4] = pt[3]; \
+   pt[5] = pt[2]; \
+   pt[6] = pt[1]; \
+   pt[7] = pt[0]; \
+   if (pBWS->m_iFlags & kBitmapWSFlipBackUV) { \
+      pt[7].grp.u = pt[4].grp.u = pt[1].grp.u; \
+      pt[6].grp.u = pt[5].grp.u = pt[0].grp.u; \
+   }
+
+#define BITMAP_WS_DRAW_SINGLE(normal) \
+   r3_transform_block(4, (r3s_point *)pt, v); \
+   DrawBitmapPoly(bm, vlist, normal, &pos->loc.vec)
+
+#define BITMAP_WS_DRAW_DOUBLE(normal) \
+   r3_transform_block(8, (r3s_point *)pt, v); \
+   if (bm->extra == NULL || !(((sMaterial *)bm->extra)->flags & kMtlHasLayers) || !g_lgd3d) { \
+      r3_draw_poly(4, vlist); \
+      r3_draw_poly(4, vlist + 4); \
+   } else { \
+      for (i = 0; i < 2; i++) { \
+         int res; \
+         if (((sMaterial *)bm->extra)->flags & kMtlRenderMtlOnly) { \
+            int (*convert)(int n, r3s_phandle *vp) = r3d_glob.prim_tab.convert_poly; \
+            r3d_glob.prim_tab.convert_poly = mtl_only_convert_poly; \
+            res = r3_draw_poly(4, vlist + i * 4); \
+            r3d_glob.prim_tab.convert_poly = convert; \
+         } else \
+            res = r3_draw_poly(4, vlist + i * 4); \
+         if (res != CLIP_ALL) { \
+            if (i == 0) \
+               lgd3d_draw_material((sMaterial *)bm->extra, r3d_last_poly_n, r3d_last_poly_vlist, NULL, normal, &pos->loc.vec); \
+            else { \
+               mx_neg_vec(&yaxis, normal); \
+               lgd3d_draw_material((sMaterial *)bm->extra, r3d_last_poly_n, r3d_last_poly_vlist, NULL, &yaxis, &pos->loc.vec); \
+            } \
+         } \
+      } \
+   }
+
+#define BITMAP_WS_END() \
+   if (pBWS->m_iFlags & kBitmapWSNoUVTiling) \
+      lgd3d_set_texture_wrapping(0, TRUE)
+
+static void RenderBitmapWorldspaceLit(Position *pos, int idx, int frame, ObjID obj,
+                                      sBitmapWorldspace *pBWS, float *color)
 {
    mxs_vector *pScrollSpeed;
    mxs_matrix orient;
-   mxs_vector xaxis, yaxis;
-   mxs_vector v[4];
-   r3s_point pt[4], *vlist[4] = {pt, pt + 1, pt + 2, pt + 3};
+   mxs_vector xaxis, yaxis, view;
+   mxs_vector v[8];
+   mxs_vector norm[8];
+   float lit[8 * 3];
+   sBitmapPoint pt[8];
+   r3s_phandle vlist[8] = {(r3s_point *)&pt[0], (r3s_point *)&pt[1], (r3s_point *)&pt[2], (r3s_point *)&pt[3]};
+   BOOL double_sided = pBWS->m_iFlags & kBitmapWSDoubleSided;
+   BOOL locked;
+   int stride, i;
+   float alpha, fXTilesPerObject, fYTilesPerObject;
+   r3s_texture bm;
 
-   float fXTilesPerObject = pBWS->m_fXSize / pBWS->m_fXFeetPerTile;
-   float fYTilesPerObject = pBWS->m_fYSize / pBWS->m_fYFeetPerTile;
+   mld_multi_rgb = RGB_MD();
+   fXTilesPerObject = pBWS->m_fXSize / pBWS->m_fXFeetPerTile;
+   fYTilesPerObject = pBWS->m_fYSize / pBWS->m_fYFeetPerTile;
 
-   r3s_texture bm = objmodelSetupBitmapTexture(idx, frame);
+   BITMAP_WS_SETUP();
 
-   r3_set_clipmode(R3_CLIP);
-   r3_start_block();
-   r3_set_polygon_context(R3_PL_TEXTURE | R3_PL_POLYGON);
-   r3_set_texture(bm);
-   r3_set_prim();
-
-   // set up vertices
-   mx_ang2mat(&orient, &pos->fac);
+   if (pBWS->m_iFlags & kBitmapWSFaceCamera)
+   {
+      if (!BitmapAxialFade(pBWS, pos, &yaxis, &alpha, &orient))
+         goto done;
+      mx_sub_vec(&view, &r3d_state.cur_con->trans.vino, &pos->loc.vec);
+      if (mx_normeq_vec_safe(&view) > 0.000001
+       && mx_cross_norm_vec(&xaxis, &orient.vec[1], &view) > 0.000001)
+      {
+         mx_cross_vec(&norm[0], &xaxis, &orient.vec[1]);
+         double_sided = FALSE;
+         mx_scaleeq_vec(&xaxis, pBWS->m_fXSize * .5 * mx_mag_vec(&orient.vec[0]));
+         goto verts;
+      }
+   }
    mx_scale_vec(&xaxis, &orient.vec[0], .5 * pBWS->m_fXSize);
-   mx_scale_vec(&yaxis, &orient.vec[1], .5 * pBWS->m_fYSize);
+   mx_norm_vec(&norm[0], &orient.vec[2]);
+verts:
+   BITMAP_WS_VERTS();
 
-   mx_sub_vec(&v[0], &pos->loc.vec, &xaxis);
-   mx_addeq_vec(&v[0], &yaxis);
+   if (double_sided)
+   {
+      BITMAP_WS_BACKSIDE();
+      norm[1] = norm[2] = norm[3] = norm[0];
+      mx_neg_vec(&norm[4], &norm[0]);
+      norm[5] = norm[6] = norm[7] = norm[4];
+      ml_multi_light_points(8, lit, norm, sizeof(mxs_vector), v);
+      for (i = 0; i < 8; i++)
+         SetBitmapPointColor(&pt[i], lit[i*3] * color[0], lit[i*3+1] * color[1], lit[i*3+2] * color[2], alpha);
+      BITMAP_WS_DRAW_DOUBLE(&norm[0]);
+   }
+   else
+   {
+      ml_multi_light_points(4, lit, norm, 0, v);
+      for (i = 0; i < 4; i++)
+         SetBitmapPointColor(&pt[i], lit[i*3] * color[0], lit[i*3+1] * color[1], lit[i*3+2] * color[2], alpha);
+      BITMAP_WS_DRAW_SINGLE(&norm[0]);
+   }
+   BITMAP_WS_END();
+done:
+   r3_end_block();
+   if (locked)
+      objmodelReleaseBitmapTexture(idx, frame);
+   r3d_glob.cur_stride = stride;
+}
 
-   mx_add_vec(&v[1], &pos->loc.vec, &xaxis);
-   mx_addeq_vec(&v[1], &yaxis);
+void RenderBitmapWorldspace(Position *pos, int idx, int frame, ObjID obj,
+                            sBitmapWorldspace *pBWS, float *color)
+{
+   mxs_vector *pScrollSpeed;
+   mxs_matrix orient;
+   mxs_vector xaxis, yaxis, view;
+   mxs_vector v[8];
+   sBitmapPoint pt[8];
+   BOOL locked;
+   int stride, i;
+   float alpha;
+   r3s_texture bm;
 
-   mx_add_vec(&v[2], &pos->loc.vec, &xaxis);
-   mx_subeq_vec(&v[2], &yaxis);
-
-   mx_sub_vec(&v[3], &pos->loc.vec, &xaxis);
-   mx_subeq_vec(&v[3], &yaxis);
-
-   if (pBWS->m_fXSize
-    && PROPERTY_GET(g_pPhysConveyorVelProp, obj, &pScrollSpeed)
-    && pScrollSpeed->x) {
-      // pScrollSpeed->x is conveyor belt speed in feet/second
-      // objects/second = feet/second / feet/object
-      float fObjectsPerSecond = pScrollSpeed->x / pBWS->m_fXSize;
-      // tiles/second = tiles/object * objects/second
-      float fTilesPerSecond = fXTilesPerObject * fObjectsPerSecond;
-      float fTimeSec = GetSimTime() * (1.0 / SIM_TIME_SECOND);
-      pt[0].grp.u = pt[3].grp.u = -fmod(fTimeSec * fTilesPerSecond, 1.0);
-      pt[1].grp.u = pt[2].grp.u = pt[0].grp.u + fXTilesPerObject;
-   } else {
-      pt[0].grp.u = pt[3].grp.u = 0;
-      pt[1].grp.u = pt[2].grp.u = fXTilesPerObject;
+   if ((pBWS->m_iFlags & kBitmapWSLit) && !mld_multi_unlit)
+   {
+      RenderBitmapWorldspaceLit(pos, idx, frame, obj, pBWS, color);
+      return;
    }
 
-   pt[0].grp.v = pt[1].grp.v = 0;
-   pt[2].grp.v = pt[3].grp.v = fYTilesPerObject;
+   float fXTilesPerObject = pBWS->m_fXSize / pBWS->m_fXFeetPerTile;
+   r3s_phandle vlist[8] = {(r3s_point *)&pt[0], (r3s_point *)&pt[1], (r3s_point *)&pt[2], (r3s_point *)&pt[3]};
+   BOOL double_sided = pBWS->m_iFlags & kBitmapWSDoubleSided;
+   float fYTilesPerObject = pBWS->m_fYSize / pBWS->m_fYFeetPerTile;
 
-   r3_transform_block(4, pt, v);
-   r3_draw_poly(4, vlist);
+   BITMAP_WS_SETUP();
+
+   if (pBWS->m_iFlags & kBitmapWSFaceCamera)
+   {
+      if (!BitmapAxialFade(pBWS, pos, &yaxis, &alpha, &orient))
+         goto done;
+      mx_sub_vec(&view, &r3d_state.cur_con->trans.vino, &pos->loc.vec);
+      if (mx_normeq_vec_safe(&view) > 0.000001
+       && mx_cross_norm_vec(&xaxis, &orient.vec[1], &view) > 0.000001)
+      {
+         double_sided = FALSE;
+         mx_scaleeq_vec(&xaxis, pBWS->m_fXSize * .5 * mx_mag_vec(&orient.vec[0]));
+         goto verts;
+      }
+   }
+   mx_scale_vec(&xaxis, &orient.vec[0], .5 * pBWS->m_fXSize);
+verts:
+   BITMAP_WS_VERTS();
+
+   if (double_sided)
+   {
+      BITMAP_WS_BACKSIDE();
+      for (i = 0; i < 8; i++)
+         SetBitmapPointColor(&pt[i], color[0], color[1], color[2], alpha);
+      BITMAP_WS_DRAW_DOUBLE(&orient.vec[2]);
+   }
+   else
+   {
+      for (i = 0; i < 4; i++)
+         SetBitmapPointColor(&pt[i], color[0], color[1], color[2], alpha);
+      BITMAP_WS_DRAW_SINGLE(&orient.vec[2]);
+   }
+   BITMAP_WS_END();
+done:
    r3_end_block();
-
-   objmodelReleaseBitmapTexture(idx, frame);
+   if (locked)
+      objmodelReleaseBitmapTexture(idx, frame);
+   r3d_glob.cur_stride = stride;
 }
 
 
@@ -2238,25 +2818,57 @@ static BOOL render_bitmap(int idx, ObjID obj, int fragment,
    Position *p = ObjPosGet(obj);
    int i,n = objmodelBitmapNumFrames(idx);
    FrameAnimationState *fas = ObjGetFrameAnimationState(obj);
-   FrameAnimationConfig *cfg = ObjGetFrameAnimationConfig(obj);
+   FrameAnimationConfig *cfg;
    sBitmapWorldspace *pBWS;
+   int bitmap_color;
+   float rgb[3];
+   int nZBias = 0;
+   BOOL bZBias = FALSE;
 
    if (fas)
    {
+      cfg = ObjGetFrameAnimationConfig(obj);
       i = FrameAnimationGetFrame(fas, cfg, n);
       ObjSetFrameAnimationState(obj, fas);
    }
    else
       i = 0;
 
+   uchar col[3] = {255, 255, 255};
+   if (g_pBitmapColorProp->Get(obj, &bitmap_color))
+   {
+      uchar *pBytes = (uchar *)&bitmap_color;
+      col[0] = pBytes[0];
+      col[1] = pBytes[1];
+      col[2] = pBytes[2];
+   }
+   rgb[0] = col[0] / 255.0;
+   rgb[1] = col[1] / 255.0;
+   rgb[2] = col[2] / 255.0;
+
+   if (RGB_MD())
+   {
+      bZBias = ObjGetZBiasProp(obj, &nZBias);
+      if (bZBias) {
+         lgd3d_push_zbias_i(nZBias);
+         if (r3d_using_g2)
+            r3_hw2d_push_zbias_i(nZBias);
+      }
+   }
+
    if (clut)
       start_generic_clut(clut);
    if (ObjBitmapWorldspace(obj, &pBWS))
-      RenderBitmapWorldspace(p, idx, i, obj, rendobjScaleVec, pBWS);
+      RenderBitmapWorldspace(p, idx, i, obj, pBWS, rgb);
    else
-      RenderBitmapGeneric(p, idx, i, rendobjScaleVec);
+      RenderBitmapGeneric(p, idx, i, rendobjScaleVec, rgb);
    if (clut)
       end_generic_clut();
+   if (bZBias) {
+      lgd3d_pop_zbias();
+      if (r3d_using_g2)
+         r3_hw2d_pop_zbias();
+   }
    return TRUE;
 }
 
@@ -2457,14 +3069,16 @@ void rendobj_nonship_aftereffects(ObjID obj, model_funcs *ptmf)
 
 #define PLAYER_BOW_HACK
 
-void rendobj_render_object(ObjID obj, uchar *clut, ulong fragment)
+__declspec(noinline) void rendobj_render_object(ObjID obj, uchar *clut, ulong fragment)
 {
    model_funcs *ptmf;
    int idx;
+   eRenderType rtype;
 
    CTIMER_START(kCTimerRendObjTotal);
 
-   if (!rendobj_object_is_visible(obj))
+   rtype = ObjRenderType(obj);
+   if (rtype == kRenderNotAtAll)
       CTIMER_RETURN(kCTimerRendObjTotal);
 
    if (show_bbox_2d || (show_split && fragment)) {
@@ -2477,6 +3091,11 @@ void rendobj_render_object(ObjID obj, uchar *clut, ulong fragment)
       gr_fix_line(mn[0],mx[1],mx[0],mx[1]);
       gr_fix_line(mx[0],mn[1],mx[0],mx[1]);
       ScrnUnlockDrawCanvas();
+   }
+
+   if (rtype == kRenderCoronaOnly && fragment != OBJ_SPLIT_OTHER) {
+      CoronaCheckObj(obj);
+      CTIMER_RETURN(kCTimerRendObjTotal);
    }
 
    ptmf = rendobj_get_model_funcs(obj,&idx);
@@ -2545,6 +3164,152 @@ done:
    CTIMER_RETURN(kCTimerRendObjTotal);
 }
 
+#define RQ_MAX_ATTACHED 16
+
+static void rq_set_blend_mode(int mode);
+extern BOOL g_bRenderWeaponParticles;
+
+__declspec(noinline) void rendobj_render_decals(ObjID obj, BOOL bZComp)
+{
+   ObjID attached[RQ_MAX_ATTACHED];
+   int num_attached = RQ_MAX_ATTACHED;
+   int i;
+   BOOL zwrite_on = TRUE;
+
+   ObjGetAttachedParticleGroups(obj, attached, &num_attached);
+   if (num_attached == 0)
+      return;
+
+   int saved_zwrite = lgd3d_is_zwrite_on();
+   int saved_zcompare = lgd3d_is_zcompare_on();
+   int saved_blend = lgd3d_is_alpha_blending_on();
+   float saved_alpha = lgd3d_get_alpha();
+   int saved_alpha_ref = g_nAlphaTestRef;
+
+   if (bZComp) {
+      lgd3d_set_zwrite(TRUE);
+      lgd3d_set_zcompare(TRUE);
+   }
+   float alpha = 1.0;
+   PROPERTY_GET(gAlphaRenderProp, obj, &alpha);
+   ObjApplyDistAlpha(obj, &alpha);
+   lgd3d_set_alpha(alpha);
+
+   for (i = 0; i < num_attached; ++i) {
+      ObjID decal = attached[i];
+      BOOL has_refs = TRUE;
+      int rtype = 0;
+
+      RefProp->Get(decal, &has_refs);
+      if (has_refs)
+         continue;
+      rtype = ObjRenderType(decal);
+      if (rtype == kRenderNotAtAll)
+         continue;
+
+      if (alpha < 1.0 || is_tluc(decal)) {
+         int blend = 0;
+         lgd3d_set_blend(TRUE);
+         PROPERTY_GET(g_pBlendModeProp, decal, &blend);
+         rq_set_blend_mode(blend);
+         lgd3d_set_alpha_test_ref(rq_obj_alpha_ref(decal, 0));
+         float decal_alpha = 1.0;
+         PROPERTY_GET(gAlphaRenderProp, decal, &decal_alpha);
+         ObjApplyDistAlpha(decal, &decal_alpha);
+         decal_alpha *= alpha;
+         lgd3d_set_alpha(decal_alpha);
+         if (bZComp && zwrite_on) {
+            zwrite_on = FALSE;
+            lgd3d_set_zwrite(FALSE);
+         }
+      } else {
+         lgd3d_set_blend(FALSE);
+         lgd3d_set_alpha(1.0);
+         lgd3d_set_alpha_test_ref(rq_obj_alpha_ref(decal, saved_alpha_ref));
+         if (bZComp && !zwrite_on) {
+            zwrite_on = TRUE;
+            lgd3d_set_zwrite(TRUE);
+         }
+      }
+      rendobj_render_object(decal, NULL, 0);
+   }
+
+   lgd3d_set_alpha_test_ref(saved_alpha_ref);
+   if (bZComp) {
+      lgd3d_set_zwrite(saved_zwrite);
+      lgd3d_set_zcompare(saved_zcompare);
+   }
+   lgd3d_set_blend(saved_blend);
+   lgd3d_blend_normal();
+   lgd3d_set_alpha(saved_alpha);
+}
+
+void rendobj_render_object_attached(ObjID obj, BOOL bZComp)
+{
+   if (ObjRenderType(obj) == kRenderNotAtAll)
+      return;
+
+   if (bZComp) {
+      rendobj_render_object(obj, NULL, 0);
+      rendobj_render_decals(obj, bZComp);
+   }
+
+   if (g_lgd3d && g_bRenderWeaponParticles && !ObjHasRefs(obj)) {
+      ObjID particles[RQ_MAX_ATTACHED];
+      int num_particles = RQ_MAX_ATTACHED;
+      int i;
+
+      ObjGetParticleAttachedGroups(obj, particles, &num_particles);
+      if (num_particles != 0) {
+         int saved_zwrite = lgd3d_is_zwrite_on();
+         int saved_zcompare = lgd3d_is_zcompare_on();
+         int saved_blend = lgd3d_is_alpha_blending_on();
+         float saved_alpha = lgd3d_get_alpha();
+         int saved_alpha_ref = g_nAlphaTestRef;
+         int cur_blend = 0;
+         float alpha;
+
+         lgd3d_set_zwrite(FALSE);
+         if (bZComp)
+            lgd3d_set_zcompare(TRUE);
+         lgd3d_set_alpha_test_ref(0);
+         lgd3d_set_blend(TRUE);
+         alpha = 1.0;
+         PROPERTY_GET(gAlphaRenderProp, obj, &alpha);
+         ObjApplyDistAlpha(obj, &alpha);
+         lgd3d_set_alpha(alpha);
+
+         for (i = 0; i < num_particles; ++i) {
+            ObjID particle = particles[i];
+            ParticleGroup *pg = ObjGetParticleGroup(particle);
+            if (pg && pg->active && !pg->force_match_unrefs && rendobj_object_is_visible(particle)) {
+               int blend = 0;
+               lgd3d_set_alpha_test_ref(rq_obj_alpha_ref(particle, saved_alpha_ref));
+               PROPERTY_GET(g_pBlendModeProp, particle, &blend);
+               if (blend != cur_blend) {
+                  cur_blend = blend;
+                  rq_set_blend_mode(blend);
+               }
+               rendobj_render_object(particle, NULL, 0);
+            }
+         }
+
+         lgd3d_set_alpha_test_ref(saved_alpha_ref);
+         lgd3d_set_zwrite(saved_zwrite);
+         if (bZComp)
+            lgd3d_set_zcompare(saved_zcompare);
+         lgd3d_set_blend(saved_blend);
+         lgd3d_blend_normal();
+         lgd3d_set_alpha(saved_alpha);
+      }
+   }
+
+   if (!bZComp) {
+      rendobj_render_decals(obj, FALSE);
+      rendobj_render_object(obj, NULL, 0);
+   }
+}
+
 void rendobj_done_frame(void);
 
 // free up memory currently in use...
@@ -2564,7 +3329,7 @@ void rendobj_finish_object_rendering(void)
 
    for (i=0; i < obj_cache.Bounds().max; ++i) 
    {
-      delete obj_cache[i]; 
+      free_obj_bounds(obj_cache[i]);
       obj_cache[i] = NULL; 
    }
 
@@ -2578,6 +3343,7 @@ void rendobj_finish_object_rendering(void)
    hack_model_count = 0;
 #endif
 
+   bounds_pool_used = 0;
    rendobj_done_frame();
 }
 
@@ -2652,22 +3418,51 @@ BOOL rendobj_object_blocks(ObjID blocker, ObjID blockee)
 typedef struct rqs_elem {
    ObjID obj;
    uchar *clut;
-   ulong fragment;
+   ushort fragment;
+   uchar fog_zone;
+   uchar env_zone;
    uchar flags;
    uchar type;
    ushort count;
    float distance2;     // for sorting alpha objects
 } rqs_elem;
 
+typedef struct rqs_order_elem {
+   ObjID obj;
+   uchar *clut;
+   ushort fragment;
+   uchar fog_zone;
+   uchar env_zone;
+   ulong flags;
+   struct rqs_order_elem *next;
+} rqs_order_elem;
+
+typedef struct rqs_order_list {
+   rqs_order_elem *head;
+   rqs_order_elem *tail;
+} rqs_order_list;
+
 #define RQT_OBJECT 0
 #define RQT_POLY 1
 
 #define RQ_FLAG_FOG 1
+#define RQ_FLAG_ALPHA 2
+#define RQ_FLAG_NO_ZWRITE 0x40
 
-#define RQ_MAX_OBJS 128
+#define RQ_MAX_ORDER_OBJS 256
+#define RQ_MIN_ORDER (-4)
+#define RQ_MAX_ORDER 3
+
+#define RQ_MAX_OBJS 1280
 static int rqd_num_objs;
 static int rqd_tluc_objs;
+static int rq_default_alpha_ref;
 static rqs_elem rqd_queue[RQ_MAX_OBJS];
+static rqs_order_elem rqd_order_queue[RQ_MAX_ORDER_OBJS];
+static int rqd_order_num;
+static rqs_order_list rqd_order_list[RQ_MAX_ORDER - RQ_MIN_ORDER + 1];
+BOOL rqd_order_reverse;
+static int rq_pass;
 
 static void (*rq_real_render_call)(ObjID o, uchar *c, ulong f)=NULL;
 static void (*next_post_render_cback)(void) = NULL;
@@ -2681,47 +3476,195 @@ static void (*next_post_render_cback)(void) = NULL;
 static void rq_queue_object(ObjID obj, uchar *clut, ulong fragment)
 {
    rqs_elem *p_elem;
-   if (rqd_num_objs == rqd_tluc_objs) {
-      Warning(("rq_queue_object(): Too many objects/polys to queue!\n"));
+   uchar flags;
+   sRenderOrder order;
+
+   if (PROPERTY_GET(g_pRenderOrderProp, obj, (int *) &order)) {
+      rqs_order_elem *p_order;
+      rqs_order_list *p_list;
+
+      if (rqd_order_num == RQ_MAX_ORDER_OBJS)
+         return;
+      if (order.pass < RQ_MIN_ORDER)
+         order.pass = RQ_MIN_ORDER;
+      else if (order.pass > RQ_MAX_ORDER)
+         order.pass = RQ_MAX_ORDER;
+      p_list = &rqd_order_list[order.pass - RQ_MIN_ORDER];
+      p_order = &rqd_order_queue[rqd_order_num++];
+      p_order->clut = clut;
+      p_order->fragment = (ushort) fragment;
+      p_order->fog_zone = (uchar) portal_fog_zone;
+      p_order->env_zone = (uchar) portal_env_zone;
+      p_order->obj = obj;
+      p_order->flags = lgd3d_is_fog_on() != 0;
+      if (order.flags & kRenderOrderNoZWrite)
+         p_order->flags |= RQ_FLAG_NO_ZWRITE;
+      p_order->next = NULL;
+      if (!rqd_order_reverse) {
+         if (!p_list->head)
+            p_list->head = p_order;
+         else
+            p_list->tail->next = p_order;
+         p_list->tail = p_order;
+      } else {
+         rqs_order_elem *p_old = p_list->head;
+         p_list->head = p_order;
+         if (p_old)
+            p_order->next = p_old;
+         else
+            p_list->tail = p_order;
+      }
       return;
    }
 
+   if (rqd_num_objs == rqd_tluc_objs)
+      return;
+
+   flags = lgd3d_is_fog_on() != 0;
    if (is_tluc(obj)) {
       p_elem = &rqd_queue[--rqd_tluc_objs];
 
       // Distance to camera only matters for sorting alpha objects.
       mxs_vector *pos = ObjPosGetLocVector(obj);
-      Assert_(pos);
       p_elem->distance2 = mx_dist2_vec(pos, &portal_camera_loc);
-   } else
+      flags |= RQ_FLAG_ALPHA;
+   } else {
       p_elem = &rqd_queue[rqd_num_objs++];
+      if (rqd_order_reverse && rq_obj_alpha(obj))
+         flags |= RQ_FLAG_ALPHA;
+   }
 
+   p_elem->clut = clut;
+   p_elem->flags = flags;
    p_elem->type = RQT_OBJECT;
    p_elem->obj = obj;
+   p_elem->fragment = (ushort) fragment;
+   p_elem->fog_zone = (uchar) portal_fog_zone;
+   p_elem->env_zone = (uchar) portal_env_zone;
+}
+
+static void rq_queue_object_in_pass(ObjID obj, uchar *clut, ulong fragment)
+{
+   rqs_elem *p_elem;
+   rqs_order_elem *p_order;
+   rqs_order_list *p_list;
+   int flags;
+   sRenderOrder order;
+   BOOL ordered = FALSE;
+   BOOL late = FALSE;
+
+   if (rq_pass < 5 && PROPERTY_GET(g_pRenderOrderProp, obj, (int *) &order))
+      goto have_order;
+
+queue_plain:
+   if (rqd_num_objs == rqd_tluc_objs)
+      return;
+
+   flags = lgd3d_is_fog_on() != 0;
+   if (rq_pass < 5 && !late) {
+      if (!is_tluc(obj)) {
+         if (!ordered && rq_pass > 0) {
+            order.pass = rq_pass - 1;
+            order.flags = 0;
+            goto have_order;
+         }
+         p_elem = &rqd_queue[rqd_num_objs++];
+         if (rqd_order_reverse && rq_obj_alpha(obj))
+            flags |= RQ_FLAG_ALPHA;
+         goto fill_elem;
+      }
+   }
+
+   p_elem = &rqd_queue[--rqd_tluc_objs];
+   mxs_vector *pos = ObjPosGetLocVector(obj);
+   p_elem->distance2 = mx_dist2_vec(pos, &portal_camera_loc);
+   flags |= RQ_FLAG_ALPHA;
+
+fill_elem:
    p_elem->clut = clut;
-   p_elem->fragment = fragment;
-   p_elem->flags = lgd3d_is_fog_on()? RQ_FLAG_FOG : 0;
+   p_elem->flags = flags;
+   p_elem->type = RQT_OBJECT;
+   p_elem->obj = obj;
+   p_elem->fragment = (ushort) fragment;
+   p_elem->fog_zone = (uchar) portal_fog_zone;
+   p_elem->env_zone = (uchar) portal_env_zone;
+   return;
+
+have_order:
+   if (rqd_order_num == RQ_MAX_ORDER_OBJS)
+      return;
+
+   ordered = TRUE;
+   if (order.pass < RQ_MIN_ORDER) {
+      order.pass = RQ_MIN_ORDER;
+      goto pass_before;
+   }
+   if (order.pass > RQ_MAX_ORDER)
+      order.pass = RQ_MAX_ORDER;
+   else if (order.pass < 0)
+      goto pass_before;
+
+   if (order.pass < rq_pass - 1) {
+      if (rq_pass >= 5) {
+         late = ordered;
+         goto queue_plain;
+      }
+      order.pass = rq_pass - 1;
+   }
+   goto store_order;
+
+pass_before:
+   if (order.pass < rq_pass) {
+      if (rq_pass == 0)
+         goto queue_plain;
+      if (rq_pass >= 5) {
+         late = ordered;
+         goto queue_plain;
+      }
+      order.pass = (rq_pass >= 0) ? rq_pass - 1 : rq_pass;
+   }
+
+store_order:
+   p_list = &rqd_order_list[order.pass - RQ_MIN_ORDER];
+   p_order = &rqd_order_queue[rqd_order_num++];
+   p_order->obj = obj;
+   p_order->clut = clut;
+   p_order->fragment = (ushort) fragment;
+   p_order->fog_zone = (uchar) portal_fog_zone;
+   p_order->env_zone = (uchar) portal_env_zone;
+   p_order->flags = lgd3d_is_fog_on() != 0;
+   if (order.flags & kRenderOrderNoZWrite)
+      p_order->flags |= RQ_FLAG_NO_ZWRITE;
+   p_order->next = NULL;
+   if (!p_list->head)
+      p_list->head = p_order;
+   else
+      p_list->tail->next = p_order;
+   p_list->tail = p_order;
 }
 
 static void rq_queue_water_poly()
 {
-   rqs_elem *p_elem;
+   rqs_elem *p_elem = &rqd_queue[rqd_tluc_objs];
+   BOOL fog = lgd3d_is_fog_on() != 0;
 
-   if ((rqd_tluc_objs != RQ_MAX_OBJS) &&
-       (rqd_queue[rqd_tluc_objs].type == RQT_POLY))
-   {
-      rqd_queue[rqd_tluc_objs].count++;
-      return;
+   if (rqd_tluc_objs != RQ_MAX_OBJS) {
+      if (p_elem->type == RQT_POLY && p_elem->flags == fog
+          && p_elem->fog_zone == portal_fog_zone && p_elem->env_zone == portal_env_zone) {
+         p_elem->count++;
+         return;
+      }
    }
 
-   if (rqd_num_objs == rqd_tluc_objs) {
-      Warning(("rq_queue_water_poly(): Too many objects/polys to queue!\n"));
+   if (rqd_num_objs == rqd_tluc_objs)
       return;
-   }
 
    p_elem = &rqd_queue[--rqd_tluc_objs];
+   p_elem->fog_zone = (uchar) portal_fog_zone;
    p_elem->type = RQT_POLY;
    p_elem->count = 1;
+   p_elem->env_zone = (uchar) portal_env_zone;
+   p_elem->flags = fog;
 }
 
 
@@ -2731,7 +3674,7 @@ static int rq_alpha_compare(const void *elem_i, const void *elem_j)
 {
    rqs_elem *i = (rqs_elem *) elem_i;
    rqs_elem *j = (rqs_elem *) elem_j;
-   return (i->distance2 > j->distance2)? 1 : -1;
+   return (i->distance2 > j->distance2) ? 1 : -1;
 }
 
 
@@ -2756,57 +3699,347 @@ static void qr_sort_alpha_objects()
 }
 
 
+static int rq_alpha_compare_reverse(const void *elem_i, const void *elem_j)
+{
+   rqs_elem *i = (rqs_elem *) elem_i;
+   rqs_elem *j = (rqs_elem *) elem_j;
+   return (i->distance2 > j->distance2) ? -1 : 1;
+}
+
+static void qr_sort_alpha_objects_reverse()
+{
+   if ((RQ_MAX_OBJS - rqd_tluc_objs) < 2)
+      return;
+
+   int i, j;
+   for (i = rqd_tluc_objs; i < RQ_MAX_OBJS; ++i) {
+      if (rqd_queue[i].type != RQT_OBJECT)
+         continue;
+      for (j = i + 1; j < RQ_MAX_OBJS; ++j)
+         if (rqd_queue[j].type != RQT_OBJECT)
+            break;
+      if (j - i > 1)
+         qsort(rqd_queue + i, j - i, sizeof(rqs_elem), rq_alpha_compare_reverse);
+      i = j;
+   }
+}
+
+#define RQ_BLEND_EXTENDED 0x20000
+
+static int rq_blend_modes[] = { 0x1a, 0xa, 6, 0xe, 7, 0xf, 0x26 };
+
+static void rq_set_blend_mode(int mode)
+{
+   if (mode == 0)
+      lgd3d_blend_normal();
+   else
+      lgd3d_blend_multiply(rq_blend_modes[mode] | RQ_BLEND_EXTENDED);
+}
+
+static void rq_obj_offset_from_camera(ObjID obj, mxs_vector *offset)
+{
+   mxs_matrix mat;
+   Position *pos = ObjPosGet(obj);
+   mx_ang2mat(&mat, &pos->fac);
+   mx_sub_vec(offset, &portal_camera_pos.loc.vec, &pos->loc.vec);
+   mx_mat_tmuleq_vec(&mat, offset);
+}
+
+static BOOL rq_decal_behind_plane(const sDetailAttachLinkData *data, const mxs_vector *offset)
+{
+   ulong norm = data->decal_plane_norm;
+   float nx = (short)((norm >> kDecalNormXShift) & kDecalNormXYMask) * kDecalNormScale;
+   float ny = (short)((norm >> kDecalNormYShift) & kDecalNormXYMask) * kDecalNormScale;
+   float nz = (short)((norm & kDecalNormZMask) << kDecalNormZShift) * kDecalNormScale;
+   return offset->y * ny + offset->x * nx + offset->z * nz - data->decal_plane_dist < 0;
+}
+
 // Render all objects placed on the queue this frame.
 // only run if zbuffering is enabled
 
-static void rq_render_queue(void)
+static __forceinline void rq_set_elem_zones(ulong flags, uchar fog_zone, uchar env_zone)
 {
+   if (flags & RQ_FLAG_FOG) {
+      portal_set_fog_zone(fog_zone);
+      lgd3d_set_fog_enable(portal_fog_on);
+   } else
+      lgd3d_set_fog_enable(FALSE);
+   portal_set_env_zone(env_zone);
+}
+
+static __forceinline void rq_apply_alpha_ref(ObjID obj)
+{
+   lgd3d_set_alpha_test_ref(rq_obj_alpha_ref(obj, rq_default_alpha_ref));
+}
+
+static __forceinline void rq_apply_object_state(ObjID obj, ulong flags, int *cur_blend, int *cur_tluc, int *cur_zwrite)
+{
+   int tluc = is_tluc(obj);
+   if (tluc != *cur_tluc) {
+      *cur_tluc = tluc;
+      lgd3d_set_blend(tluc);
+      if (!tluc)
+         lgd3d_set_alpha(1.0);
+   }
+   rq_apply_alpha_ref(obj);
+   int blend = 0;
+   if (tluc)
+      PROPERTY_GET(g_pBlendModeProp, obj, &blend);
+   if (blend != *cur_blend) {
+      *cur_blend = blend;
+      rq_set_blend_mode(blend);
+   }
+   int zwrite = !(flags & RQ_FLAG_NO_ZWRITE);
+   if (zwrite != *cur_zwrite) {
+      *cur_zwrite = zwrite;
+      lgd3d_set_zwrite(zwrite);
+   }
+}
+
+static void rq_render_order_elem(rqs_order_elem *p_order, int *cur_blend, int *cur_tluc, int *cur_zwrite)
+{
+   ObjID attached[RQ_MAX_ATTACHED];
+   sDetailAttachLinkData *attach_data[RQ_MAX_ATTACHED];
+   ObjID behind[RQ_MAX_ATTACHED];
+   mxs_vector offset;
+   int num_attached = RQ_MAX_ATTACHED;
+   int num_behind = 0;
    int i;
-   double old_bias = lgd3d_set_zbias(g_obj_zbias);
 
-   lgd3d_set_zcompare(TRUE);
-   lgd3d_set_zwrite(TRUE);
+   rq_set_elem_zones(p_order->flags, p_order->fog_zone, p_order->env_zone);
 
-   lgd3d_use_linear_table_fog(TRUE);//temp 
-   
-   // We iterate up so the queue can grow as we add objects attached
-   // to mesh objects.
-   for (i = 0; i < rqd_num_objs; ++i) {
-      AssertMsg(rqd_queue[i].type == RQT_OBJECT, "rq_render_queue(): Invalid queue entry!");
-      rq_real_render_call(
-         rqd_queue[i].obj, rqd_queue[i].clut, rqd_queue[i].fragment);
+   ObjGetDetailAttachments(p_order->obj, attached, attach_data, &num_attached);
+   if (num_attached != 0) {
+      rq_obj_offset_from_camera(p_order->obj, &offset);
+      for (i = 0; i < num_attached; ++i) {
+         if (rq_decal_behind_plane(attach_data[i], &offset)) {
+            rq_apply_object_state(attached[i], p_order->flags, cur_blend, cur_tluc, cur_zwrite);
+            rq_real_render_call(attached[i], NULL, 0);
+         } else
+            behind[num_behind++] = attached[i];
+      }
    }
 
-   lgd3d_set_zwrite(FALSE);
+   rq_apply_object_state(p_order->obj, p_order->flags, cur_blend, cur_tluc, cur_zwrite);
+   rq_real_render_call(p_order->obj, p_order->clut, p_order->fragment);
 
+   for (i = 0; i < num_behind; ++i) {
+      rq_apply_object_state(behind[i], p_order->flags, cur_blend, cur_tluc, cur_zwrite);
+      rq_real_render_call(behind[i], NULL, 0);
+   }
+}
+
+static void rq_render_order_range(int first, int last)
+{
+   int tluc = -1;
+   int zwrite = -1;
+   int blend = 0;
+   int level;
+
+   if (first > last)
+      return;
+
+   for (level = first; level <= last; ++level) {
+      rqs_order_elem *p_order;
+      rq_pass = level + RQ_MIN_ORDER;
+      if (rq_pass >= 0)
+         rq_pass++;
+      for (p_order = rqd_order_list[level].head; p_order; p_order = p_order->next)
+         rq_render_order_elem(p_order, &blend, &tluc, &zwrite);
+   }
+
+   if (blend != 0)
+      lgd3d_blend_normal();
+}
+
+static void rq_render_elem(int i)
+{
+   ObjID attached[RQ_MAX_ATTACHED];
+   sDetailAttachLinkData *attach_data[RQ_MAX_ATTACHED];
+   ObjID behind[RQ_MAX_ATTACHED];
+   mxs_vector offset;
+   int num_attached = RQ_MAX_ATTACHED;
+   int num_behind = 0;
+   int j;
+
+   rq_set_elem_zones(rqd_queue[i].flags, rqd_queue[i].fog_zone, rqd_queue[i].env_zone);
+
+   ObjGetDetailAttachments(rqd_queue[i].obj, attached, attach_data, &num_attached);
+   if (num_attached != 0) {
+      rq_obj_offset_from_camera(rqd_queue[i].obj, &offset);
+      for (j = 0; j < num_attached; ++j) {
+         if (rq_decal_behind_plane(attach_data[j], &offset)) {
+            rq_apply_alpha_ref(attached[j]);
+            rq_real_render_call(attached[j], NULL, 0);
+         } else
+            behind[num_behind++] = attached[j];
+      }
+   }
+
+   rq_apply_alpha_ref(rqd_queue[i].obj);
+   rq_real_render_call(rqd_queue[i].obj, rqd_queue[i].clut, rqd_queue[i].fragment);
+
+   for (j = 0; j < num_behind; ++j) {
+      rq_apply_alpha_ref(behind[j]);
+      rq_real_render_call(behind[j], NULL, 0);
+   }
+}
+
+static __forceinline void rq_apply_tluc_blend(ObjID obj, int *cur_blend, int *obj_blend)
+{
+   int blend = 0;
+   PROPERTY_GET(g_pBlendModeProp, obj, &blend);
+   *obj_blend = blend;
+   if (blend != *cur_blend) {
+      *cur_blend = blend;
+      rq_set_blend_mode(blend);
+   }
+}
+
+static void rq_render_tluc_elem(int i, int *cur_blend, int *obj_blend, BOOL reverse)
+{
+   rqs_elem *p_elem = &rqd_queue[i];
+   ObjID attached[RQ_MAX_ATTACHED];
+   sDetailAttachLinkData *attach_data[RQ_MAX_ATTACHED];
+   ObjID behind[RQ_MAX_ATTACHED];
+   mxs_vector offset;
+   int num_attached = RQ_MAX_ATTACHED;
+   int num_behind = 0;
+   int j;
+
+   rq_set_elem_zones(p_elem->flags, p_elem->fog_zone, p_elem->env_zone);
+
+   if (p_elem->type == RQT_OBJECT) {
+      ObjGetDetailAttachments(p_elem->obj, attached, attach_data, &num_attached);
+      if (num_attached != 0) {
+         rq_obj_offset_from_camera(p_elem->obj, &offset);
+         for (j = 0; j < num_attached; ++j) {
+            if (rq_decal_behind_plane(attach_data[j], &offset)) {
+               rq_apply_alpha_ref(attached[j]);
+               rq_apply_tluc_blend(attached[j], cur_blend, obj_blend);
+               rq_real_render_call(attached[j], NULL, 0);
+            } else
+               behind[num_behind++] = attached[j];
+         }
+      }
+
+      rq_apply_alpha_ref(p_elem->obj);
+      rq_apply_tluc_blend(p_elem->obj, cur_blend, obj_blend);
+      rq_real_render_call(p_elem->obj, p_elem->clut, p_elem->fragment);
+
+      for (j = 0; j < num_behind; ++j) {
+         rq_apply_alpha_ref(behind[j]);
+         rq_apply_tluc_blend(behind[j], cur_blend, obj_blend);
+         rq_real_render_call(behind[j], NULL, 0);
+      }
+   } else {
+      lgd3d_set_alpha_test_ref(rq_default_alpha_ref);
+      *obj_blend = 0;
+      if (*cur_blend != 0) {
+         *cur_blend = 0;
+         rq_set_blend_mode(*cur_blend);
+      }
+      portal_render_water_polys(p_elem->count, reverse);
+   }
+}
+
+static void rq_render_queue(void)
+{
+   int i, n, j;
+   int saved_alpha_ref;
+   int cur_blend;
+   int obj_blend;
+   double old_bias = lgd3d_set_zbias(g_obj_zbias_d);
+
+   rq_default_alpha_ref = g_nAlphaTestRef;
+   portal_render_object = rq_queue_object_in_pass;
+   r3_set_polygon_context(0);
+   r3d_do_setup = TRUE;
+
+   lgd3d_set_zcompare(TRUE);
+
+   if (rqd_order_num != 0) {
+      rq_render_order_range(0, -RQ_MIN_ORDER - 1);
+      lgd3d_set_blend(FALSE);
+      lgd3d_set_alpha(1.0);
+      lgd3d_set_alpha_test_ref(rq_default_alpha_ref);
+   }
+
+   lgd3d_set_zwrite(TRUE);
+
+   rq_pass = 0;
+
+   // We iterate up so the queue can grow as we add objects attached
+   // to mesh objects.
+   if (rqd_order_reverse) {
+      n = rqd_num_objs;
+      j = n;
+      for (i = 0; i < n; ++i)
+         if (!(rqd_queue[i].flags & RQ_FLAG_ALPHA))
+            rq_render_elem(i);
+      for (; j < rqd_num_objs; ++j)
+         rq_render_elem(j);
+      for (i = n - 1; i >= 0; --i)
+         if (rqd_queue[i].flags & RQ_FLAG_ALPHA) {
+            rq_render_elem(i);
+            for (; j < rqd_num_objs; ++j)
+               rq_render_elem(j);
+         }
+   } else {
+      for (i = 0; i < rqd_num_objs; ++i)
+         rq_render_elem(i);
+   }
+
+   if (rqd_order_num != 0) {
+      rq_render_order_range(-RQ_MIN_ORDER, RQ_MAX_ORDER - RQ_MIN_ORDER);
+      lgd3d_set_alpha(1.0);
+   }
+
+   rq_pass = 5;
+   lgd3d_set_alpha_test_ref(0);
+   saved_alpha_ref = rq_default_alpha_ref;
+   rq_default_alpha_ref = 0;
+
+   lgd3d_set_zwrite(FALSE);
    lgd3d_set_blend(TRUE);
 
    set_mm_sort(TRUE);
 
-   // wsf: OK, here's something new. portal used to do a topological
-   // sort - supposedly fast, but incorrect sort on ALL objects. Now,
-   // we're hardware only, and rely on zbuffer. No need to sort all
-   // objects anymore - just ones that have alpha. So, we removed the
-   // portal sort, and do our own distance-based sort on alpha
-   // objects: last in list is furthest away, and rendered first.
-   qr_sort_alpha_objects();
-
-   for (i = RQ_MAX_OBJS-1; i >= rqd_tluc_objs; --i) {
-      rqs_elem *p_elem = &rqd_queue[i];
-      if (portal_fog_on)
-         lgd3d_set_fog_enable(!!(p_elem->flags & RQ_FLAG_FOG));
-      if (p_elem->type == RQT_OBJECT)
-         rq_real_render_call(p_elem->obj, p_elem->clut, p_elem->fragment);
-      else {
-         portal_render_water_polys(p_elem->count);
+   cur_blend = 0;
+   obj_blend = 0;
+   if (rqd_order_reverse) {
+      qr_sort_alpha_objects_reverse();
+      i = rqd_tluc_objs;
+      j = i - 1;
+      while (i < RQ_MAX_OBJS) {
+         while (i < RQ_MAX_OBJS && rqd_queue[i].type == RQT_OBJECT) {
+            rq_render_tluc_elem(i, &cur_blend, &obj_blend, TRUE);
+            for (; j >= rqd_tluc_objs; --j)
+               rq_render_tluc_elem(j, &cur_blend, &obj_blend, TRUE);
+            ++i;
+         }
+         if (i >= RQ_MAX_OBJS)
+            break;
+         while (i < RQ_MAX_OBJS && rqd_queue[i].type != RQT_OBJECT) {
+            rq_render_tluc_elem(i, &cur_blend, &obj_blend, TRUE);
+            ++i;
+         }
       }
+   } else {
+      qr_sort_alpha_objects();
+      for (i = RQ_MAX_OBJS-1; i >= rqd_tluc_objs; --i)
+         rq_render_tluc_elem(i, &cur_blend, &obj_blend, FALSE);
    }
 
+   portal_render_object = rq_queue_object;
    set_mm_sort(FALSE);
 
    lgd3d_set_blend(FALSE);
    lgd3d_set_zwrite(TRUE);
    lgd3d_set_alpha(1.0);
+
+   lgd3d_set_alpha_test_ref(saved_alpha_ref);
+   lgd3d_blend_normal();
 
    lgd3d_set_zbias(old_bias);
 
@@ -2874,12 +4107,25 @@ void init_object_rendering(void)
 // We need to clear the visibility array before each frame.
 void rendobj_init_frame(void)
 {
+   if (!bounds_pool) {
+      bounds_pool_size = 0x100;
+      bounds_pool = (obj_bounds *)Malloc(bounds_pool_size * sizeof(obj_bounds));
+      bounds_pool_end = bounds_pool + bounds_pool_size;
+   }
+
+   rqd_order_reverse = FALSE;
+   rq_alpha_obj = OBJ_NULL;
+
+   g_bObjShadowCasters = ObjShadowPropAnyObjs();
+
    if (g_lgd3d && g_zbuffer) {
       // Put objects on queue when they would normally be rendered;
       // instead render them at the end of the frame after all terrain
       // has been rendered.  Objects don't need to be sorted or split- Yay!
       rqd_num_objs = 0;
       rqd_tluc_objs = RQ_MAX_OBJS;
+      rqd_order_num = 0;
+      memset(rqd_order_list, 0, sizeof(rqd_order_list));
       rq_real_render_call=portal_render_object;
       portal_allow_object_splitting = FALSE;
       portal_render_object = rq_queue_object;
@@ -2890,7 +4136,8 @@ void rendobj_init_frame(void)
       // set up for terrain rendering.  No zcompare means
       // we don't have to clear the z buffer.  Also faster on some hw.
       lgd3d_set_zwrite(TRUE);
-      lgd3d_set_zcompare(FALSE);
+      rqd_order_reverse = g_bWRRenderZComp && ((g_lgd3d && g_zbuffer) || r3d_using_g2);
+      lgd3d_set_zcompare(rqd_order_reverse);
    } else {
       // Do the usual thing: split objects to get correct sort order;
       // render them as we come to them.  Don't need any any post terrain
@@ -2930,6 +4177,19 @@ void rendobj_done_frame(void)
 // terminate app
 void rendobj_exit(void)
 {
+   if (md_buffer) {
+      Free(md_buffer);
+      md_buffer = NULL;
+      md_buffer_size = 0;
+   }
+   if (bounds_pool)
+      Free(bounds_pool);
+   bounds_pool_overflow = 0;
+   bounds_pool_used = 0;
+   bounds_pool_live = 0;
+   bounds_pool_size = 0;
+   bounds_pool = NULL;
+   bounds_pool_end = NULL;
 #if defined(NEW_NETWORK_ENABLED) && defined(NAME_SUPPORT)
    SafeRelease(g_pObjNet);
 #endif

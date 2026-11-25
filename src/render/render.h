@@ -10,6 +10,8 @@
 #include <comtools.h>
 
 EXTERN void RendererInit(void);
+EXTERN float g_fModelLodDistFactor2;
+EXTERN BOOL g_bModelLodForceLow;
 EXTERN void RendererTerm(void); 
 
 EXTERN void RendererReset(void); 
@@ -17,6 +19,8 @@ EXTERN void RendererPalChange(void);
 
 EXTERN void RendererDBMessage(ulong msg, IUnknown* file) ;
 EXTERN void SetZNearFar(double z_near, double z_far);
+EXTERN double znear;
+EXTERN double zfar;
 
 enum eSkyModes 
 {

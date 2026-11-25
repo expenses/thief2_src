@@ -1,5 +1,11 @@
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+#include <lg_file.h>
 #include <kbcook.h>
 #include <kbcntry.h>
+#include <memall.h>
 
 #define ASCII(x) ((ushort)((x)|CNV_CTRL|CNV_ALT))
 #define ALPHA(x) (ASCII(x)|CNV_CAPS)
@@ -8,13 +14,212 @@
 short *kbd_country_tab[];
 
 //global for which country installed
-uchar kbd_country = KBC_US;
+uint kbd_country = KBC_US;
+
+typedef struct sKbLayout
+{
+   uint id;
+   int count;
+   ushort *tab;
+   struct sKbLayout *next;
+} sKbLayout;
+
+static sKbLayout *kb_layouts = NULL;
+
+static void kb_layout_make_delta(sKbLayout *layout);
+
+static bool kb_parse_key(char **ppText, ushort *pOut)
+{
+   char *p = *ppText;
+   char c;
+
+   while (*p && iswspace(*p))
+      p++;
+   c = *p++;
+   if (c != '(')
+      return FALSE;
+   while (*p && iswspace(*p))
+      p++;
+   if (*p == '\'')
+   {
+      p++;
+      c = *p++;
+      if (c == '\\')
+         *pOut = (uchar)*p++;
+      else
+         *pOut = (uchar)c;
+      c = *p++;
+      if (c != '\'')
+         return FALSE;
+   }
+   else
+      *pOut = (ushort)strtoul(p, &p, 0);
+   while (*p && iswspace(*p))
+      p++;
+   c = *p++;
+   if (c != ')')
+      return FALSE;
+   *ppText = p;
+   return TRUE;
+}
+
+static sKbLayout *kb_load_layout(uint id)
+{
+   char name[_MAX_PATH];
+   ushort tab[KB_CNV_TBLSIZE*4];
+   int count = 0;
+   char *text = NULL;
+   char *p;
+   LGFILE *f;
+   size_t size;
+
+   sprintf(name, "kbd_%08x.ini", id);
+   f = lg_fopen(name, "rb");
+   if (f == NULL)
+      return NULL;
+   fseek(f->fp, 0, SEEK_END);
+   size = ftell(f->fp);
+   fseek(f->fp, 0, SEEK_SET);
+   if (size != 0)
+   {
+      text = (char *)Malloc(size + 4);
+      if (fread(text, 1, size, f->fp) != size)
+      {
+         Free(text);
+         text = NULL;
+      }
+      else
+      {
+         text[size] = '\0';
+         text[size + 1] = '\0';
+         text[size + 2] = '\0';
+         text[size + 3] = '\0';
+      }
+   }
+   lg_fclose(f);
+
+   if (text && *text)
+   {
+      p = text;
+      do
+      {
+         char *line, *end, *comma, *cur;
+
+         while (*p && iswspace(*p))
+            p++;
+         line = p;
+         if (*p == ';' || *p == '#')
+         {
+            while (*p && *p != '\r' && *p != '\n')
+               p++;
+            while (*p == '\r' || *p == '\n')
+               p++;
+            continue;
+         }
+         end = p;
+         while (*end && *end != '\r' && *end != '\n')
+            end++;
+         p = end;
+         while (*p == '\r' || *p == '\n')
+            p++;
+         *end = '\0';
+         cur = line;
+         comma = strchr(line, ',');
+         if (comma)
+         {
+            ulong scan;
+            ushort key[3];
+            int i;
+
+            *comma = '\0';
+            scan = strtoul(line, &cur, 0);
+            *comma = ',';
+            if (scan < KB_CNV_TBLSIZE && *cur)
+            {
+               for (i = 0; i < 3; i++)
+               {
+                  while (*cur && iswspace(*cur))
+                     cur++;
+                  if (*cur != ',')
+                     break;
+                  cur++;
+                  while (*cur && iswspace(*cur))
+                     cur++;
+                  if (!*cur)
+                     break;
+                  if (!strncmp(cur, "ASCII", 5))
+                  {
+                     cur += 5;
+                     if (!kb_parse_key(&cur, &key[i]))
+                        break;
+                     key[i] |= CNV_CTRL | CNV_ALT;
+                  }
+                  else if (!strncmp(cur, "ALPHA", 5))
+                  {
+                     cur += 5;
+                     if (!kb_parse_key(&cur, &key[i]))
+                        break;
+                     key[i] |= CNV_CTRL | CNV_ALT | CNV_CAPS;
+                  }
+                  else if (!strncmp(cur, "SPECIAL", 7))
+                  {
+                     cur += 7;
+                     if (!kb_parse_key(&cur, &key[i]))
+                        break;
+                     key[i] |= CNV_SPECIAL | CNV_CTRL | CNV_ALT | CNV_SHIFT;
+                  }
+                  else
+                     key[i] = (ushort)strtoul(cur, &cur, 0);
+               }
+               if (i == 3)
+               {
+                  tab[count*4] = (ushort)scan;
+                  tab[count*4+1] = key[0];
+                  tab[count*4+2] = key[1];
+                  tab[count*4+3] = key[2];
+                  count++;
+               }
+            }
+         }
+      } while (*p);
+
+      if (count != 0)
+      {
+         sKbLayout *layout = (sKbLayout *)Malloc(sizeof(sKbLayout));
+         layout->id = id;
+         layout->count = count;
+         layout->tab = (ushort *)Malloc(count * 8);
+         memcpy(layout->tab, tab, count * 8);
+         layout->next = NULL;
+         kb_layout_make_delta(layout);
+         return layout;
+      }
+   }
+   return NULL;
+}
+
+sKbLayout *kb_find_layout(uint id)
+{
+   sKbLayout *layout;
+
+   for (layout = kb_layouts; layout; layout = layout->next)
+      if (layout->id == id)
+         return layout;
+   layout = kb_load_layout(id);
+   if (layout != NULL)
+   {
+      layout->next = kb_layouts;
+      kb_layouts = layout;
+      return layout;
+   }
+   return NULL;
+}
 
 // turn tables into delta tables
 static void kb_make_delta(void)
 {
    int i,scan,len;
-   uchar cn;
+   uint cn;
    short *c;
    ushort a;
 
@@ -36,10 +241,28 @@ static void kb_make_delta(void)
    }
 }
 
+static void kb_layout_make_delta(sKbLayout *layout)
+{
+   int i,scan;
+   short *c = (short *)layout->tab;
+   ushort a;
+
+   for (i=0;i<layout->count;++i) {
+      scan = *c;
+      a = *(++c);
+      *c = a - kb_cnv_table[scan][0];
+      a = *(++c);
+      *c = a - kb_cnv_table[scan][1];
+      a = *(++c);
+      *c = a - kb_cnv_table[scan][2];
+      ++c;
+   }
+}
+
 // install a new keyboard
 // returns TRUE if successful,
 // FALSE if not
-bool kb_set_country(uchar country)
+bool kb_set_country(uint country)
 {
    int i;
    int scan;
@@ -54,20 +277,26 @@ bool kb_set_country(uchar country)
    }
 
    if (country == kbd_country) return TRUE;
-   // last entry
-   if (country >= KBC_CNTRY) return FALSE;
+
+   if (country >= KBC_CNTRY) {
+      sKbLayout *layout = kb_find_layout(country);
+      if (layout == NULL) return FALSE;
+      c = (short *)layout->tab;
+      len = layout->count;
+   } else {
+      c = kbd_country_tab[country];
+      len = ((int)kbd_country_tab[country+1] - (int)c)/8;
+   }
 
    //apply reverse delta if not US
    if (kbd_country != KBC_US) {
-      c = kbd_country_tab[kbd_country];
-      len = ((int)kbd_country_tab[kbd_country+1] - (int)c)/8;
-
+      short *r = c;
       for (i=0;i<len;++i) {
-         scan = *c;
-         kb_cnv_table[scan][0] -= *(++c);
-         kb_cnv_table[scan][1] -= *(++c);
-         kb_cnv_table[scan][2] -= *(++c);
-         ++c;
+         scan = *r;
+         kb_cnv_table[scan][0] -= *(++r);
+         kb_cnv_table[scan][1] -= *(++r);
+         kb_cnv_table[scan][2] -= *(++r);
+         ++r;
       }
    }
 
@@ -77,9 +306,6 @@ bool kb_set_country(uchar country)
    if (country == KBC_US) return TRUE;
 
    //apply foreign delta table
-   c = kbd_country_tab[country];
-   len = ((int)kbd_country_tab[country+1] - (int)c)/8;
-
    for (i=0;i<len;++i) {
       scan = *c;
       kb_cnv_table[scan][0] += *(++c);

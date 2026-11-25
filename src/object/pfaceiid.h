@@ -104,6 +104,12 @@ DEFINE_LG_GUID(IID_ITweqLockStateProperty, 0x181);
 
 DEFINE_LG_GUID(IID_IJointPosProperty, 0x80);
 DEFINE_LG_GUID(IID_IBitmapWorldspaceProperty, 0x430);
+DEFINE_LG_GUID(IID_IRoomRendProperty, 0xcb);
+DEFINE_LG_GUID(IID_IDiffRemovePropProperty, 0x199);
+DEFINE_LG_GUID(IID_ILightBasedAlphaProperty, 0x1901);
+DEFINE_LG_GUID(IID_ICamOverlayProperty, 0x431);
+DEFINE_LG_GUID(IID_IDistAlphaProperty, 0x432);
+DEFINE_LG_GUID(IID_IModelLodProperty, 0x433);
 DEFINE_LG_GUID(IID_IScriptProperty, 0xe1);
 
 DEFINE_LG_GUID(IID_IKeyInfoProperty, 0xf5);

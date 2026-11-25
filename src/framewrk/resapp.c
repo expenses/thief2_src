@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/framewrk/resapp.c,v 1.21 2000/02/19 13:16:31 toml Exp $
 
 #include <lg.h>
@@ -19,6 +18,9 @@
 #include <resguid.h>
 #include <init.h>
 
+EXTERN void SubtitlesInit(void);
+EXTERN void SubtitlesTerm(void);
+
 // namedres stuff:
 #include <storeapi.h>
 #include <resapi.h>
@@ -29,12 +31,17 @@
 #include <sndrstyp.h>
 #include <fonrstyp.h>
 #include <mdlrstyp.h>
+#include <binrstyp.h>
 
 #include <mprintf.h>
 #include <memall.h>
-#include <dbmem.h>   // must be last header! 
+#include <dbmem.h>   // must be last header!
+
+void MtlConfigInit(void); 
+void ResPcxInit(void);
 
 ISearchPath *gContextPath = NULL;
+BOOL g_bImageTypePrio;
 
 //////////////////////////////////////////////////////////////
 // INIT FUNC
@@ -45,9 +52,12 @@ static void register_res_types()
    IResMan * pResMan = AppGetObj(IResMan);
    IResType *pResType;
 
+   g_bImageTypePrio = !config_is_defined("legacy_image_type_prio");
    pResType = MakePaletteResourceType();
    IResMan_RegisterResType(pResMan, pResType);
    SafeRelease(pResType);
+   MtlConfigInit();
+   ResPcxInit();
    pResType = MakeImageResourceType();
    IResMan_RegisterResType(pResMan, pResType);
    SafeRelease(pResType);
@@ -63,19 +73,27 @@ static void register_res_types()
    pResType = MakeModelResourceType();
    IResMan_RegisterResType(pResMan, pResType);
    SafeRelease(pResType);   
+   pResType = MakeSubtitleResourceType();
+   IResMan_RegisterResType(pResMan, pResType);
+   SafeRelease(pResType);
+   pResType = MakeRawTextResourceType();
+   IResMan_RegisterResType(pResMan, pResType);
+   SafeRelease(pResType);
 }
 
 
 #define LRES_SIZE 256
 
-void InitAppData();
+EXTERN void InitAppData();
 
 #pragma off(unreferenced)
 static STDMETHODIMP InitFunc(IUnknown* goof)
 {
    char path[256]; 
    int mem;
+   int cnt;
    IResMan *pResMan;
+   Datapath *pMod;
 
    // Prep the original resource system:
    ResAddPath(".\\data");
@@ -85,7 +103,8 @@ static STDMETHODIMP InitFunc(IUnknown* goof)
    else
       path[0] = '\0';
 
-   if (config_get_int("mem_cap",&mem))
+   cnt = 1;
+   if (config_get_value("mem_cap", CONFIG_INT_TYPE, &mem, &cnt) && cnt > 0)
       ResMemSetCap(mem*1024*1024); // units of megs
 
    // Then prep the new resource system:
@@ -94,7 +113,32 @@ static STDMETHODIMP InitFunc(IUnknown* goof)
 
    //
    // Set up the variant path for language 
-   if (config_get_raw("language",path,sizeof(path)))
+   if (config_get_raw("fm_language",path,sizeof(path)))
+   {
+      char lang[80]; 
+      char extra[80] = ""; 
+      ISearchPath* vpath = NULL; 
+      char buf[sizeof(path)+sizeof(lang)+sizeof(extra)+4]; 
+
+      if (config_get_raw("language",lang,sizeof(lang)))
+      {
+         BOOL forced = config_is_nonzero("fm_language_forced");
+         config_get_raw("variant_path",extra,sizeof(extra));
+         if (forced)
+            sprintf(buf,"%s;%s;%s;.",path,lang,extra); 
+         else
+            sprintf(buf,"%s;%s;%s;.",lang,path,extra); 
+      }
+      else
+      {
+         config_get_raw("variant_path",extra,sizeof(extra));
+         sprintf(buf,"%s;%s;.",path,extra); 
+      }
+      vpath = IResMan_NewSearchPath(pResMan,buf);
+      IResMan_SetDefaultVariants(pResMan,vpath); 
+      SafeRelease(vpath); 
+   }
+   else if (config_get_raw("language",path,sizeof(path)))
    {
       char extra[80] = ""; 
       ISearchPath* vpath = NULL; 
@@ -107,25 +151,33 @@ static STDMETHODIMP InitFunc(IUnknown* goof)
       SafeRelease(vpath); 
    }
 
-   gContextPath = IResMan_NewSearchPath(pResMan, "");
+   gContextPath = IResMan_NewSearchPath(pResMan, NULL);
+
+   pMod = g_pModDatapath;
+   if (pMod && pMod->numDatapaths)
+   {
+      int i;
+      for (i = 0; i < pMod->numDatapaths; i++)
+         ISearchPath_AddPath(gContextPath, pMod->datapath[i]);
+   }
 
    // PATCH, add a patch path
    {
       char install[80] = "."; 
       config_get_raw("install_path",install,sizeof(install));
-      sprintf(path,"%s\\patch",install); 
+      sprintf(path,"%s\\patch",install[0] ? install : "."); 
       ISearchPath_AddPath(gContextPath, path);
    }
 
    ISearchPath_AddPath(gContextPath,"."); 
 
-   if (path[0])
-      ISearchPath_AddPath(gContextPath, path);
-
    // This is picked up from the ResName system; 
    // we might consider changing the name:
-   if (config_get_raw("resname_base", path, sizeof(path)))
-      ISearchPath_AddPath(gContextPath, path);
+   {
+      char resbase[0x2000];
+      if (config_get_raw("resname_base", resbase, sizeof(resbase)))
+         ISearchPath_AddPath(gContextPath, resbase);
+   }
 
    // With this in place, you generally shouldn't need to get at
    // gContextPath directly, unless you're doing something really fancy...
@@ -147,6 +199,8 @@ static STDMETHODIMP InitFunc(IUnknown* goof)
 
    InitAppData();
 
+   SubtitlesInit();
+
    return kNoError;
 }
 #pragma on(unreferenced)
@@ -159,6 +213,8 @@ static STDMETHODIMP InitFunc(IUnknown* goof)
 #pragma off(unreferenced)
 STDMETHODIMP ShutdownFunc(IUnknown* goof)
 {
+   SubtitlesTerm();
+
    SafeRelease(gContextPath);
 
    if (config_is_defined("report_resource_stats")) {

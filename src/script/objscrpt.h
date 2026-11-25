@@ -16,6 +16,15 @@
 // Object services
 //
 
+enum RelTransformType
+{
+   RelObject,
+   RelJoint,
+   RelVHot,
+   RelSubObject,
+   RelSubPhysModel
+};
+
 DECLARE_SCRIPT_SERVICE(Object, 0xdf)
 {
    // Start creating an object.  If you are going to put initial properties
@@ -66,6 +75,72 @@ DECLARE_SCRIPT_SERVICE(Object, 0xdf)
 
    // useful to know for an object
    STDMETHOD_(boolean, RenderedThisFrame)(object scr_obj) PURE;
+
+   STDMETHOD_(vector,ObjectToWorld)(object obj, const vector ref obj_pos) PURE;
+
+   STDMETHOD_(vector,WorldToObject)(object obj, const vector ref world_pos) PURE;
+
+   STDMETHOD_(boolean,CalcRelTransform)(object parent_obj, object child_obj, vector ref rel_pos, vector ref rel_facing, int rel_type, int sub_or_vhot_or_joint) PURE;
+
+   STDMETHOD_(object, Archetype)(object scr_obj) PURE;
+};
+
+DECLARE_SCRIPT_SERVICE(ObjectT1, 0xdf)
+{
+   // Start creating an object.  If you are going to put initial properties
+   // on the object, you should BeginCreate it, then put the properties on, 
+   // then EndCreate it. 
+   STDMETHOD_(object,BeginCreate)(object archetype_or_clone) PURE;   
+
+   // Finish creating the object
+   STDMETHOD(EndCreate)(object obj) PURE;
+
+   // Create a simple object.  Just like BeginCreate followed by EndCreate
+   STDMETHOD_(object,Create)(object archetype_or_clone) PURE; 
+
+   // Destroy an object 
+   STDMETHOD(Destroy)(object obj) PURE; 
+
+   // Check to see if an object exists
+   STDMETHOD_(boolean,Exists)(object obj) PURE; 
+
+   // Object naming
+   STDMETHOD(SetName)(object obj, const char* name) PURE; 
+   STDMETHOD_(string,GetName)(object obj) PURE;
+   STDMETHOD_(object,Named)(const char* name) PURE; 
+
+   // Metaproperties & inheritance
+   STDMETHOD(AddMetaProperty)(object obj, object metaprop) PURE; 
+   STDMETHOD(RemoveMetaProperty)(object obj, object metaprop) PURE; 
+   STDMETHOD_(boolean,HasMetaProperty)(object obj, object metaprop) PURE; 
+
+   STDMETHOD_(boolean,InheritsFrom)(object obj, object archetype_or_metaprop) PURE; 
+
+   // Transience, i.e. whether the object is saved to disk
+   STDMETHOD_(boolean,IsTransient)(object obj) PURE; 
+   STDMETHOD(SetTransience)(object obj, boolean is_transient) PURE; 
+
+   // Object Position
+   STDMETHOD_(vector,Position)(object obj) PURE; 
+   STDMETHOD_(vector,Facing)(object obj) PURE; 
+   STDMETHOD(Teleport)(object obj, const vector ref position, const vector ref facing, object ref_frame = 0) PURE;
+
+   // Object Searching
+
+   // Add/remove metaproperty to multiple targets
+   STDMETHOD_(integer, AddMetaPropertyToMany)(object metaprop, const string ref ToSet) PURE;
+   STDMETHOD_(integer, RemoveMetaPropertyFromMany)(object metaprop, const string ref ToSet) PURE;
+
+   // useful to know for an object
+   STDMETHOD_(boolean, RenderedThisFrame)(object scr_obj) PURE;
+
+   STDMETHOD_(vector,ObjectToWorld)(object obj, const vector ref obj_pos) PURE;
+
+   STDMETHOD_(vector,WorldToObject)(object obj, const vector ref world_pos) PURE;
+
+   STDMETHOD_(boolean,CalcRelTransform)(object parent_obj, object child_obj, vector ref rel_pos, vector ref rel_facing, int rel_type, int sub_or_vhot_or_joint) PURE;
+
+   STDMETHOD_(object, Archetype)(object scr_obj) PURE;
 };
 
 #ifdef SCRIPT

@@ -31,6 +31,9 @@
 
 #include <wdispdd.h>
 #include <wddmode.h>
+#include <d3d.h>
+#include <lgd3d.h>
+#include <config.h>
 
 #ifdef MONO_SPEW
 #define put_mono(c) (*((uchar *)0xb0078)) = (c)
@@ -102,7 +105,7 @@ BOOL cDDModeOpsBase::DoSetPalette(LOGPALETTE & logicalPalette, unsigned uStart, 
 
 ///////////////////////////////////////
 
-void cDDModeOpsBase::GetSurfaces(IDirectDrawSurface4 ** ppPrimarySurface,
+__declspec(noinline) void cDDModeOpsBase::GetSurfaces(IDirectDrawSurface4 ** ppPrimarySurface,
                                  IDirectDrawSurface4 ** ppSecondarySurface)
 
 {
@@ -119,7 +122,7 @@ void cDDModeOpsBase::GetSurfaces(IDirectDrawSurface4 ** ppPrimarySurface,
     
     if (ppSecondarySurface)
     {
-        if (m_pSecondarySurface && m_bFlip)
+        if (m_pSecondarySurface && (m_bFlip || m_nBackBuffers))
         {
             *ppSecondarySurface = m_pSecondarySurface;
             m_pSecondarySurface->AddRef();
@@ -180,7 +183,7 @@ void cDDModeOpsBase::SetModeInfoFromSurfaceDesc(const DDSURFACEDESC2 & renderTar
         m_ModeInfoEx.height = pReturnModeInfo->h = (short) renderTargetDesc.dwHeight;
     }
 
-    m_ModeInfoEx.rowBytes  = pReturnModeInfo->rowBytes = renderTargetDesc.lPitch;
+    m_ModeInfoEx.rowBytes  = pReturnModeInfo->rowBytes;
 
     m_ModeInfoEx.depth     = renderTargetDesc.ddpfPixelFormat.dwRGBBitCount;
     m_ModeInfoEx.mode      = 0;
@@ -216,7 +219,7 @@ BOOL cDDModeOpsBase::WipeSurface(IDirectDrawSurface4 *pdds)
     {
         BEGIN_DEBUG_MSG_EX1(VERBOSE, "WipeSurface(0x%lx)", pdds);
 
-        DDSURFACEDESC2 surfaceDesc;
+        DDSURFACEDESC2 surfaceDesc = { 0 };
         surfaceDesc.dwSize = sizeof(surfaceDesc);
         HRESULT result = pdds->Lock(NULL, &surfaceDesc, DDLOCK_SURFACEMEMORYPTR | DDLOCK_WAIT, NULL);
         DebugMsgIfErr("WipeSurface Lock failed.", result);
@@ -242,18 +245,22 @@ BOOL cDDModeOpsBase::WipeSurface(IDirectDrawSurface4 *pdds)
 
 BOOL cDDModeOpsBase::DoSetGamma(double gamma)
 {
-    IDirectDrawGammaControl * pGammaControl = NULL;
+    IDirectDrawGammaControl * pGammaControl;
 
-    if (m_pPrimarySurface->QueryInterface(IID_IDirectDrawGammaControl, (void **)&pGammaControl) < 0)
-        return FALSE;
+    if (m_pPrimarySurface->QueryInterface(IID_IDirectDrawGammaControl, (void **)&pGammaControl) >= 0)
+    {
+        DDGAMMARAMP ramp;
+        for (int i = 0; i < 256; i++)
+        {
+            WORD val = (WORD)(pow(i / 255.0, gamma) * 65535.0);
+            ramp.red[i] = ramp.green[i] = ramp.blue[i] = val;
+        }
 
-    DDGAMMARAMP ramp;
-    for (int i = 0; i < 256; i++)
-        ramp.red[i] = ramp.green[i] = ramp.blue[i] = (WORD)(pow(i * (1.0 / 255.0), gamma) * 65535.0);
-
-    HRESULT result = pGammaControl->SetGammaRamp(0, &ramp);
-    SafeRelease(pGammaControl);
-    return (result >= 0);
+        HRESULT result = pGammaControl->SetGammaRamp(0, &ramp);
+        SafeRelease(pGammaControl);
+        return (result >= 0);
+    }
+    return FALSE;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -288,14 +295,13 @@ BOOL cDirectDDModeOps::StartMode(const sGrModeInfo & modeInfo,
 
     // Release the previous mode, if any
     DebugMsgEx(SETMODE, "Release previous surfaces, if any,,,");
+    m_nBackBuffers = 0;
     SafeRelease(m_pPrimarySurface);          // Sets m_pPrimarySurface to null
     SafeRelease(m_pSecondarySurface);
 
-    DDSURFACEDESC2 surfaceDesc;
-    memset(&surfaceDesc, 0, sizeof(surfaceDesc));
+    DDSURFACEDESC2 surfaceDesc = { 0 };
     surfaceDesc.dwSize = sizeof(surfaceDesc);
 
-#ifndef SHIP
     m_bHIW = (m_pDisplayDevice->GetCreateFlags() & kDispAttempt3D) && (m_pDisplayDevice->GetCreateFlags() & kDispAttemptFlippable)
              && (GetCoopFlags() & DDSCL_NORMAL);
     if (m_bHIW)
@@ -316,19 +322,9 @@ BOOL cDirectDDModeOps::StartMode(const sGrModeInfo & modeInfo,
             DebugMsgIfErr("DoSetMode: CreateClipper", result);
             return FALSE;
         }
-        result = piClipper->SetHWnd(0, m_pOuter->GetMainWnd());
-        if (result != DD_OK)
-        {
-            DebugMsgIfErr("DoSetMode: SetHWnd", result);
-            return FALSE;
-        }
-        result = m_pPrimarySurface->SetClipper(piClipper);
-        if (result != DD_OK)
-        {
-            DebugMsgIfErr("DoSetMode: SetClipper", result);
-            return FALSE;
-        }
-        SafeRelease(piClipper);
+        piClipper->SetHWnd(0, m_pOuter->GetMainWnd());
+        m_pPrimarySurface->SetClipper(piClipper);
+        piClipper->Release();
 
         surfaceDesc.dwFlags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH;
         surfaceDesc.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE;
@@ -342,20 +338,6 @@ BOOL cDirectDDModeOps::StartMode(const sGrModeInfo & modeInfo,
         }
 
         RestoreSurfaces();
-        result = m_pPrimarySurface->Lock(NULL, &surfaceDesc, DDLOCK_SURFACEMEMORYPTR | DDLOCK_WAIT, NULL);
-        DebugMsgIfErr("StartMode: DirectDrawSurface->Lock", result);
-        if (result == DDERR_SURFACELOST)
-        {
-            RestoreSurfaces();
-            result = m_pPrimarySurface->Lock(NULL, &surfaceDesc, DDLOCK_SURFACEMEMORYPTR | DDLOCK_WAIT, NULL);
-        }
-        if (result != DD_OK)
-        {
-#line 386
-            CriticalMsg1("Failed to lock primary DirectDraw surface (%s)", WhatDDError(result));
-            return FALSE;
-        }
-        m_pPrimarySurface->Unlock(NULL);
 
         m_PrimaryDesc.dwSize = sizeof(m_PrimaryDesc);
         result = m_pPrimarySurface->GetSurfaceDesc(&m_PrimaryDesc);
@@ -378,7 +360,6 @@ BOOL cDirectDDModeOps::StartMode(const sGrModeInfo & modeInfo,
         pReturnModeInfo->vbase2 = NULL;
         return TRUE;
     }
-#endif
 
     // If we're not running in a window, set the screen display mode
     if (!(GetCoopFlags() & DDSCL_NORMAL))
@@ -478,7 +459,7 @@ BOOL cDirectDDModeOps::StartMode(const sGrModeInfo & modeInfo,
         m_pPrimarySurface->Unlock(NULL);
 
     // Get the back buffer, if any.  Store pointer in secondary surface
-    DDSCAPS2 ddsCaps;
+    DDSCAPS2 ddsCaps = { 0 };
     ddsCaps.dwCaps = DDSCAPS_BACKBUFFER;
     result = m_pPrimarySurface->GetAttachedSurface(&ddsCaps, &m_pSecondarySurface);
 
@@ -510,10 +491,13 @@ BOOL cDirectDDModeOps::StartMode(const sGrModeInfo & modeInfo,
         }
 
         DebugMsgDesc(m_SecondaryDesc);
-        m_bFlip = TRUE;
+        m_bFlip = (m_nBackBuffers == 0);
     }
     else
+    {
+        memset(&m_SecondaryDesc, 0, sizeof(m_SecondaryDesc));
         m_bFlip = FALSE;
+    }
 
     SetModeInfoFromSurfaceDesc((!m_pSecondarySurface) ? m_PrimaryDesc : m_SecondaryDesc,
                                (flags & kGrSetWindowed) ? (kGrModeIsWindowed | kGrModeIsDirect) : kGrModeIsDirect,
@@ -536,6 +520,39 @@ BOOL cDirectDDModeOps::StartMode(const sGrModeInfo & modeInfo,
 
     return TRUE;
     END_DEBUG;
+}
+
+static void FillSurfaceRect(LPDIRECTDRAWSURFACE4 pSurface, int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0)
+        return;
+
+    DDBLTFX fx = { 0 };
+    fx.dwSize = sizeof(fx);
+    fx.dwFillColor = 0;
+
+    RECT rect;
+    rect.left = x;
+    rect.top = y;
+    rect.right = x + w;
+    rect.bottom = y + h;
+    pSurface->Blt(&rect, NULL, NULL, DDBLT_COLORFILL | DDBLT_ASYNC, &fx);
+}
+
+static void ClearSurface(LPDIRECTDRAWSURFACE4 pSurface, HWND hWnd)
+{
+    if (!pSurface)
+        return;
+
+    DDSURFACEDESC2 desc = { 0 };
+    desc.dwSize = sizeof(desc);
+    if (pSurface->GetSurfaceDesc(&desc) != DD_OK)
+        return;
+
+    POINT origin = { 0, 0 };
+    if (hWnd)
+        ClientToScreen(hWnd, &origin);
+    FillSurfaceRect(pSurface, origin.x, origin.y, desc.dwWidth, desc.dwHeight);
 }
 
 static void lock_bitmap_from_surface(grs_bitmap *bm, LPDIRECTDRAWSURFACE4 surf)
@@ -622,118 +639,43 @@ void cDirectDDModeOps::PauseBlit(LPDIRECTDRAWSURFACE4 pDest,LPDIRECTDRAWSURFACE4
 BOOL cDirectDDModeOps::DoSetFlip(int bFlip)
 {
     int count = m_pDisplayDevice->BreakLock();
-#ifndef SHIP
     if (m_bHIW)
         m_bFlip = TRUE;
     else
-#endif
-        m_bFlip = bFlip && m_pSecondarySurface != NULL;
+        m_bFlip = bFlip && m_pSecondarySurface != NULL && !m_nBackBuffers;
     m_pDisplayDevice->RestoreLock(count);
-    return m_bFlip;
+    return bFlip;
 }
 
 ///////////////////////////////////////
 
+// shared by the direct and fixed mode operations
+static BOOL g_bFixedRestored;
+
 BOOL cDirectDDModeOps::OnTaskSwitch(BOOL bActive)
 {
-    static BOOL bAppActive = TRUE;
-    static BOOL bSurfaceLost = FALSE;
-
-    // Jacobson, 3/4/96.
-    // Ok, here is where we copy the current contents of the screen into
-    // a temporarily allocated back buffer DirectDraw surface.
-
-    BEGIN_DEBUG_MSG1("cDirectDDModeOps::OnTaskSwitch(%d)", !!bActive);
-
-    // Check for deactivation request (and that we're in a deactivated state)
-    if (bActive == FALSE)
+    if (!bActive)
     {
-        if (!bAppActive)
-            return FALSE;
-
-        bAppActive = FALSE;
-
-#ifdef PAUSE_BLIT
-        RestoreSurfaces();
-
-        // If the current visible or back buffer surface is lost, we're totally hosed.
-        // The contents are therefore lost and we can't do anything.
-        // In this case, we'll barf a warning and tell the app to repaint when we regain focus.
-        if (m_pPrimarySurface->IsLost())
-        {
-            bSurfaceLost = TRUE;
-            Warning(("Activation error: primary surface is lost!\n"));
-        }
-        if (m_pSecondarySurface&&m_pSecondarySurface->IsLost()) {
-            bSurfaceLost = TRUE;
-            Warning(("Activation error: secondary (back buffer) surface is lost!\n"));
-        }
-
-        if (bSurfaceLost)
-            return FALSE;
-
-        // Create a new offscreen DirectDraw surface to copy the curent
-        // contents of the visible surface into.
-        memset(&m_PauseDesc, 0, sizeof(m_PauseDesc));
-        m_PauseDesc.dwSize   = sizeof(m_PauseDesc);
-        m_PauseDesc.dwFlags  = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH;
-        m_PauseDesc.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY;
-        m_PauseDesc.dwWidth  = m_PrimaryDesc.dwWidth;
-        m_PauseDesc.dwHeight = m_PrimaryDesc.dwHeight;
-
-        HRESULT result = GetDD()->CreateSurface(&m_PauseDesc, &m_pPauseSurface, NULL);
-        DebugMsgIfErr("CreateSurface (pause surface)", result);
-
-        // Now that we've got a buffer, copy the contents of the visible
-        // buffer into it.
-        if (result == DD_OK)
-        PauseBlit(m_pPauseSurface, m_pPrimarySurface);
-        if (m_pSecondarySurface) 
-        {
-            result = GetDD()->CreateSurface(&m_PauseDesc, &m_pPauseSurface2, NULL);
-            DebugMsgIfErr("CreateSurface (pause surface 2)", result);
-
-            // Now that we've got a buffer, copy the contents of the visible
-            // buffer into it.
-            if (result == DD_OK)
-            PauseBlit(m_pPauseSurface2, m_pSecondarySurface);
-        }
-#endif
+        BOOL bResult = FALSE;
+        if (g_bFixedRestored != bResult)
+            g_bFixedRestored = bResult;
+        return bResult;
     }
-    else
+    if (!g_bFixedRestored)
     {
-        if (bAppActive)
-            return FALSE;
-
-        bAppActive = TRUE;
-
+        g_bFixedRestored = TRUE;
         RestoreSurfaces();
-
-#ifdef PAUSE_BLIT
-        if (bSurfaceLost) {
-            bSurfaceLost = FALSE;
-            return TRUE;
-        }
-
-        if (m_pPauseSurface==NULL)
-            return TRUE;
-
-        PauseBlit(m_pPrimarySurface, m_pPauseSurface);
-        SafeRelease(m_pPauseSurface);
-        if (m_pSecondarySurface) {
-            if (m_pPauseSurface2 == NULL)
-                return TRUE;
-
-            PauseBlit(m_pSecondarySurface, m_pPauseSurface2);
-            SafeRelease(m_pPauseSurface2);
-        }
-#else
         return TRUE;
-#endif
     }
-
     return FALSE;
-    END_DEBUG;
+}
+
+///////////////////////////////////////
+
+BOOL cDirectDDModeOps::DoStatHTrace()
+{
+    DoPageFlip();
+    return FALSE;
 }
 
 ///////////////////////////////////////
@@ -742,7 +684,6 @@ BOOL cDirectDDModeOps::DoPageFlip()
 {
     DebugMsgEx(VERBOSE, "PageFlip");
 
-#ifndef SHIP
     if (m_bHIW)
     {
         HRESULT result;
@@ -770,32 +711,35 @@ BOOL cDirectDDModeOps::DoPageFlip()
         m_pDisplayDevice->RestoreLock(iLock);
         return NO_ERROR;
     }
-#endif
 
-    if (m_pSecondarySurface)
+    if (m_pSecondarySurface && m_bFlip)
     {
-        if (m_bFlip)
-        {
-            HRESULT result;
-            int iLock;
+        HRESULT result;
+        int iLock;
 
-            RestoreSurfaces();
-            iLock = m_pDisplayDevice->BreakLock();
-            while (1)
+        RestoreSurfaces();
+        iLock = m_pDisplayDevice->BreakLock();
+        while (1)
+        {
+            result = m_pPrimarySurface->Flip(NULL, DDFLIP_WAIT);
+            if (result == DD_OK)
+                break;
+            if (result != DDERR_WASSTILLDRAWING)
             {
-                result = m_pPrimarySurface->Flip(NULL, DDFLIP_WAIT);
-                if (result == DD_OK)
-                    break;
-                if (result != DDERR_WASSTILLDRAWING)
-                {
-                    DebugMsgIfErr("DoPageFlip: Flip", result);
+                DebugMsgIfErr("DoPageFlip: Flip", result);
 #line 861
-                    CriticalMsg("Flip failed!");
-                    break;
-                }
+                CriticalMsg("Flip failed!");
+                break;
             }
-            m_pDisplayDevice->RestoreLock(iLock);
         }
+        m_pDisplayDevice->RestoreLock(iLock);
+    }
+    else if (m_pSecondarySurface && !m_bFlip)
+    {
+        RestoreSurfaces();
+        int iLock = m_pDisplayDevice->BreakLock();
+        m_pPrimarySurface->Blt(NULL, m_pSecondarySurface, NULL, DDBLT_WAIT, NULL);
+        m_pDisplayDevice->RestoreLock(iLock);
     }
     return NO_ERROR;
 }
@@ -804,23 +748,21 @@ BOOL cDirectDDModeOps::DoPageFlip()
 
 BOOL cDirectDDModeOps::DoLock(sGrModeCap * pReturnModeInfo)
 {
-#ifndef SHIP
-    static BOOL bShowLockFailWarning = TRUE;
-#endif
     AssertMsg(m_pPrimarySurface != NULL, "Attempt to lock uninitialized display device");
     DebugMsgEx(VERBOSE, "cDirectDDModeOps::DoLock()");
+
+    pReturnModeInfo->vbase    = NULL;
+    pReturnModeInfo->vbase2   = NULL;
 
     // Make sure surfaces were not discarded, or are restored
     RestoreSurfaces();
 
     IDirectDrawSurface4 * pClientTarget;
-    DDSURFACEDESC2 surfaceDesc;
+    DDSURFACEDESC2 surfaceDesc = { 0 };
     HRESULT result;
 
-    memset(&surfaceDesc, 0, sizeof(surfaceDesc));
     surfaceDesc.dwSize = sizeof(surfaceDesc);
 
-#ifndef SHIP
     if (m_bHIW)
     {
         pClientTarget = m_pSecondarySurface;
@@ -833,42 +775,28 @@ BOOL cDirectDDModeOps::DoLock(sGrModeCap * pReturnModeInfo)
         if (result != DD_OK)
             return FALSE;
         pReturnModeInfo->vbase = (uchar *)surfaceDesc.lpSurface;
-        pReturnModeInfo->vbase2 = NULL;
-        return !!pReturnModeInfo->vbase;
+        pReturnModeInfo->rowBytes = surfaceDesc.lPitch;
+        return pReturnModeInfo->vbase != NULL;
     }
-#endif
 
-    pClientTarget = (m_pSecondarySurface && m_bFlip) ? m_pSecondarySurface : m_pPrimarySurface;
+    pClientTarget = m_pSecondarySurface ? m_pSecondarySurface : m_pPrimarySurface;
 
     result = pClientTarget->Lock(NULL, &surfaceDesc, DDLOCK_WAIT, NULL);
     if (result == DDERR_SURFACELOST)
     {
-        put_mono('?');
         RestoreSurfaces();
         result = pClientTarget->Lock(NULL, &surfaceDesc, DDLOCK_WAIT, NULL);
     }
-    put_mono('.');
 
     if (result != DD_OK)
     {
-#ifndef SHIP
-        if (bShowLockFailWarning)
-        {
-            Warning(("Failed to lock primary DirectDraw surface (%s)\n", WhatDDError(result)));
-            bShowLockFailWarning = FALSE;
-        }
-#endif
         // No way to recover...
         return FALSE;
     }
-#ifndef SHIP
-    else
-        bShowLockFailWarning = TRUE;
-#endif
-
 
     if (!(m_ModeInfoEx.flags & kGrModeIsWindowed))
     {
+        pReturnModeInfo->rowBytes = surfaceDesc.lPitch;
         pReturnModeInfo->vbase = (uchar *)surfaceDesc.lpSurface;
     }
     else
@@ -876,12 +804,11 @@ BOOL cDirectDDModeOps::DoLock(sGrModeCap * pReturnModeInfo)
         POINT originClient = { 0, 0 };
         ClientToScreen(m_pOuter->GetMainWnd(), &originClient);
 
+        pReturnModeInfo->rowBytes = surfaceDesc.lPitch;
         pReturnModeInfo->vbase = (((uchar *)surfaceDesc.lpSurface) + (originClient.y * m_ModeInfoEx.rowBytes)) + (originClient.x * (m_ModeInfoEx.depth >> 3));
     }
 
-    pReturnModeInfo->vbase2   = NULL;
-
-    return !!pReturnModeInfo->vbase;
+    return pReturnModeInfo->vbase != NULL;
 }
 
 ///////////////////////////////////////
@@ -895,7 +822,7 @@ BOOL cDirectDDModeOps::DoUnlock()
 
     HRESULT result;
 
-    IDirectDrawSurface4 * pClientTargetSurface = (m_pSecondarySurface && m_bFlip) ? m_pSecondarySurface : m_pPrimarySurface;
+    IDirectDrawSurface4 * pClientTargetSurface = m_pSecondarySurface ? m_pSecondarySurface : m_pPrimarySurface;
     if (pClientTargetSurface != NULL)
     {
         result = pClientTargetSurface->Unlock(NULL);
@@ -903,15 +830,11 @@ BOOL cDirectDDModeOps::DoUnlock()
 
         if (result != DD_OK)
         {
-
-
-
-            CriticalMsg1("Lock count of DirectDraw surfaces appears corrupted (%s)", WhatDDError(result));
             // No way to recover...
             SafeRelease(m_pSecondarySurface);
             SafeRelease(m_pPrimarySurface);
             SafeRelease(m_pPalette);
-            exit(0);
+            Exit(0, "Lock count of DirectDraw surfaces appears corrupted");
         }
     }
 
@@ -944,6 +867,8 @@ BOOL cPhoney512ModeOps::StartMode(const sGrModeInfo & modeInfo, int flags, sGrMo
 
 BOOL cPhoney512ModeOps::DoLock(sGrModeCap * pReturnModeInfo)
 {
+    pReturnModeInfo->vbase = NULL;
+    pReturnModeInfo->vbase2 = NULL;
     if (cDirectDDModeOps::DoLock(pReturnModeInfo))
     {
         pReturnModeInfo->vbase = (((uchar *)pReturnModeInfo->vbase) + (48 * m_ModeInfoEx.rowBytes)) + (64 * (m_ModeInfoEx.depth >> 3));
@@ -1023,11 +948,14 @@ BOOL cOffVideoDDModeOps::StartMode(const sGrModeInfo & modeInfo, int flags, sGrM
         }
     }
 
+    // fullscreen keeps the secondary surface in video memory and locked between frames
+    BOOL bFullScreen = m_pDisplayDevice->GetCreateFlags() & kDispFullScreen;
+    m_bLocked = bFullScreen;
+
     // Create the primary ("real") surface
     DebugMsgEx(SETMODE, "Creating primary surface...");
 
-    DDSURFACEDESC2 surfaceDesc;
-    memset(&surfaceDesc, 0, sizeof(surfaceDesc));
+    DDSURFACEDESC2 surfaceDesc = { 0 };
     surfaceDesc.dwSize = sizeof(surfaceDesc);
 
     surfaceDesc.dwFlags = DDSD_CAPS;
@@ -1061,15 +989,19 @@ BOOL cOffVideoDDModeOps::StartMode(const sGrModeInfo & modeInfo, int flags, sGrM
     memset(&surfaceDesc, 0, sizeof(surfaceDesc));
     surfaceDesc.dwSize = sizeof(surfaceDesc);
     surfaceDesc.dwFlags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH;
-    surfaceDesc.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY;
+    surfaceDesc.ddsCaps.dwCaps = bFullScreen ? (DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE | DDSCAPS_VIDEOMEMORY)
+                                             : (DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
 
     surfaceDesc.dwWidth = modeInfo.w;
     surfaceDesc.dwHeight = modeInfo.h;
 
-    surfaceDesc.dwFlags |= DDSD_PIXELFORMAT;
-    surfaceDesc.ddpfPixelFormat.dwSize = sizeof(surfaceDesc.ddpfPixelFormat);
-    result = m_pPrimarySurface->GetPixelFormat(&surfaceDesc.ddpfPixelFormat);
-    DebugMsgIfErr("m_pPrimarySurface->GetPixelFormat()", result);
+    if (!bFullScreen)
+    {
+        surfaceDesc.dwFlags |= DDSD_PIXELFORMAT;
+        surfaceDesc.ddpfPixelFormat.dwSize = sizeof(surfaceDesc.ddpfPixelFormat);
+        result = m_pPrimarySurface->GetPixelFormat(&surfaceDesc.ddpfPixelFormat);
+        DebugMsgIfErr("m_pPrimarySurface->GetPixelFormat()", result);
+    }
 
     result = GetDD()->CreateSurface(&surfaceDesc, &m_pSecondarySurface, NULL);
     DebugMsgIfErr("DoSetMode::CreateSurface (secondary 1)", result);
@@ -1258,6 +1190,9 @@ BOOL cOffVideoDDModeOps::DoLock(sGrModeCap * pReturnModeInfo)
 
     DebugMsgEx(VERBOSE, "cOffVideoDDModeOps::DoLock()");
 
+    pReturnModeInfo->vbase    = NULL;
+    pReturnModeInfo->vbase2   = NULL;
+
     // Make sure surfaces were not discarded, or are restored
     RestoreSurfaces();
 
@@ -1267,62 +1202,766 @@ BOOL cOffVideoDDModeOps::DoLock(sGrModeCap * pReturnModeInfo)
     surfaceDesc.dwSize = sizeof(surfaceDesc);
 
     result = m_pSecondarySurface->Lock(NULL, &surfaceDesc, DDLOCK_SURFACEMEMORYPTR | DDLOCK_WAIT, NULL);
-#if 1
-    m_pSecondarySurface->Unlock(NULL);
-#endif
+    if (!m_bLocked)
+        m_pSecondarySurface->Unlock(NULL);
     DebugMsgIfErr("DoLock::Lock SecondaryBuffer", result);
 
     if (result == DDERR_SURFACELOST)
     {
         RestoreSurfaces();
         result = m_pSecondarySurface->Lock(NULL, &surfaceDesc, DDLOCK_SURFACEMEMORYPTR | DDLOCK_WAIT, NULL);
-#if 1
-        m_pSecondarySurface->Unlock(NULL);
-#endif
+        if (!m_bLocked)
+            m_pSecondarySurface->Unlock(NULL);
     }
 
     if (result != DD_OK)
     {
-        CriticalMsg("Lock count of DirectDraw surfaces appears corrupted");
         // No way to recover...
         SafeRelease(m_pSecondarySurface);
         SafeRelease(m_pPrimarySurface);
         SafeRelease(m_pPalette);
-        exit(0);
+        Exit(0, "Lock count of DirectDraw surfaces appears corrupted");
     }
+    pReturnModeInfo->rowBytes = surfaceDesc.lPitch;
     pReturnModeInfo->vbase    = (uchar *)surfaceDesc.lpSurface;
-    pReturnModeInfo->vbase2   = NULL;
 
-    return !!pReturnModeInfo->vbase;
+    return pReturnModeInfo->vbase != NULL;
 }
 
 ///////////////////////////////////////
 
 BOOL cOffVideoDDModeOps::DoUnlock()
 {
-    DebugMsgEx(VERBOSE, "cOffVideoDDModeOps::DoUnlock()");
-
-    // Make sure surfaces were not discarded, or are restored
     RestoreSurfaces();
-
-#if 0
-    HRESULT result;
-    if (m_pSecondarySurface != NULL)
-    {
-        result = m_pSecondarySurface->Unlock(NULL); //&m_PrimaryDesc);
-        DebugMsgIfErr("DoLock::Unlock BackBuffer", result);
-        if (result != DD_OK)
-        {
-            CriticalMsg("Lock count of DirectDraw surfaces appears corrupted");
-            // No way to recover...
-            SafeRelease(m_pSecondarySurface);
-            SafeRelease(m_pPrimarySurface);
-            SafeRelease(m_pPalette);
-            exit(0);
-        }
-    }
-#endif
+    if (m_bLocked && m_pSecondarySurface)
+        m_pSecondarySurface->Unlock(NULL);
     return TRUE;
 }
 
+///////////////////////////////////////
+
+BOOL cOffVideoDDModeOps::DoSetFlip(int bFlip)
+{
+    int count = m_pDisplayDevice->BreakLock();
+    m_bFlipOnFlush = bFlip;
+    m_pDisplayDevice->RestoreLock(count);
+    return m_bFlipOnFlush;
+}
+
 ///////////////////////////////////////////////////////////////////////////////
+
+///////////////////////////////////////////////////////////////////////////////
+//
+// CLASS: cFixedDDModeOps
+//
+
+
+EXTERN uint g_nVSyncMode;
+EXTERN RECT g_rcUIScaleView;
+EXTERN BOOL g_bUIScaleMode;
+EXTERN BOOL g_bUIScaleView;
+EXTERN BOOL g_bUIScaleDrawn;
+BOOL __stdcall D3DFitWindowToMonitor(HWND hwnd, int height);
+
+
+cFixedDDModeOps::~cFixedDDModeOps()
+{
+    ReleaseFilteredBlit();
+    SafeRelease(m_pOverlaySurface);
+    SafeRelease(m_pBackBuffer);
+    SafeRelease(m_pScaleSurface);
+    SafeRelease(m_pGameShell);
+}
+
+void cFixedDDModeOps::ReleaseFilteredBlit()
+{
+    SafeRelease(m_pTexture);
+    SafeRelease(m_pTexSurface);
+    SafeRelease(m_pViewport);
+    SafeRelease(m_pD3DDevice);
+    SafeRelease(m_pRenderTarget);
+    SafeRelease(m_pD3D);
+}
+
+BOOL cFixedDDModeOps::OnTaskSwitch(BOOL bActive)
+{
+    if (!bActive)
+    {
+        if (g_bFixedRestored)
+            g_bFixedRestored = FALSE;
+        return FALSE;
+    }
+    if (g_bFixedRestored)
+        return FALSE;
+    g_bFixedRestored = TRUE;
+    RestoreSurfaces();
+    return TRUE;
+}
+
+BOOL cFixedDDModeOps::DoStatHTrace()
+{
+    if (m_pBackBuffer)
+        DoPageFlip();
+    return FALSE;
+}
+
+void cFixedDDModeOps::RestoreSurfaces()
+{
+    if (m_pPrimarySurface->IsLost())
+        m_pPrimarySurface->Restore();
+    if (m_pSecondarySurface && m_pSecondarySurface->IsLost())
+        m_pSecondarySurface->Restore();
+    if (m_pScaleSurface && m_pScaleSurface->IsLost())
+        m_pScaleSurface->Restore();
+    if (m_pBackBuffer && m_pBackBuffer->IsLost())
+        m_pBackBuffer->Restore();
+    if (m_pTexSurface && m_pTexSurface->IsLost())
+    {
+        SafeRelease(m_pTexture);
+        if (m_pTexSurface->Restore() == DD_OK)
+            m_pTexSurface->QueryInterface(IID_IDirect3DTexture2, (void **) &m_pTexture);
+    }
+    if (m_pRenderTarget && m_pRenderTarget->IsLost())
+        m_pRenderTarget->Restore();
+}
+
+void cFixedDDModeOps::ThrottleFrame()
+{
+    if (!m_nFrameCapUs)
+        return;
+    unsigned __int64 now = (unsigned __int64) timeGetTime() * 1000;
+    DWORD elapsed = (now < m_LastFrameUs) ? (DWORD)(now - m_LastFrameUs) - 999 : (DWORD)(now - m_LastFrameUs);
+    if (elapsed + 1000 < m_nFrameCapUs)
+    {
+        Sleep((m_nFrameCapUs - elapsed) / 1000);
+        now = (unsigned __int64) timeGetTime() * 1000;
+    }
+    m_LastFrameUs = now;
+}
+
+BOOL cFixedDDModeOps::StartMode(const sGrModeInfo & modeInfo, int flags, sGrModeCap * pReturnModeInfo)
+{
+    float fps;
+    int nCount;
+    int nBackBuffers;
+
+    m_nBackBuffers = 0;
+    ReleaseFilteredBlit();
+    if (!m_bPersistent)
+    {
+        SafeRelease(m_pBackBuffer);
+        SafeRelease(m_pPrimarySurface);
+    }
+    SafeRelease(m_pSecondarySurface);
+    SafeRelease(m_pScaleSurface);
+
+    DDSURFACEDESC2 desc = { 0 };
+    desc.dwSize = sizeof(desc);
+
+    m_nFrameCapUs = 0;
+    nCount = 1;
+    if (config_get_value("framerate_cap", CONFIG_FLOAT_TYPE, (config_valptr) &fps, &nCount) && nCount > 0 && fps >= 1.0f)
+    {
+        m_nFrameCapUs = (DWORD)(1000000.0f / fps);
+        if (m_nFrameCapUs)
+        {
+            if (!m_pGameShell)
+                m_pGameShell = AppGetObj(IGameShell);
+            unsigned __int64 now = (unsigned __int64) timeGetTime() * 1000;
+            m_LastFrameUs = now - m_nFrameCapUs;
+            LogMsg1("sw framerate cap requested (%d us)", m_nFrameCapUs);
+        }
+    }
+
+    if (!m_pPrimarySurface)
+    {
+        if (!(GetCoopFlags() & DDSCL_NORMAL))
+        {
+            int depth = m_DesktopMode.bitDepth;
+            if (depth == 15)
+                depth = 16;
+            if (SetDisplayMode(m_DesktopMode.w, m_DesktopMode.h, depth) != DD_OK)
+                return FALSE;
+        }
+        else
+            D3DFitWindowToMonitor(m_pOuter->GetMainWnd(), m_DesktopMode.h);
+    }
+
+    pReturnModeInfo->w = modeInfo.w;
+    pReturnModeInfo->h = modeInfo.h;
+
+    BOOL bFlipChain = !(GetCoopFlags() & DDSCL_NORMAL);
+    nBackBuffers = 0;
+    if (bFlipChain)
+    {
+        nCount = 1;
+        config_get_value("single_display_mode", CONFIG_INT_TYPE, (config_valptr) &nBackBuffers, &nCount);
+        if (nBackBuffers <= 1)
+        {
+            bFlipChain = FALSE;
+            nBackBuffers = 0;
+        }
+        else
+        {
+            if (nBackBuffers > 3)
+                nBackBuffers = 3;
+            nBackBuffers--;
+        }
+    }
+
+    int bAttempt3D = m_pDisplayDevice->GetCreateFlags() & kDispAttempt3D;
+    BOOL bWindowedScale = !bAttempt3D && m_nScaleMode == 2 &&
+                          (modeInfo.w != m_DesktopMode.w || modeInfo.h != m_DesktopMode.h);
+
+    if (!m_pPrimarySurface)
+    {
+        for (;;)
+        {
+            desc.dwFlags = DDSD_CAPS;
+            desc.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE;
+            if (bFlipChain)
+            {
+                desc.dwFlags = DDSD_CAPS | DDSD_BACKBUFFERCOUNT;
+                desc.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE | DDSCAPS_FLIP | DDSCAPS_COMPLEX | DDSCAPS_VIDEOMEMORY;
+                desc.dwBackBufferCount = nBackBuffers;
+            }
+            if (GetDD()->CreateSurface(&desc, &m_pPrimarySurface, NULL) == DD_OK)
+                break;
+            if (!bFlipChain)
+                return FALSE;
+            bFlipChain = FALSE;
+            nBackBuffers = 0;
+        }
+        if (bFlipChain)
+        {
+            DDSCAPS2 caps = { 0 };
+            caps.dwCaps = DDSCAPS_BACKBUFFER;
+            m_pPrimarySurface->GetAttachedSurface(&caps, &m_pBackBuffer);
+        }
+    }
+
+    m_PrimaryDesc.dwSize = sizeof(m_PrimaryDesc);
+    if (m_pPrimarySurface->GetSurfaceDesc(&m_PrimaryDesc) != DD_OK)
+        return FALSE;
+
+    if (!m_pSecondarySurface)
+    {
+        memset(&desc, 0, sizeof(desc));
+        desc.dwSize = sizeof(desc);
+        desc.dwFlags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT;
+        if (bAttempt3D)
+            desc.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_VIDEOMEMORY | DDSCAPS_3DDEVICE;
+        else
+            desc.ddsCaps.dwCaps = bWindowedScale ? DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY : DDSCAPS_OFFSCREENPLAIN | DDSCAPS_VIDEOMEMORY;
+        desc.dwWidth = modeInfo.w;
+        desc.dwHeight = modeInfo.h;
+        desc.ddpfPixelFormat = m_PrimaryDesc.ddpfPixelFormat;
+        int depth = modeInfo.bitDepth;
+        if (depth == 15)
+            depth = 16;
+        if (!bAttempt3D && depth == 16 && desc.ddpfPixelFormat.dwRGBBitCount != 16)
+        {
+            desc.ddpfPixelFormat.dwRGBBitCount = 16;
+            desc.ddpfPixelFormat.dwRBitMask = 0xf800;
+            desc.ddpfPixelFormat.dwGBitMask = 0x7e0;
+            desc.ddpfPixelFormat.dwBBitMask = 0x1f;
+        }
+        GetDD()->CreateSurface(&desc, &m_pSecondarySurface, NULL);
+        if (!bAttempt3D && !bWindowedScale &&
+            (depth != m_DesktopMode.bitDepth || modeInfo.w != m_DesktopMode.w || modeInfo.h != m_DesktopMode.h))
+        {
+            desc.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;
+            desc.ddpfPixelFormat = m_PrimaryDesc.ddpfPixelFormat;
+            GetDD()->CreateSurface(&desc, &m_pScaleSurface, NULL);
+        }
+        m_nBackBuffers = 1;
+    }
+
+    if (m_pSecondarySurface)
+    {
+        m_SecondaryDesc.dwSize = sizeof(m_SecondaryDesc);
+        if (m_pSecondarySurface->GetSurfaceDesc(&m_SecondaryDesc) != DD_OK)
+            return FALSE;
+        m_bFlip = (m_nBackBuffers == 0);
+    }
+    else
+    {
+        memset(&m_SecondaryDesc, 0, sizeof(m_SecondaryDesc));
+        m_bFlip = FALSE;
+    }
+
+    LogMsg10("DDProviderFixed StartMode: smode %dx%dx%d ; mode %dx%dx%d (%x %x %d %dD)",
+             m_DesktopMode.w, m_DesktopMode.h, m_DesktopMode.bitDepth, modeInfo.w, modeInfo.h, modeInfo.bitDepth,
+             m_pDisplayDevice->GetCreateFlags(), flags, m_pScaleSurface != NULL, bAttempt3D ? 3 : 2);
+
+    SetModeInfoFromSurfaceDesc(m_pSecondarySurface ? m_SecondaryDesc : m_PrimaryDesc,
+                               (flags & kGrSetWindowed) ? (kGrModeIsWindowed | kGrModeIsDirect) : kGrModeIsDirect,
+                               pReturnModeInfo);
+    RestoreSurfaces();
+
+    if (modeInfo.bitDepth == 8 && m_pPalette)
+    {
+        m_pPrimarySurface->SetPalette(m_pPalette);
+        if (m_pPalette->SetEntries(0, 0, 256, GetPaletteEntries()) != DD_OK)
+            return FALSE;
+    }
+
+    if (bWindowedScale)
+        InitFilteredBlit();
+
+    if (m_ModeInfoEx.flags & kGrModeIsWindowed)
+        SetClipToWindow(TRUE);
+
+    ClearSurface(m_pPrimarySurface, m_pOuter->GetMainWnd());
+    ClearSurface(m_pSecondarySurface, NULL);
+    ClearSurface(m_pScaleSurface, NULL);
+    ClearSurface(m_pBackBuffer, NULL);
+
+    pReturnModeInfo->vbase2 = NULL;
+    return TRUE;
+}
+
+BOOL cFixedDDModeOps::InitFilteredBlit()
+{
+    DDSURFACEDESC2 desc;
+    float fAdjust[2];
+    int nCount;
+
+    if (m_pD3D)
+        return TRUE;
+
+    int nDevices = lgd3d_enumerate_devices();
+    if (nDevices <= 0)
+        return FALSE;
+
+    int nIndex = 0;
+    nCount = 1;
+    if (config_get_value("d3d_driver_index", CONFIG_INT_TYPE, (config_valptr) &nIndex, &nCount) && nCount > 0)
+    {
+        if (nIndex < 0)
+            nIndex += nDevices;
+        if (nIndex < 0 || nIndex >= nDevices)
+            nIndex = 0;
+    }
+    if (nIndex > nDevices || nIndex < 0)
+        nIndex = 0;
+    lgd3ds_device_info * pInfo = lgd3d_get_device_info(nIndex);
+
+    if (GetDD()->QueryInterface(IID_IDirect3D3, (void **) &m_pD3D) != DD_OK)
+        return FALSE;
+
+    memset(&desc.dwFlags, 0, sizeof(desc) - sizeof(desc.dwSize));
+    desc.dwSize = sizeof(desc);
+    desc.dwFlags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT;
+    desc.dwWidth = m_DesktopMode.w;
+    desc.dwHeight = m_DesktopMode.h;
+    desc.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_VIDEOMEMORY | DDSCAPS_3DDEVICE;
+    desc.ddpfPixelFormat = m_PrimaryDesc.ddpfPixelFormat;
+    if (GetDD()->CreateSurface(&desc, &m_pRenderTarget, NULL) != DD_OK)
+    {
+        ReleaseFilteredBlit();
+        return FALSE;
+    }
+    if (m_pD3D->CreateDevice(pInfo->device_guid, m_pRenderTarget, &m_pD3DDevice, NULL) != D3D_OK ||
+        m_pD3D->CreateViewport(&m_pViewport, NULL) != D3D_OK ||
+        m_pD3DDevice->AddViewport(m_pViewport) != D3D_OK)
+    {
+        ReleaseFilteredBlit();
+        return FALSE;
+    }
+
+    {
+        D3DVIEWPORT2 vp = { 0 };
+        vp.dwSize = sizeof(vp);
+        vp.dwWidth = desc.dwWidth;
+        vp.dwHeight = desc.dwHeight;
+        vp.dvClipX = -1.0f;
+        vp.dvClipY = -1.0f;
+        vp.dvClipWidth = 2.0f;
+        vp.dvClipHeight = 2.0f;
+        vp.dvMinZ = 0.0f;
+        vp.dvMaxZ = 1.0f;
+        if (m_pViewport->SetViewport2(&vp) != D3D_OK || m_pD3DDevice->SetCurrentViewport(m_pViewport) != D3D_OK)
+        {
+            ReleaseFilteredBlit();
+            return FALSE;
+        }
+    }
+
+    {
+        D3DMATRIX mat;
+        mat._11 = 1.0f; mat._12 = 0.0f; mat._13 = 0.0f; mat._14 = 0.0f;
+        mat._21 = 0.0f; mat._22 = 1.0f; mat._23 = 0.0f; mat._24 = 0.0f;
+        mat._31 = 0.0f; mat._32 = 0.0f; mat._33 = 1.0f; mat._34 = 0.0f;
+        mat._41 = 0.0f; mat._42 = 0.0f; mat._43 = 0.0f; mat._44 = 1.0f;
+        m_pD3DDevice->SetTransform(D3DTRANSFORMSTATE_WORLD, &mat);
+        m_pD3DDevice->SetTransform(D3DTRANSFORMSTATE_VIEW, &mat);
+        m_pD3DDevice->SetTransform(D3DTRANSFORMSTATE_PROJECTION, &mat);
+    }
+    m_pD3DDevice->SetTextureStageState(0, D3DTSS_ADDRESS, D3DTADDRESS_CLAMP);
+    m_pD3DDevice->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
+    m_pD3DDevice->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    m_pD3DDevice->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    m_pD3DDevice->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    m_pD3DDevice->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+    m_pD3DDevice->SetTextureStageState(0, D3DTSS_MAGFILTER, D3DTFG_LINEAR);
+    m_pD3DDevice->SetTextureStageState(0, D3DTSS_MINFILTER, D3DTFN_LINEAR);
+    m_pD3DDevice->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+    m_pD3DDevice->SetRenderState(D3DRENDERSTATE_CULLMODE, D3DCULL_NONE);
+
+    memset(&desc, 0, sizeof(desc));
+    desc.dwSize = sizeof(desc);
+    desc.dwFlags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT;
+    desc.dwHeight = m_SecondaryDesc.dwHeight;
+    desc.dwWidth = m_SecondaryDesc.dwWidth;
+    desc.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;
+    desc.ddpfPixelFormat = m_SecondaryDesc.ddpfPixelFormat;
+    if (GetDD()->CreateSurface(&desc, &m_pTexSurface, NULL) != DD_OK ||
+        m_pTexSurface->QueryInterface(IID_IDirect3DTexture2, (void **) &m_pTexture) != DD_OK)
+    {
+        ReleaseFilteredBlit();
+        return FALSE;
+    }
+
+    m_fTexelAdjustX = 0.5f;
+    m_fTexelAdjustY = 0.5f;
+    fAdjust[0] = 0.5f;
+    fAdjust[1] = 0.5f;
+    nCount = 2;
+    if (config_get_value("texel_center_adjust", CONFIG_FLOAT_TYPE, (config_valptr) fAdjust, &nCount) && nCount > 0)
+    {
+        if (nCount == 1)
+            fAdjust[1] = fAdjust[0];
+        m_fTexelAdjustX = fAdjust[0];
+        m_fTexelAdjustY = fAdjust[1];
+        if (fAdjust[0] < -1.0f)
+            m_fTexelAdjustX = -1.0f;
+        else if (fAdjust[0] > 1.0f)
+            m_fTexelAdjustX = 1.0f;
+        if (fAdjust[1] < -1.0f)
+            m_fTexelAdjustY = -1.0f;
+        else if (fAdjust[1] > 1.0f)
+            m_fTexelAdjustY = 1.0f;
+    }
+    return TRUE;
+}
+
+void cFixedDDModeOps::FilteredBlit(RECT * pDest, RECT * pSrc)
+{
+    if (!m_pTexture)
+        return;
+
+    IDirect3DTexture2 * pSrcTexture = NULL;
+    m_pSecondarySurface->QueryInterface(IID_IDirect3DTexture2, (void **) &pSrcTexture);
+    if (pSrcTexture)
+    {
+        m_pTexture->Load(pSrcTexture);
+        SafeRelease(pSrcTexture);
+    }
+
+    POINT origin = { 0, 0 };
+    ClientToScreen(m_pOuter->GetMainWnd(), &origin);
+
+    float u0 = 0.0f;
+    float v0 = 0.0f;
+    float u1 = 1.0f;
+    float v1 = 1.0f;
+
+    RECT rect;
+    rect.left = pDest->left - origin.x;
+    rect.top = pDest->top - origin.y;
+    rect.right = pDest->right - origin.x;
+    rect.bottom = pDest->bottom - origin.y;
+
+    if (pSrc)
+    {
+        u0 = pSrc->left / (double) m_SecondaryDesc.dwWidth;
+        v0 = pSrc->top / (double) m_SecondaryDesc.dwHeight;
+        u1 = pSrc->right / (double) m_SecondaryDesc.dwWidth;
+        v1 = pSrc->bottom / (double) m_SecondaryDesc.dwHeight;
+    }
+
+    D3DTLVERTEX v[4];
+    for (int i = 0; i < 4; i++)
+        v[i].color = 0xffffffff;
+
+    float x0 = rect.left - m_fTexelAdjustX;
+    float y0 = rect.top - m_fTexelAdjustY;
+    float x1 = rect.right - m_fTexelAdjustX;
+    float y1 = rect.bottom - m_fTexelAdjustY;
+
+    v[0].sx = x0;
+    v[0].sy = y0;
+    v[0].sz = 1.0f;
+    v[0].rhw = 1.0f;
+    v[0].tu = u0;
+    v[0].tv = v0;
+    v[1].sx = x1;
+    v[1].sy = y0;
+    v[1].sz = 1.0f;
+    v[1].rhw = 1.0f;
+    v[1].tu = u1;
+    v[1].tv = v0;
+    v[2].sx = x1;
+    v[2].sy = y1;
+    v[2].sz = 1.0f;
+    v[2].rhw = 1.0f;
+    v[2].tu = u1;
+    v[2].tv = v1;
+    v[3].sx = x0;
+    v[3].sy = y1;
+    v[3].sz = 1.0f;
+    v[3].rhw = 1.0f;
+    v[3].tu = u0;
+    v[3].tv = v1;
+
+    m_pD3DDevice->BeginScene();
+    m_pD3DDevice->SetTexture(0, m_pTexture);
+    m_pD3DDevice->DrawPrimitive(D3DPT_TRIANGLEFAN, D3DFVF_TLVERTEX, v, 4,
+                                D3DDP_WAIT | D3DDP_DONOTCLIP | D3DDP_DONOTUPDATEEXTENTS | D3DDP_DONOTLIGHT);
+    m_pD3DDevice->SetTexture(0, NULL);
+    m_pD3DDevice->EndScene();
+
+    (m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface)->Blt(pDest, m_pRenderTarget, &rect, DDBLT_WAIT, NULL);
+}
+
+BOOL cFixedDDModeOps::DoPageFlip()
+{
+    BOOL bFullscreen = !!(m_pDisplayDevice->GetCreateFlags() & kDispFullScreen);
+    BOOL bVSync = (bFullscreen ? (g_nVSyncMode & 1) : (g_nVSyncMode & 2)) != 0;
+
+    if (m_pSecondarySurface && m_bFlip)
+    {
+        if (!m_pBackBuffer)
+        {
+            if (bFullscreen)
+                ThrottleFrame();
+            if (bVSync)
+                GetDD()->WaitForVerticalBlank(DDWAITVB_BLOCKBEGIN, NULL);
+        }
+        m_bFlip = FALSE;
+        DoFlush();
+        m_bFlip = TRUE;
+    }
+
+    if (m_pBackBuffer)
+    {
+        if (bFullscreen)
+            ThrottleFrame();
+        RestoreSurfaces();
+        DWORD flipFlags = (bVSync ? 0 : DDFLIP_NOVSYNC) | DDFLIP_WAIT;
+        if (bVSync && (g_nVSyncMode & 0xc))
+            flipFlags |= DDFLIP_INTERVAL2 << (((g_nVSyncMode >> 2) & 3) - 1);
+        int count = m_pDisplayDevice->BreakLock();
+        HRESULT result;
+        while ((result = m_pPrimarySurface->Flip(NULL, flipFlags)) != DD_OK)
+        {
+            if (result != DDERR_WASSTILLDRAWING)
+            {
+                CriticalMsg("Flip failed!");
+                break;
+            }
+        }
+        m_pDisplayDevice->RestoreLock(count);
+    }
+    return FALSE;
+}
+
+void cFixedDDModeOps::DoFlush()
+{
+    if (!m_pSecondarySurface || m_bFlip)
+        return;
+
+    RestoreSurfaces();
+
+    POINT origin = { 0, 0 };
+    RECT dest;
+    ClientToScreen(m_pOuter->GetMainWnd(), &origin);
+    GetClientRect(m_pOuter->GetMainWnd(), &dest);
+    dest.left += origin.x;
+    dest.right += origin.x;
+    dest.top += origin.y;
+    dest.bottom += origin.y;
+
+    int count = m_pDisplayDevice->BreakLock();
+
+    if (m_DesktopMode.w == GetModeInfoEx().width && m_DesktopMode.h == GetModeInfoEx().height)
+    {
+        if (m_pScaleSurface)
+        {
+            m_pScaleSurface->Blt(NULL, m_pSecondarySurface, NULL, DDBLT_WAIT, NULL);
+            (m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface)->Blt(&dest, m_pScaleSurface, NULL, DDBLT_WAIT, NULL);
+        }
+        else
+            (m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface)->Blt(&dest, m_pSecondarySurface, NULL, DDBLT_WAIT, NULL);
+    }
+    else
+    {
+        RECT src;
+        RECT * pSrc = NULL;
+        src.left = 0;
+        src.top = 0;
+        src.right = GetModeInfoEx().width;
+        src.bottom = GetModeInfoEx().height;
+
+        if (g_bUIScaleMode && g_bUIScaleView)
+        {
+            src.left = g_rcUIScaleView.left;
+            src.top = g_rcUIScaleView.top;
+            src.right = g_rcUIScaleView.left + g_rcUIScaleView.right;
+            src.bottom = g_rcUIScaleView.top + g_rcUIScaleView.bottom;
+            pSrc = &src;
+
+            int left = dest.left;
+            int top = dest.top;
+            int w = dest.right - dest.left;
+            int h = dest.bottom - dest.top;
+            g_bUIScaleDrawn = TRUE;
+            int fitH = (g_rcUIScaleView.bottom * w) / g_rcUIScaleView.right;
+            if (fitH >= h)
+            {
+                int fitW = (g_rcUIScaleView.right * h) / g_rcUIScaleView.bottom;
+                dest.left += (w - fitW) / 2;
+                dest.right = dest.left + fitW;
+                FillSurfaceRect(m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface, left, top, dest.left - left, h);
+                FillSurfaceRect(m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface, dest.right, top, w - dest.right + left, h);
+            }
+            else
+            {
+                dest.top += (h - fitH) / 2;
+                dest.bottom = dest.top + fitH;
+                FillSurfaceRect(m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface, dest.left, top, w, dest.top - top);
+                FillSurfaceRect(m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface, left, dest.bottom, w, h - dest.bottom + top);
+            }
+        }
+        else if (m_nScaleMode == 1 && !g_bUIScaleMode)
+        {
+            int left = dest.left;
+            int top = dest.top;
+            int w = dest.right - dest.left;
+            int h = dest.bottom - dest.top;
+            int scale = (w * 3 < h * 4) ? w / 640 : h / 480;
+            if (!scale)
+                scale = 1;
+            int scaledW = scale * 640;
+            int scaledH = scale * 480;
+            dest.left += (w - scaledW) / 2;
+            dest.right = dest.left + scaledW;
+            dest.top += (h - scaledH) / 2;
+            dest.bottom = dest.top + scaledH;
+            FillSurfaceRect(m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface, left, top, dest.left - left, h);
+            FillSurfaceRect(m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface, dest.right, top, w - dest.right + left, h);
+            FillSurfaceRect(m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface, dest.left, top, scaledW, dest.top - top);
+            FillSurfaceRect(m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface, dest.left, dest.bottom, scaledW, h - dest.bottom + top);
+        }
+        else if (m_DesktopMode.h * 4 != m_DesktopMode.w * 3)
+        {
+            int left = dest.left;
+            int top = dest.top;
+            int w = dest.right - dest.left;
+            int h = dest.bottom - dest.top;
+            if (w * 3 < h * 4)
+            {
+                int fitH = (w * 3) / 4;
+                dest.top += (h - fitH) / 2;
+                dest.bottom = dest.top + fitH;
+                FillSurfaceRect(m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface, dest.left, top, w, dest.top - top);
+                FillSurfaceRect(m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface, left, dest.bottom, w, h - dest.bottom + top);
+            }
+            else
+            {
+                int fitW = (h * 4) / 3;
+                dest.left += (w - fitW) / 2;
+                dest.right = dest.left + fitW;
+                FillSurfaceRect(m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface, left, top, dest.left - left, h);
+                FillSurfaceRect(m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface, dest.right, top, w - dest.right + left, h);
+            }
+        }
+
+        if (m_pD3D)
+            FilteredBlit(&dest, pSrc);
+        else if (m_pScaleSurface)
+        {
+            m_pScaleSurface->Blt(NULL, m_pSecondarySurface, NULL, DDBLT_WAIT, NULL);
+            (m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface)->Blt(&dest, m_pScaleSurface, pSrc, DDBLT_WAIT, NULL);
+        }
+        else
+            (m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface)->Blt(&dest, m_pSecondarySurface, pSrc, DDBLT_WAIT, NULL);
+    }
+    m_pDisplayDevice->RestoreLock(count);
+}
+
+BOOL cFixedDDModeOps::DoLock(sGrModeCap * pModeInfo)
+{
+    HRESULT result;
+
+    pModeInfo->vbase = NULL;
+    pModeInfo->vbase2 = NULL;
+    RestoreSurfaces();
+    DDSURFACEDESC2 desc = { 0 };
+    desc.dwSize = sizeof(desc);
+
+    LPDIRECTDRAWSURFACE4 pSurface;
+    if (m_bLockBack)
+    {
+        pSurface = m_pSecondarySurface;
+        result = pSurface->Lock(NULL, &desc, DDLOCK_WAIT, NULL);
+        if (result == DDERR_SURFACELOST)
+        {
+            RestoreSurfaces();
+            result = pSurface->Lock(NULL, &desc, DDLOCK_WAIT, NULL);
+        }
+        if (result != DD_OK)
+            return FALSE;
+        pModeInfo->rowBytes = desc.lPitch;
+        pModeInfo->vbase = (uchar *) desc.lpSurface;
+        return pModeInfo->vbase != NULL;
+    }
+
+    pSurface = m_pSecondarySurface;
+    if (!pSurface)
+        pSurface = m_pBackBuffer;
+    if (!pSurface)
+        pSurface = m_pPrimarySurface;
+
+    result = pSurface->Lock(NULL, &desc, DDLOCK_WAIT, NULL);
+    if (result == DDERR_SURFACELOST)
+    {
+        RestoreSurfaces();
+        result = pSurface->Lock(NULL, &desc, DDLOCK_WAIT, NULL);
+    }
+    if (result != DD_OK)
+        return FALSE;
+    pModeInfo->rowBytes = desc.lPitch;
+    pModeInfo->vbase = (uchar *) desc.lpSurface;
+    return pModeInfo->vbase != NULL;
+}
+
+BOOL cFixedDDModeOps::DoUnlock()
+{
+    RestoreSurfaces();
+    LPDIRECTDRAWSURFACE4 pSurface = m_pSecondarySurface;
+    if (!pSurface)
+        pSurface = m_pBackBuffer ? m_pBackBuffer : m_pPrimarySurface;
+    if (pSurface && pSurface->Unlock(NULL) != DD_OK)
+    {
+        SafeRelease(m_pSecondarySurface);
+        SafeRelease(m_pBackBuffer);
+        SafeRelease(m_pPrimarySurface);
+        SafeRelease(m_pPalette);
+        Exit(0, "Lock count of DirectDraw surfaces appears corrupted");
+    }
+    return TRUE;
+}
+
+BOOL cFixedDDModeOps::DoSetFlip(int bFlip)
+{
+    int count = m_pDisplayDevice->BreakLock();
+    if (m_bLockBack)
+        m_bFlip = TRUE;
+    else
+        m_bFlip = bFlip;
+    m_pDisplayDevice->RestoreLock(count);
+    return bFlip;
+}
+

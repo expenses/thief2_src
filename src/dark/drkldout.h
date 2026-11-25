@@ -18,6 +18,7 @@
 
 EXTERN void LoadoutInit(void);
 EXTERN void LoadoutTerm(void); 
+EXTERN void LoadoutDestroySuspendedContainers(void);
 
 //
 // describe loadout mode, so you can switch to it. 

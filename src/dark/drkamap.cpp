@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkamap.cpp,v 1.24 2000/03/05 17:50:23 patmac Exp $
 
 #include <drkamap.h>
@@ -11,6 +10,8 @@
 #include <propert_.h>
 #include <dataops_.h>
 #include <keydefs.h>
+#include <metasnd.h>
+#include <guistyle.h>
 
 #include <sdesbase.h>
 #include <sdestool.h>
@@ -20,6 +21,7 @@
 #include <playrobj.h>
 
 #include <config.h>
+#include <math.h>
 
 #include <command.h>
 #include <ctype.h>
@@ -69,11 +71,11 @@ static IAutomapProperty* gAutoMapProp = NULL;
 
 // We allow up to 8 map pages, and up to 32 decals per page
 
-#define MAX_AMAP_PAGES 8
+#define MAX_AMAP_PAGES 32
 // MAX_AMAP_DECALS_PER_PAGE should be a multiple of 32
-#define MAX_AMAP_DECALS_PER_PAGE 64
+#define MAX_AMAP_DECALS_PER_PAGE 256
 #define AMAP_LONGS_PER_PAGE (MAX_AMAP_DECALS_PER_PAGE >> 5)
-#define MAX_MISSION_MAPS 32
+#define MAX_MISSION_MAPS 40
 
 struct sVisited
 {
@@ -87,13 +89,129 @@ sFileVarDesc gVisitedDesc =
    "VISITED",                // Tag file tag
    "Rooms Visited",          // friendly name
    FILEVAR_TYPE(sVisited),   // Type (for editing)
-   { 1, 0},                  // version
+   { 4, 0},                  // version
    { 1, 0},                  // last valid version 
    "dark",                   // optional: what game am I in NULL means all 
 };
 
+#define VISITED_LONGS ((int)(sizeof(sVisited) / sizeof(ulong)))
+#define VISITED_END_MARKER 0x49534956
+#define OLD_AMAP_PAGES 8
+
+class cVisitedVar : public cFileVar<sVisited,&gVisitedDesc>
+{
+public:
+   void Read(ITagFile* file, char* block, int size, const TagVersion* ver)
+   {
+      if (ver->major == 4)
+      {
+         ulong *pCur = &visited[0][0][0];
+         ulong *pEnd = pCur + VISITED_LONGS;
+         memset(&visited[0][0][0], 0, sizeof(sVisited));
+         while (pCur < pEnd)
+         {
+            ulong n = 0;
+            file->Read((char *)&n, sizeof(ushort));
+            pCur += (ushort)n;
+            if (pCur >= pEnd)
+               break;
+            n = 0;
+            file->Read((char *)&n, sizeof(ushort));
+            if (!(ushort)n || pCur + (ushort)n > pEnd)
+            {
+               memset(&visited[0][0][0], 0, sizeof(sVisited));
+               return;
+            }
+            file->Read((char *)pCur, (ushort)n * sizeof(ulong));
+            pCur += (ushort)n;
+         }
+         ulong marker = 0;
+         file->Read((char *)&marker, sizeof(marker));
+         if (marker != VISITED_END_MARKER)
+            memset(&visited[0][0][0], 0, sizeof(sVisited));
+         return;
+      }
+      if (ver->major < 4)
+      {
+         int decals = MAX_AMAP_DECALS_PER_PAGE;
+         int maps;
+         if (ver->major == 3)
+            maps = MAX_MISSION_MAPS;
+         else
+         {
+            maps = 32;
+            if (ver->major != 2)
+               decals = 64;
+         }
+         int longs = decals >> 5;
+         int count = longs * maps * OLD_AMAP_PAGES;
+         ulong *pOld = new ulong[count];
+         pOld[0] = 0;
+         file->Read((char *)pOld, count * sizeof(ulong));
+         sVisited *pVisited = (sVisited *)block;
+         memset(pVisited, 0, sizeof(sVisited));
+         for (int m = 0; m < maps; m++)
+            for (int p = 0; p < OLD_AMAP_PAGES; p++)
+               for (int l = 0; l < longs; l++)
+                  pVisited->visited[m][p][l] = pOld[(p + m * OLD_AMAP_PAGES) * longs + l];
+         delete [] pOld;
+      }
+   }
+
+   long Write(ITagFile* file, char* block, int size)
+   {
+      ulong *pVisited = &visited[0][0][0];
+      int i = 0;
+      do
+      {
+         ulong n = 0;
+         while (i < VISITED_LONGS && !pVisited[i])
+         {
+            i++;
+            n++;
+         }
+         file->Write((char *)&n, sizeof(ushort));
+         if (i >= VISITED_LONGS)
+            break;
+         int start = i;
+         n = 0;
+         while (i < VISITED_LONGS && pVisited[i])
+         {
+            i++;
+            n++;
+         }
+         file->Write((char *)&n, sizeof(ushort));
+         for (int j = start; j < i; j++)
+            file->Write((char *)&pVisited[j], sizeof(ulong));
+      } while (i < VISITED_LONGS);
+      ulong marker = VISITED_END_MARKER;
+      return file->Write((char *)&marker, sizeof(marker));
+   }
+};
+
 // The actual global variable
-cFileVar<sVisited,&gVisitedDesc> gVisited; 
+cVisitedVar gVisited; 
+
+EXTERN BOOL g_bDark1;
+
+static void __stdcall SetVisited(int miss, int page, int location)
+{
+   if ((uint)miss < MAX_MISSION_MAPS && (uint)page < MAX_AMAP_PAGES && (uint)location < MAX_AMAP_DECALS_PER_PAGE)
+      gVisited.visited[miss][page][location>>5] |= (1 << (location & 31));
+}
+
+static BOOL IsVisited(int miss, int page, int location)
+{
+   if ((uint)miss < MAX_MISSION_MAPS && (uint)page < MAX_AMAP_PAGES && (uint)location < MAX_AMAP_DECALS_PER_PAGE)
+      return (gVisited.visited[miss][page][location>>5] & (1 << (location & 31))) != 0;
+   return FALSE;
+}
+
+static void CopyVisited(int to, int from)
+{
+   if (to != from && (uint)to < MAX_MISSION_MAPS && (uint)from < MAX_MISSION_MAPS)
+      memcpy(&gVisited.visited[to],&gVisited.visited[from],sizeof(gVisited.visited[to]));
+}
 
 
 // -1 - display all decals as if they have been visited
@@ -160,17 +278,20 @@ float GetCompassOffset()
 
 void TransferMapInfo()
 {
+  if (g_bDark1)
+    return;
+
   int prevmiss = gMapSourceData.sourcemiss;
   const sMissionData* missdata = GetMissionData();
-  Assert_((missdata->num < MAX_MISSION_MAPS) && (missdata->num >= 0));
-  Assert_((prevmiss < MAX_MISSION_MAPS));
   int curmiss = missdata->num;
 
   if ((curmiss==prevmiss) || (prevmiss<=0))  //don't copy in this case.
     return;
+  if ((uint)curmiss >= MAX_MISSION_MAPS || (uint)prevmiss >= MAX_MISSION_MAPS)
+    return;
 
   //sigh, memcpy goes the opposite way of what I thought... copies to curmiss now.
-  memcpy(&gVisited.visited[curmiss],&gVisited.visited[prevmiss],sizeof(gVisited.visited[curmiss]));
+  CopyVisited(curmiss, prevmiss);
 }
 
 void LoadMapSourceInfo(ITagFile* file)
@@ -300,16 +421,7 @@ static sAutomapProperty* map_player_pos()
 BOOL
 DarkAutomapGetLocationVisited( int page, int location )
 {
-   const sMissionData* missdata = GetMissionData();
-   Assert_((missdata->num < MAX_MISSION_MAPS) && (missdata->num >= 0));
-   // page should always be valid, location may be -1
-   assert( (page >= 0) && (page < MAX_AMAP_PAGES) );
-   if ( (location >= 0) && (location < MAX_AMAP_DECALS_PER_PAGE) ) {
-      // tell if the player has visited the room
-      return (gVisited.visited[missdata->num][page][location>>5] & (1 << (location & 31))) != 0;
-   } else {
-      return FALSE;
-   }
+   return IsVisited(GetMissionData()->num, page, location);
 }
 
 
@@ -319,23 +431,24 @@ DarkAutomapGetLocationVisited( int page, int location )
 void
 DarkAutomapSetLocationVisited( int page, int location )
 {
+   if (g_bDark1)
+      return;
+
    AutoAppIPtr(QuestData); 
    int locsVisited, p, l;
    const sMissionData* missdata = GetMissionData();
-   Assert_((missdata->num < MAX_MISSION_MAPS) && (missdata->num >= 0));
 
    // page should always be valid, location may be -1
-   assert( (page >= 0) && (page < MAX_AMAP_PAGES) );
-   if ( (location >= 0) && (location < MAX_AMAP_DECALS_PER_PAGE) ) {
+   if ( (uint)location <= MAX_AMAP_DECALS_PER_PAGE - 1 ) {
       // tell the automap the player has visited the room
-      gVisited.visited[missdata->num][page][location>>5] |= (1 << (location & 31));
+      SetVisited(missdata->num, page, location);
    }
 
    // set the quest variable that tracks total number of locations visited
    locsVisited = 0;
    for ( p = 0; p < MAX_AMAP_PAGES; p++ ) {
       for ( l = 0; l < MAX_AMAP_DECALS_PER_PAGE; l++ ) {
-         if ( gVisited.visited[missdata->num][p][l>>5] & (1 << (l & 31)) ) {
+         if ( IsVisited(missdata->num, p, l) ) {
             locsVisited++;
          }
       }
@@ -390,8 +503,9 @@ class cAutomap: public cDarkPanel
    static sDarkPanelDesc gDesc; 
 
 public:
-   cAutomap(): cDarkPanel(&gDesc),mpQuestData(AppGetObj(IQuestData)) {}; 
+   cAutomap(): cDarkPanel(&gDesc),mpQuestData(AppGetObj(IQuestData)) { mPageNum = 0; }; 
    ~cAutomap() { SafeRelease(mpQuestData); }; 
+   void ResetPage() { mPageNum = 0; }
 
    enum eRects
    {
@@ -414,6 +528,7 @@ protected:
    void RedrawDisplay(); 
    void OnButtonList(ushort action, int button); 
    void OnLoopMsg(eLoopMessage, tLoopMessageData ); 
+   BOOL OnKey(uiEvent* ev); 
    void InitUI(); 
    void TermUI(); 
 
@@ -496,6 +611,7 @@ void cAutomap::TermUI()
       SafeRelease(mArrows[i]); 
    }
    uiRemoveRegionHandler( &mMapRegion, mMapRegionEventHandlerID );
+   region_destroy( &mMapRegion, FALSE );
 
    if ( mMapMode == kMapModeAddText ) {
       // add annotation-in-progress if not 0 length
@@ -519,6 +635,8 @@ void cAutomap::TermUI()
 
 #define EXTRA_VERTICAL_SPACING 0
 
+static BOOL gAmapLeftAlignNotes;
+
 static void
 DrawAnnotation( sAmapAnnotation  *pAnnotation,
                 BOOL             bWithCursor )
@@ -530,7 +648,7 @@ DrawAnnotation( sAmapAnnotation  *pAnnotation,
    BOOL bLastLineEmpty;
 
    strcpy( txtCopy, pAnnotation->text );
-   bLastLineEmpty = (txtCopy[strlen(txtCopy) - 1] == '\n');
+   bLastLineEmpty = txtCopy[0] && (txtCopy[strlen(txtCopy) - 1] == '\n');
    pToken = strtok( txtCopy, "\n" );
    if ( pToken == NULL ) {
       // if we want cursor for empty string, we at least need to know height of font
@@ -543,7 +661,9 @@ DrawAnnotation( sAmapAnnotation  *pAnnotation,
       y = pAnnotation->y;
       while ( pToken ) {
          gr_string_size( pToken, &w, &h );
-         x = pAnnotation->x - (w/2);
+         x = pAnnotation->x;
+         if ( !gAmapLeftAlignNotes )
+            x -= (w/2);
          gr_string( pToken, x, y );
          endX = x + w;
          endY = y;
@@ -579,7 +699,7 @@ OverlapsAnnotation( sAmapAnnotation    *pAnnotation,
    yTop = pAnnotation->y;
    while ( pToken ) {
       gr_string_size( pToken, &w, &h );
-      xLeft = pAnnotation->x - (w / 2);
+      xLeft = gAmapLeftAlignNotes ? pAnnotation->x : pAnnotation->x - (w / 2);
       xRight = xLeft + w;
       yBottom = yTop + h;
       if ( (y >= yTop) && (y < yBottom) &&
@@ -652,6 +772,134 @@ mungeColor( uchar    *pDst,
 }
 
 
+static uchar g_AmapPal[256 * 3];
+static uchar g_AmapPalHere[256 * 3];
+
+static void RemapColor(uchar *pDst, const uchar *pSrc, BOOL bYouAreHere)
+{
+   if (bYouAreHere)
+   {
+      *pDst++ = g_AmapPalHere[*pSrc++ * 3];
+      *pDst++ = g_AmapPalHere[*pSrc++ * 3 + 1];
+      *pDst = g_AmapPalHere[*pSrc * 3 + 2];
+   }
+   else
+   {
+      *pDst++ = g_AmapPal[*pSrc++ * 3 + 1];
+      *pDst++ = g_AmapPal[*pSrc++ * 3 + 1];
+      *pDst = g_AmapPal[*pSrc * 3 + 2];
+   }
+}
+
+static void ApplyGamma(const uchar *pSrc, uchar *pDst, const float *pGamma)
+{
+   for (int i = 0; i < 3; i++)
+   {
+      uchar c = *pSrc++;
+      *pDst++ = (uchar)(pow(c / 255.0, (double)pGamma[i]) * 255.0);
+   }
+}
+
+static void BuildAmapPalettes(int scheme, float *pGamma, int nGamma)
+{
+   int i;
+   uchar *p;
+   uchar rgb[3];
+
+   if (g_bDark1)
+   {
+      p = g_AmapPal;
+      for (i = 0; i < 256; i++)
+      {
+         *p++ = i;
+         *p++ = i;
+         *p++ = i;
+      }
+      p = g_AmapPalHere;
+      for (i = 0; i < 256; i++)
+      {
+         *p++ = i;
+         *p++ = i;
+         *p++ = i;
+      }
+      return;
+   }
+
+   if (scheme == 1)
+   {
+      if (nGamma == 2)
+      {
+         for (i = 3; i < 6; i++)
+            pGamma[i] = pGamma[1];
+         for (i = 1; i < 3; i++)
+            pGamma[i] = pGamma[0];
+      }
+      else if (nGamma != 6)
+      {
+         for (i = 0; i < 3; i++)
+            pGamma[i] = -0.5f;
+         for (i = 3; i < 6; i++)
+            pGamma[i] = 0.8f;
+      }
+      for (i = 0; i < 6; i++)
+         pGamma[i] = (pGamma[i] < 0.0) ? 1.0 - pGamma[i] : 1.0 / (pGamma[i] + 1.0);
+      p = g_AmapPal;
+      for (i = 0; i < 256; i++, p += 3)
+      {
+         rgb[0] = i;
+      rgb[1] = i;
+      rgb[2] = i;
+         ApplyGamma(rgb, p, pGamma);
+      }
+      p = g_AmapPalHere;
+      for (i = 0; i < 256; i++, p += 3)
+      {
+         rgb[0] = i;
+      rgb[1] = i;
+      rgb[2] = i;
+         ApplyGamma(rgb, p, pGamma + 3);
+      }
+      return;
+   }
+
+   p = g_AmapPal;
+   for (i = 0; i < 256; i++, p += 3)
+   {
+      rgb[0] = i;
+      rgb[1] = i;
+      rgb[2] = i;
+      mungeColor(p, rgb, FALSE);
+   }
+   p = g_AmapPalHere;
+   for (i = 0; i < 256; i++, p += 3)
+   {
+      rgb[0] = i;
+      rgb[1] = i;
+      rgb[2] = i;
+      mungeColor(p, rgb, TRUE);
+   }
+}
+
+static void InitAmapPalettes()
+{
+   static BOOL bInited = FALSE;
+   if (bInited)
+      return;
+   bInited = TRUE;
+
+   int scheme = 0;
+   int cnt = 1;
+   if (config_get_value("dark_map_decal_scheme", CONFIG_INT_TYPE, &scheme, &cnt) && cnt > 0 && scheme > 0)
+   {
+      float vals[7];
+      cnt = 7;
+      config_get_value("dark_map_decal_scheme", CONFIG_FLOAT_TYPE, vals, &cnt);
+      BuildAmapPalettes(scheme, &vals[1], cnt - 1);
+      return;
+   }
+   BuildAmapPalettes(0, NULL, 0);
+}
+
 static void
 DrawDecal( IImageSource    *pDecal,
            Rect            *pRect,
@@ -662,25 +910,61 @@ DrawDecal( IImageSource    *pDecal,
 
    grs_bitmap *pBM = (grs_bitmap *) (pDecal->Lock());
 
-   // muck with pallette then display
    oldPalSlot = pBM->align;
-   assert( pBM->w == pBM->row );
 
-   pNewPal = (uchar *) Malloc( 256 * 3 );
-
-   pSrc = palmgr_get_pal( oldPalSlot );
-   pDst = pNewPal;
-   for ( i = 0; i < 256; i++ ) {
-      mungeColor( pDst, pSrc, bYouAreHere );
-      pSrc += 3;
-      pDst += 3;
+   if (pBM->type == BMT_FLAT32)
+   {
+      grs_bitmap bm;
+      uchar *pBits = new uchar[pBM->row * pBM->h];
+      gr_init_bitmap(&bm, pBits, BMT_FLAT32, pBM->flags, pBM->w, pBM->h);
+      pSrc = pBM->bits;
+      pDst = pBits;
+      if (bYouAreHere)
+      {
+         for (i = bm.w * bm.h; i; i--)
+         {
+            pDst[0] = g_AmapPalHere[pSrc[0] * 3 + 2];
+            pDst[1] = g_AmapPalHere[pSrc[1] * 3 + 1];
+            pDst[2] = g_AmapPalHere[pSrc[2] * 3];
+            pDst[3] = pSrc[3];
+            pSrc += 4;
+            pDst += 4;
+         }
+      }
+      else
+      {
+         for (i = bm.w * bm.h; i; i--)
+         {
+            pDst[0] = g_AmapPal[pSrc[0] * 3 + 2];
+            pDst[1] = g_AmapPal[pSrc[1] * 3 + 1];
+            pDst[2] = g_AmapPal[pSrc[2] * 3 + 1];
+            pDst[3] = pSrc[3];
+            pSrc += 4;
+            pDst += 4;
+         }
+      }
+      gd_rgba_bitmap(&bm, pRect->ul.x, pRect->ul.y);
+      gr_close_bitmap(&bm);
+      delete [] pBits;
    }
-   pBM->align = palmgr_alloc_pal( pNewPal );
-   gr_bitmap( pBM, pRect->ul.x, pRect->ul.y );
-   palmgr_release_slot( pBM->align );
-   pBM->align = oldPalSlot;
+   else
+   {
+      pNewPal = (uchar *) f_malloc( 256 * 3 );
 
-   Free( pNewPal );
+      pSrc = palmgr_get_pal( oldPalSlot );
+      pDst = pNewPal;
+      for ( i = 0; i < 256; i++ ) {
+         RemapColor( pDst, pSrc, bYouAreHere );
+         pSrc += 3;
+         pDst += 3;
+      }
+      pBM->align = palmgr_alloc_pal( pNewPal );
+      gd_bitmap( pBM, pRect->ul.x, pRect->ul.y );
+      palmgr_release_slot( pBM->align );
+      pBM->align = oldPalSlot;
+
+      f_free( pNewPal );
+   }
 
   pDecal->Unlock();
   SafeRelease( pDecal );
@@ -707,7 +991,6 @@ void cAutomap::RedrawDisplay()
      return;
    grs_bitmap* map = (grs_bitmap*)mapsrc->Lock(); 
    int numDecals, decal;
-   ulong *pVisitedDecals;
 
    Rect& mapr = mRects[(int)kMap]; 
 
@@ -725,10 +1008,13 @@ void cAutomap::RedrawDisplay()
       DarkAutomapSetLocationVisited( prop->page, prop->location );
    }
 
-   pVisitedDecals = &(gVisited.visited[missdata->num][mPageNum][0]);
    sprintf(buf,"%s/p%03dra",missdata->path,mPageNum); 
    FetchUIRects(buf, tmpRects);
    numDecals = tmpRects.Size();
+   if (numDecals)
+      InitAmapPalettes();
+
+   gAmapLeftAlignNotes = config_is_defined("dark_map_lalign_notes");
 
    //////////////////////////////////////////////////////////////////////////
    //
@@ -746,9 +1032,9 @@ void cAutomap::RedrawDisplay()
          // remember that we are really somewhere
          youAreHere = decal;
 
-      } else {
+      } else if ( !g_bDark1 || (gImEverywhere != 0) ) {
 
-         if ( (pVisitedDecals[decal>>5] & (1 << (decal & 31))) || (gImEverywhere != 0) ) {
+         if ( IsVisited(missdata->num, mPageNum, decal) || (gImEverywhere != 0) ) {
             // Get the image
             sprintf(buf,"%s/p%03dr%03d",missdata->path,mPageNum,decal);
 
@@ -852,6 +1138,39 @@ void cAutomap::RedrawButtons()
 
 ////////////////////////////////////////
 
+BOOL cAutomap::OnKey(uiEvent* ev)
+{
+   short code = ((uiCookedKeyEvent*)ev)->code; 
+   if (!(code & KB_FLAG_DOWN) || mMapMode != kMapModeNormal)
+      return FALSE; 
+
+   int button;
+   switch (code & ~KB_FLAG_DOWN)
+   {
+      case KEY_SPACE:
+         OnButtonList(BUTTONGADG_LCLICK, kDone); 
+         return TRUE; 
+      case KEY_ENTER:
+         metaSndPlayGUICallback(StyleSoundSelect); 
+         button = kGoals; 
+         break; 
+      case KEY_PGUP:
+      case KEY_LEFT:
+         metaSndPlayGUICallback(StyleSoundSelect); 
+         button = kPrev; 
+         break; 
+      case KEY_RIGHT:
+      case KEY_PGDN:
+         metaSndPlayGUICallback(StyleSoundSelect); 
+         button = kNext; 
+         break; 
+      default:
+         return FALSE; 
+   }
+   OnButtonList(BUTTONGADG_LCLICK, button); 
+   return TRUE; 
+}
+
 void cAutomap::OnButtonList(ushort action , int button)
 {
    if (action & (BUTTONGADG_LCLICK|BUTTONGADG_RCLICK))
@@ -918,11 +1237,30 @@ void cAutomap::OnLoopMsg(eLoopMessage msg, tLoopMessageData data)
 
          if (pos)
             mPageNum = pos->page; 
+         else if (config_is_nonzero("dark_map_remember_last"))
+         {
+            if (mpQuestData->Exists(CUR_PAGE_QVAR))
+               mPageNum = mpQuestData->Get(CUR_PAGE_QVAR);
+
+            int min = mpQuestData->Get(MIN_PAGE_QVAR);
+            if (mPageNum < min || mPageNum > mpQuestData->Get(MAX_PAGE_QVAR))
+               mPageNum = min;
+         }
          else // default to first page 
             mPageNum = mpQuestData->Get(MIN_PAGE_QVAR); 
 
       }
       break; 
+
+      case kMsgExitMode:
+         if (config_is_nonzero("dark_map_remember_last"))
+         {
+            if (mpQuestData->Exists(CUR_PAGE_QVAR))
+               mpQuestData->Set(CUR_PAGE_QVAR, mPageNum);
+            else
+               mpQuestData->Create(CUR_PAGE_QVAR, mPageNum, kQuestDataMission);
+         }
+         break;
    }
    cDarkPanel::OnLoopMsg(msg,data);
 }
@@ -935,7 +1273,7 @@ cAutomap::MapRegionEventHandler( uiEvent  *pEvent,
 {
    uiCookedKeyEvent *pKeyEvent;
    uiMouseEvent *pMouseEvent;
-   char c;
+   uchar c;
    bool retVal = FALSE;
    bool doRedraw = FALSE;
    int x, y, len, i;
@@ -974,11 +1312,17 @@ cAutomap::MapRegionEventHandler( uiEvent  *pEvent,
                   }
                   break;
                case KEY_ENTER:
+                  if (!mCurAnnotation.text[0])
+                     break;
                   c = '\n';
                default:
-                  // 
-                  // if key is in range, add it to end of string and redisplay
-                  //
+                  if (c != '\n') {
+                     grs_font *pFont = (grs_font *) mpFontRes->Lock();
+                     BOOL bOutOfRange = (c < (ushort)pFont->min) || (c > (ushort)pFont->max);
+                     mpFontRes->Unlock();
+                     if (bOutOfRange)
+                        break;
+                  }
                   len = strlen( mCurAnnotation.text );
                   if ( len < (MAX_ANNOT_CHARS - 1) ) {
                      mCurAnnotation.text[ len ] = c;
@@ -992,13 +1336,13 @@ cAutomap::MapRegionEventHandler( uiEvent  *pEvent,
 			 if ( (pEvent->subtype & KB_FLAG_DOWN) && (mMapMode == kMapModeNormal) ){            
 				 pKeyEvent = (uiCookedKeyEvent *) pEvent;            
 				 c = kb2ascii( pKeyEvent->code );            			
-				 switch ( c ) {
-				   case KEY_ESC:                  
-					   IPanelMode* pMode = GetPanelMode(); 					  					
-					   pMode->Exit(); 					  					
-					   SafeRelease(pMode); 				  
-					 break;			
-				 } //switch c
+				 if ( c != KEY_ESC )
+					   OnKey( pEvent );
+				 else {
+					   IPanelMode* pMode = GetPanelMode();
+					   pMode->Exit();
+					   SafeRelease(pMode);
+				 }
 			 } //if KB_DOWN and NORMAL
          retVal = TRUE;
          break;
@@ -1180,6 +1524,8 @@ void DarkAutomapDatabaseNotify( ulong       msg,
    {
       case kDatabaseReset:
          gAnnotations.SetSize( 0 );
+         if (gpAutomap)
+            gpAutomap->ResetPage();
          break; 
 
       case kDatabaseLoad:

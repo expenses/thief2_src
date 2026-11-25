@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/framewrk/netman.cpp,v 1.119 1999/10/20 16:43:10 Justin Exp $
 //
 // NetMan.cpp
@@ -118,6 +117,17 @@ struct sNetMsg_Hi {
    eNetMessageType type;
    char yourPlayerNum;
    VersionNum hostVersion;
+};
+
+#define kNetMaxHiPlayers 8
+
+struct sNetMsg_HiPlayers {
+   tNetMsgHandlerID handlerID;
+   eNetMessageType type;
+   char yourPlayerNum;
+   VersionNum hostVersion;
+   char numPlayers;
+   DPID players[kNetMaxHiPlayers];
 };
 
 // The message used for creating the player. This can't be done through
@@ -454,6 +464,8 @@ typedef cContDListNode<cBundledMessage *, 1> cBundledMessageNode;
 // we're only dealing with up to three players (the limit as of this
 // writing), then a hashtable is simply excess overhead.
 //
+#define kMaxBundleSize 0x2000
+
 class cPlayerMsgBundle;
 typedef cDListNode<cPlayerMsgBundle, 1> cPlayerMsgBundleNode;
 
@@ -2679,6 +2691,13 @@ protected:
                      // host, plus any players that we got CREATEPLAYER
                      // system messages for (which is m_MyPlayerNum-1).
                      m_NumPlayers += (m_MyPlayerNum-1);
+                     sNetMsg_HiPlayers *pHi = (sNetMsg_HiPlayers *) msg;
+                     for (int i = 0; i < pHi->numPlayers; i++)
+                     {
+                        DPID player = pHi->players[i];
+                        m_PlayerBundles.AddPlayer(player);
+                        m_PlayerBundlesNG.AddPlayer(player);
+                     }
                      // Tell any listeners that we have joined successfully:
                      NotifyListeners(kNetMsgHi, m_MyPlayerNum);
                      // Tell any other players about us:
@@ -2765,9 +2784,9 @@ protected:
                         failReason = kNetRejectTooMany;
                      else
                         failReason = kNetRejectMisc;
-                     sNetMsg_Hi msg = { gm_NetManagerHandlerID, 
-                                        kNetMsg_Hi,
-                                        -failReason };
+                     sNetMsg_HiPlayers msg = { gm_NetManagerHandlerID, 
+                                               kNetMsg_Hi,
+                                               -failReason };
                      // @HACK: this is pretty horrid, but we can't
                      // allow Hi messages to fall on the floor...
                      BOOL saveNonNetworkLevel = m_bNonNetworkLevel;
@@ -2776,7 +2795,8 @@ protected:
                      m_bNonNetworkLevel = saveNonNetworkLevel;
                      m_DefunctPlayers.Add(createMsg->dpId);
                   } else {
-                     m_NumPlayers++;
+                     if (m_PlayerBundles.GetPlayer(createMsg->dpId) == NULL)
+                        m_NumPlayers++;
                      NetSpew(("DPSYS_CREATEPLAYERORGROUP (numplayers = %d)\n",
                               m_NumPlayers));
                      gm_Net->ResetPlayerData(createMsg->dpId, NULL);
@@ -2787,10 +2807,15 @@ protected:
                         // Send the new player a hello, to let them know
                         // about us.  m_NumPlayers is sent as the
                         // yourPlayerNum field.
-                        sNetMsg_Hi msg = { gm_NetManagerHandlerID, 
-                                           kNetMsg_Hi,
-                                           m_NumPlayers };
+                        sNetMsg_HiPlayers msg = { gm_NetManagerHandlerID, 
+                                                  kNetMsg_Hi,
+                                                  m_NumPlayers };
+                        msg.numPlayers = m_NumPlayers - 2;
                         msg.hostVersion = AppVersion()->num;
+                        int nOthers = 0;
+                        for (cPlayerMsgBundle *pBundle = m_PlayerBundles.GetFirst(); pBundle; pBundle = pBundle->GetNext())
+                           if (pBundle->m_DPID != createMsg->dpId && pBundle->m_DPID != gm_PlayerDPID)
+                              msg.players[nOthers++] = pBundle->m_DPID;
                         // @HACK: this is pretty horrid, but we can't
                         // allow Hi messages to fall on the floor...
                         BOOL saveNonNetworkLevel = m_bNonNetworkLevel;
@@ -2931,6 +2956,28 @@ protected:
             (sizeof(ushort) * pBundle->m_NumMsgs) +
                                            // size header for each msg
             pBundle->m_TotalMsgSize;       // the message data itself
+
+         if (totalSize > kMaxBundleSize)
+         {
+            cPlayerMsgBundle split(pBundle->m_DPID);
+            ulong splitSize = 4;
+            cBundledMessageNode *pSplitNode = pBundle->m_Msgs.GetFirst();
+            while (pSplitNode)
+            {
+               ulong msgSize = pSplitNode->item->m_Size + sizeof(ushort);
+               if (splitSize + msgSize > kMaxBundleSize)
+               {
+                  SendBundle(&split, guaranteed);
+                  splitSize = 4;
+               }
+               split.AddMsg(pSplitNode->item);
+               splitSize += msgSize;
+               pSplitNode = pSplitNode->GetNext();
+            }
+            SendBundle(&split, guaranteed);
+            pBundle->Clear();
+            return;
+         }
 
 #ifdef PLAYTEST
          // The overhead for the packet, amortized per message:
@@ -3585,6 +3632,8 @@ public:
 
       // Clear out any record of pending messages
       m_PendingMsgIDs.ClearAll();
+      m_PlayerBundles.DestroyAll();
+      m_PlayerBundlesNG.DestroyAll();
    }
 
    // Is this a networked game, ready for sending & receiving messages.

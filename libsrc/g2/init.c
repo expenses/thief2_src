@@ -13,9 +13,14 @@
 #include <g2d.h>
 #include <setdrv.h>
 #include <g2makewr.h>
+#include <hw2dapi.h>
 
 void g2_set_canvas(grs_canvas *c)
 {
+   if ((c->bm.flags & BMF_RELOCATABLE) && g_pHW2D) {
+      g2d_canvas_table = g2d_hw2d_canvas_table;
+      return;
+   }
    switch (c->bm.type) {
    case BMT_FLAT8:
       g2d_canvas_table = g2d_flat8_canvas_table; break;
@@ -23,6 +28,8 @@ void g2_set_canvas(grs_canvas *c)
       g2d_canvas_table = g2d_flat16_canvas_table; break;
    case BMT_FLAT24:
       g2d_canvas_table = g2d_flat24_canvas_table; break;
+   case BMT_FLAT32:
+      g2d_canvas_table = g2d_flat32_canvas_table; break;
    default:
       g2d_canvas_table = g2d_gen_canvas_table; break;
    }

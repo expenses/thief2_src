@@ -7,6 +7,113 @@
 #include <bitmap.h>
 #include <grmalloc.h>
 #include <valloc.h>
+#include <mode.h>
+#include <hw2dapi.h>
+#include <gdbm.h>
+#include <f32bm.h>
+
+static void rgba_blend_row32(uchar *src, uchar *dst, int n)
+{
+   uchar *s = src;
+   uchar *d = dst;
+
+   for (; n; n--) {
+      ulong a = s[3];
+
+      d[0] = (s[0] * a + d[0] * (255 - a)) / 255;
+      d[1] = (s[1] * a + d[1] * (255 - a)) / 255;
+      d[2] = (s[2] * a + d[2] * (255 - a)) / 255;
+      s += 4;
+      d += 4;
+   }
+}
+
+static void rgba_blend_row16(uchar *src, ushort *dst, int n)
+{
+   ulong out = 0xff000000;
+   uchar *o = (uchar *)&out;
+   uchar *s = src;
+   ushort *d = dst;
+
+   for (; n; n--) {
+      ulong dc = GR_565_TO_888(*d);
+      uchar *c = (uchar *)&dc;
+      ulong a = s[3];
+
+      o[0] = (s[0] * a + c[0] * (255 - a)) / 255;
+      o[1] = (s[1] * a + c[1] * (255 - a)) / 255;
+      o[2] = (s[2] * a + c[2] * (255 - a)) / 255;
+      *d = GR_8888_TO_565(out);
+      s += 4;
+      d++;
+   }
+}
+
+static void flat32_rgba_ubitmap(grs_bitmap *bm, int x, int y)
+{
+   int h = bm->h;
+   int w = bm->w;
+   int srow, drow;
+   uchar *src;
+   uchar *dst;
+
+   if (w <= 0 || h <= 0)
+      return;
+   srow = bm->row;
+   src = bm->bits;
+   drow = grd_bm.row;
+   dst = grd_bm.bits + drow * y + 4 * x;
+   for (;;) {
+      rgba_blend_row32(src, dst, w);
+      if (--h == 0)
+         break;
+      src += srow;
+      dst += drow;
+   }
+}
+
+static void flat16_rgba_ubitmap(grs_bitmap *bm, int x, int y)
+{
+   int h = bm->h;
+   int w = bm->w;
+   int srow, drow;
+   uchar *src;
+   uchar *dst;
+
+   if (w <= 0 || h <= 0)
+      return;
+   srow = bm->row;
+   src = bm->bits;
+   drow = grd_bm.row;
+   dst = grd_bm.bits + drow * y + 2 * x;
+   for (;;) {
+      rgba_blend_row16(src, (ushort *)dst, w);
+      if (--h == 0)
+         break;
+      src += srow;
+      dst += drow;
+   }
+}
+
+int gd_rgba_bitmap(grs_bitmap *bm, int x, int y)
+{
+   if (bm->type == BMT_FLAT32 && gr_test_bitmap_format(bm, BMF_RGB_8888))
+   {
+      if (g_pHW2D && (grd_canvas->bm.flags & BMF_RELOCATABLE))
+      {
+         int code;
+         g_HW2DBilinear++;
+         code = gd_bitmap(bm, x, y);
+         g_HW2DBilinear--;
+         return code;
+      }
+      if (grd_canvas->bm.type == BMT_FLAT32)
+         return gd_bitmap_opt(bm, x, y, flat32_rgba_ubitmap);
+      if (grd_canvas->bm.type == BMT_FLAT16)
+         return gd_bitmap_opt(bm, x, y, flat16_rgba_ubitmap);
+   }
+   return gd_bitmap(bm, x, y);
+}
 
 uint gr_bm_type_to_flat(uint type)
 {
@@ -20,6 +127,8 @@ uint gr_bm_type_to_flat(uint type)
       type = BMT_FLAT16; break;
    case BMT_BANK24:
       type = BMT_FLAT24; break;
+   case BMT_HW2D32:
+      type = BMT_FLAT32; break;
    }
    return type;
 }
@@ -28,7 +137,7 @@ uchar gdd_pal_index = 0;
 
 static void set_pow2_flag(grs_bitmap *bm)
 {
-   if ((bm->row==(1<<bm->wlog))&&
+   if ((bm->row==(1<<bm->rowlog))&&
        (((bm->h-1)&bm->h)==0)&&
        (((bm->w-1)&bm->w)==0))
       bm->flags |= BMF_POW2;
@@ -44,6 +153,7 @@ void gr_init_bitmap (grs_bitmap *bm, uchar *p, uint type, uint flags,
 {
    int row;
    int v;
+   uint exflags = flags >> 16;
 
    /* generate flat bitmap of appropriate bitdepth to current mode. */
    if (type == BMT_DEVICE_VIDMEM_TO_FLAT)
@@ -66,9 +176,23 @@ void gr_init_bitmap (grs_bitmap *bm, uchar *p, uint type, uint flags,
    case BMT_FLAT16: row = 2*w; break;
    case BMT_FLAT24: row = 3*w; break;
    case BMT_FLAT32: row = 4*w; break;
-   case BMT_RSD8: row = 0; break;
+   case BMT_DXT:
+      switch (exflags & BMF_RGB_MASK) {
+      case BMF_DXT1:
+         row = ((w+3)/4) * 8;
+         break;
+      case BMF_DXT2:
+      case BMF_DXT3:
+      case BMF_DXT4:
+      case BMF_DXT5:
+         row = ((w+3)/4) * 16;
+         break;
+      default:
+         row = 0;
+         break;
+      }
+      break;
    default:
-      Warning(("gr_init_bm(): unsupported type\n"));
       row = 0;
       break;
    }
@@ -85,14 +209,49 @@ void gr_init_bitmap (grs_bitmap *bm, uchar *p, uint type, uint flags,
    bm->row = row;
    bm->wlog = bm->hlog = 0;
 
-   for (v=2; v<=row; v+=v)
+   for (v=2; v<=w; v+=v)
       bm->wlog++;
    for (v=2; v<=h; v+=v)
       bm->hlog++;
+   bm->rowlog = 0;
+   for (v=2; v<=row; v+=v)
+      bm->rowlog++;
+
+   bm->bpp = 0;
+   switch (type) {
+   case BMT_DEVICE_VIDMEM:
+      bm->bpp = grd_mode_info[grd_mode].bitDepth >> 3;
+      break;
+   case BMT_FLAT8:
+   case BMT_BANK8:
+   case BMT_TLUC8:
+      bm->bpp = 1;
+      break;
+   case BMT_FLAT16:
+   case BMT_BANK16:
+      bm->bpp = 2;
+      break;
+   case BMT_FLAT24:
+   case BMT_BANK24:
+      bm->bpp = 3;
+      break;
+   case BMT_FLAT32:
+      bm->bpp = 4;
+      break;
+   }
+
+   bm->h0 = h;
+   bm->w0 = w;
+   *(ushort *)&bm->exflags = (ushort)exflags;
+   bm->mips = 0;
+   bm->extra = NULL;
+   bm->wlog0 = bm->wlog;
+   bm->hlog0 = bm->hlog;
+   bm->pad = 0;
 
    set_pow2_flag(bm);
 
-   if (vMonitor(&bm->bits))
+   if ((bm->flags & (BMF_RELOCATABLE|BMF_DEVICE_VIDMEM)) && vMonitor(&bm->bits, &bm->row))
       bm->flags |= BMF_RELOCATABLE;
 }
 
@@ -104,6 +263,9 @@ void gr_close_bitmap (grs_bitmap *bm)
 
    if (bm->flags&BMF_RELOCATABLE)
       vUnmonitor(&bm->bits);
+
+   if ((bm->exflags & BMEF_HW2DCACHED) && g_pHW2D)
+      IHW2DRenderer_Invalidate(g_pHW2D, bm);
 }
 
 void gr_init_sub_bitmap_unsafe (grs_bitmap *sbm, grs_bitmap *dbm, int x, int y,
@@ -111,6 +273,7 @@ void gr_init_sub_bitmap_unsafe (grs_bitmap *sbm, grs_bitmap *dbm, int x, int y,
 {
    memcpy (dbm, sbm, sizeof (*sbm));
    dbm->w = w; dbm->h = h;
+   dbm->w0 = w; dbm->h0 = h;
 
    dbm->bits += y*dbm->row;
    switch (sbm->type) {
@@ -138,6 +301,7 @@ void gr_init_sub_bitmap_unsafe (grs_bitmap *sbm, grs_bitmap *dbm, int x, int y,
       dbm->bits += 3*x;
       break;
    case BMT_FLAT32:
+   case BMT_HW2D32:
       dbm->bits += 4*x;
       break;
    case BMT_RSD8:
@@ -152,7 +316,7 @@ void gr_init_sub_bitmap_unsafe (grs_bitmap *sbm, grs_bitmap *dbm, int x, int y,
    // will work (since it worked for the parent) so we don't have to test
    // return value.
    if (sbm->flags & BMF_RELOCATABLE) {
-      vMonitor(&dbm->bits);
+      vMonitor(&dbm->bits, &dbm->row);
       dbm->flags |= BMF_RELOCATABLE;
    }
 }
@@ -183,15 +347,19 @@ grs_bitmap *gr_alloc_bitmap (uint type, uint flags, int w, int h)
    int size=sizeof(tmp_bm);
 
    gr_init_bitmap(&tmp_bm, NULL, type, flags, w, h);
-   if (type!=BMT_DEVICE_VIDMEM)
-      size += tmp_bm.row*tmp_bm.h;
+   if (type!=BMT_DEVICE_VIDMEM) {
+      if (type == BMT_DXT)
+         size += ((tmp_bm.h + 3) / 4) * tmp_bm.row;
+      else
+         size += tmp_bm.h*tmp_bm.row;
+   }
 
    bm=(grs_bitmap *)gr_malloc(size);
 
    if (bm != NULL) {
       memcpy(bm, &tmp_bm, sizeof(tmp_bm));
       if (type == BMT_DEVICE_VIDMEM) {
-         if (vAlloc(&bm->bits, w, h))
+         if (vAlloc(&bm->bits, &bm->row, w, h))
             bm->flags |= BMF_RELOCATABLE;
       } else {
          bm->bits = ((uchar *)bm) + sizeof(tmp_bm);

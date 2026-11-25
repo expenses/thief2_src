@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aiactjr.cpp,v 1.20 2000/02/28 11:29:35 toml Exp $
 //
@@ -163,7 +162,6 @@ STDMETHODIMP_(eAIResult) cAIJointRotateAction::Enact(ulong deltaTime)
    floatang jointAng;
    floatang facingAng;
    float deltaAng;
-   float maxTurn;
    BOOL finish;
 
    if (m_schemaHandle == SCH_HANDLE_NULL)
@@ -188,8 +186,9 @@ STDMETHODIMP_(eAIResult) cAIJointRotateAction::Enact(ulong deltaTime)
       // @TODO: figure out why AITurnRate is all screwed up in the release build
       // old code here return bad values for some reason
       // old code: maxTurn = -AIGetTurnRate(m_pAIState->GetID())*float(deltaTime);
+      float maxTurn = kAIDefaultTurnRate;
       g_pAITurnRateProperty->Get(m_pAIState->GetID(), &maxTurn);
-      maxTurn = -1*DEGREES(maxTurn/1000.0)*float(deltaTime);
+      maxTurn = -(DEGREES(maxTurn)/1000.0*float(deltaTime));
       deltaAng = max(maxTurn, deltaAng);
       finish = (deltaAng>maxTurn);
    }
@@ -198,8 +197,9 @@ STDMETHODIMP_(eAIResult) cAIJointRotateAction::Enact(ulong deltaTime)
       deltaAng = (m_targetAng-facingAng).value;
       Assert_(deltaAng>=0);
       ConfigSpew("JointRotate", ("delta %g ", deltaAng));
+      float maxTurn = kAIDefaultTurnRate;
       g_pAITurnRateProperty->Get(m_pAIState->GetID(), &maxTurn);
-      maxTurn = DEGREES(maxTurn/1000.0)*float(deltaTime);
+      maxTurn = DEGREES(maxTurn)/1000.0*float(deltaTime);
       deltaAng = min(maxTurn, deltaAng);
       finish = (deltaAng<maxTurn);
    }

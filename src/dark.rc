@@ -66,7 +66,7 @@ END
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 1,9,0,0
- PRODUCTVERSION 1,0,0,1
+ PRODUCTVERSION 1,2,7,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -91,12 +91,12 @@ BEGIN
 #endif
         BEGIN
             VALUE "CompanyName", "Looking Glass Studios\0"
-            VALUE "FileDescription", "Thief 2:The Metal Age\0"
+            VALUE "FileDescription", "Thief 2: The Metal Age\0"
             VALUE "FileVersion", "1, 0, 0, 0\0"
             VALUE "LegalCopyright", "Copyright \251 1998\0"
             VALUE "OriginalFilename", "thief2.EXE\0"
-            VALUE "ProductName", "Thief 2:The Metal Age\0"
-            VALUE "ProductVersion", "1.18\0"
+            VALUE "ProductName", "Thief 2: The Metal Age\0"
+            VALUE "ProductVersion", "1.27\0"
         END
     END
     BLOCK "VarFileInfo"
@@ -111,6 +111,14 @@ END
 
 
 
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Manifest
+//
+
+1                       24      "thief2.exe.manifest"
 
 
 #ifdef APSTUDIO_INVOKED

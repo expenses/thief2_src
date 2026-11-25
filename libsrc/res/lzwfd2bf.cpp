@@ -31,6 +31,7 @@
 #include <io.h>
 
 #include <lg.h>
+#include <lg_file.h>
 #ifndef __LZW_H
 #include <lzw.h>
 #endif
@@ -94,7 +95,7 @@ static unsigned int LzwInputCode()
     {
         if (lzwReadBuffIndex == LZW_FD_READ_BUFF_SIZE)
         {
-            read(lzwFdSrc, lzwFdReadBuff, LZW_FD_READ_BUFF_SIZE);
+            lg_read(lzwFdSrc, lzwFdReadBuff, LZW_FD_READ_BUFF_SIZE);
             lzwReadBuffIndex = 0;
         }
         c = lzwFdReadBuff[lzwReadBuffIndex++];

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/engfeat/inv_rend.c,v 1.47 2000/02/19 13:15:07 toml Exp $
 // code to draw the current inventory object
 // more generally, code to support the issue of rendering models to various canvases
@@ -17,12 +16,15 @@
 #include <g2.h>
 #include <font.h>
 #include <r3d.h>
+#include <simtime.h>
 #include <md.h>
 #include <mdutil.h>
 #include <matrix.h>
 #include <mlight.h>
 #include <string.h>
 #include <lgd3d.h>
+#include <hw2dapi.h>
+#include <primfunc.h>
 #include <scrnman.h>
 
 #include <mprintf.h>
@@ -80,6 +82,8 @@ struct _invRendState {
 };
 
 // the override how i draw properties
+EXTERN int g_nMipmapMode;
+
 static IInvRenderProperty* gpInvRendProp = NULL;
 
 // The path for finding bitmaps
@@ -92,6 +96,7 @@ static float gRenderZoom = 4.0;
 // actual renderer
 
 EXTERN BOOL g_lgd3d;
+EXTERN BOOL r3d_using_g2;
 EXTERN BOOL g_null_raster;
 int g_inv_bcolor = -1;
 
@@ -116,7 +121,7 @@ static mls_multi_light lights[] =
 static void start_ir_stride(void)
 {
 #ifdef RGB_LIGHTING
-   if( g_lgd3d )
+   if( g_lgd3d || r3d_using_g2 )
    {
       r3d_glob.cur_stride = sizeof(g2s_point); // for
       mdd_rgb_lighting = TRUE;
@@ -139,6 +144,9 @@ static void end_ir_stride(void)
 #define NUM_LIGHTS (sizeof(lights)/sizeof(lights[0]))
 
 // if there is a back buffer, render there, else render to vis_buffer
+#define INVREND_BM_BOTTOM        12
+#define INVREND_BM_SCALED_MARGIN 42
+
 static void render_single_obj(invRendState *us, BOOL bClearZBuffer)
 {
    int clr_color=g_inv_bcolor;
@@ -183,6 +191,7 @@ static void render_single_obj(invRendState *us, BOOL bClearZBuffer)
       mxs_matrix cam_mat;
       mds_model  *m;
       mls_multi_light tmplights[NUM_LIGHTS];
+      uint old_zmode;
 
       // check that it's actually an md model
       // MAHK 7/30: this is basically here to catch mesh models
@@ -195,7 +204,14 @@ static void render_single_obj(invRendState *us, BOOL bClearZBuffer)
 
 
       cam_base.el[0]=us->cam_dist*zoom;
-      if (us->flags&INVREND_DISTANT)
+      if (us->flags&INVREND_NEARER)
+      {
+         if (us->flags&INVREND_DISTANT)
+            cam_base.el[0]*=1.50;
+         else
+            cam_base.el[0]*=1.25;
+      }
+      else if (us->flags&INVREND_DISTANT)
          cam_base.el[0]*=2.00;
 
       mx_ang2mat(&cam_mat,&us->off_ang);
@@ -222,6 +238,13 @@ static void render_single_obj(invRendState *us, BOOL bClearZBuffer)
          }
       }
 
+      if (r3d_using_g2)
+      {
+         old_zmode = IHW2DRenderer_SetZMode(g_pHW2D, kHW2DZWrite|kHW2DZTest);
+         if (bClearZBuffer)
+            IHW2DRenderer_ClearDepth(g_pHW2D, 0, 0, grd_bm.w, grd_bm.h);
+      }
+
       // now start up the 3d
       r3_start_frame();
       r3_set_zoom(zoom);
@@ -245,7 +268,7 @@ static void render_single_obj(invRendState *us, BOOL bClearZBuffer)
             parms=getRendParms(us->obj_id,m);
          md_mat_colors_set(m);
          mld_multi_hilight = 0;
-         mld_multi_ambient = 0.1;
+         mld_multi_rgb_ambient.x = mld_multi_rgb_ambient.y = mld_multi_rgb_ambient.z = mld_multi_ambient = 0.1;
          mld_multi_ambient_only = FALSE;
          mld_multi_unlit = FALSE;
          ml_multi_set_lights_for_object(NUM_LIGHTS,tmplights,&obj_loc,2.0);
@@ -260,12 +283,29 @@ static void render_single_obj(invRendState *us, BOOL bClearZBuffer)
 
       r3_end_object();      // and close down the frame
       r3_end_frame();
+
+      if (r3d_using_g2)
+         IHW2DRenderer_SetZMode(g_pHW2D, old_zmode);
    }
    else if (us->flags&INVREND_BITMAP)
    {
       grs_bitmap *bm = IRes_Lock(us->pBMRes);
       bm->align = us->bitmappalnum;
-      gr_bitmap(bm,0,0);
+      if (bm->h < grd_bm.h - INVREND_BM_BOTTOM && config_is_defined("scaled_inv_bitmaps"))
+      {
+         int h = grd_bm.h - INVREND_BM_SCALED_MARGIN;
+         float scale = (float)h / bm->h;
+         int w = scale * bm->w;
+         int x = (w < grd_bm.w) ? (grd_bm.w - w) >> 1 : 0;
+         int y = (h < grd_bm.h - INVREND_BM_BOTTOM) ? (grd_bm.h - h - INVREND_BM_BOTTOM) >> 1 : 0;
+         gr_scale_bitmap(bm,x,y,w,h);
+      }
+      else
+      {
+         int x = (bm->w < grd_bm.w) ? (grd_bm.w - bm->w) >> 1 : 0;
+         int y = (bm->h < grd_bm.h - INVREND_BM_BOTTOM) ? (grd_bm.h - bm->h - INVREND_BM_BOTTOM) >> 1 : 0;
+         gr_bitmap(bm,x,y);
+      }
       IRes_Unlock(us->pBMRes);
    }
    else
@@ -292,6 +332,10 @@ static void _invInitCamera(invRendState *us)
 static void _invGetModelIdx(invRendState *us)
 {
    int new_idx;
+   int old_mipmap_mode = g_nMipmapMode;
+
+   if (us->flags & INVREND_NOMIPMAP)
+      g_nMipmapMode = 0;
 
    us->model_idx=INV_NO_MODEL;    // so we have a value if nothing works
      us->bitmappalnum=0;          // so if we aren't a bitmap, this is set
@@ -320,10 +364,15 @@ static void _invGetModelIdx(invRendState *us)
                                        0);
          if (new_pRes)
          {
-            IRes *pPallRes = IResMan_Retype(pResMan,
+            grs_bitmap *bm = IRes_Lock(new_pRes);
+            BOOL palettized = (bm != NULL && bm->type <= BMT_FLAT8);
+            IRes *pPallRes;
+
+            IRes_Unlock(new_pRes);
+            pPallRes = palettized ? IResMan_Retype(pResMan,
                                        new_pRes,
                                        RESTYPE_PALETTE,
-                                       0);
+                                       0) : NULL;
 
 
             us->pBMRes=new_pRes; //ok, so we send this resource over to "us"
@@ -355,6 +404,21 @@ static void _invGetModelIdx(invRendState *us)
    }
    if ((us->model_idx==INV_NO_MODEL) && (!us->pBMRes))
       Warning(("No Inventory Model IDX for %d",us->obj_id));
+   g_nMipmapMode = old_mipmap_mode;
+}
+
+static void _invReloadModelIdx(invRendState *us)
+{
+   if (us->rendtype.type == kInvRenderDefault && (us->flags & INVREND_MODEL))
+   {
+      int old_mipmap_mode = g_nMipmapMode;
+
+      if (us->flags & INVREND_NOMIPMAP)
+         g_nMipmapMode = 0;
+      us->model_idx = INV_NO_MODEL;
+      ObjGetModelNumber(us->obj_id, &us->model_idx);
+      g_nMipmapMode = old_mipmap_mode;
+   }
 }
 
 static void _invFreeModelIdx(invRendState *us)
@@ -408,7 +472,7 @@ static void invrend_init_state(invRendState* us, int flags, const Rect *r, grs_c
 // need to look up inv_rend property here!
 invRendState *invRendBuildState(int flags, ObjID o_id, const Rect *r, grs_canvas *draw_cnv)
 {
-   invRendState *us=(invRendState *)Malloc(sizeof(invRendState));
+   invRendState *us=(invRendState *)Calloc(sizeof(invRendState));
    sInvRenderType defprop = { kInvRenderDefault };
    sInvRenderType* rendprop = &defprop;
 
@@ -424,7 +488,7 @@ invRendState *invRendBuildState(int flags, ObjID o_id, const Rect *r, grs_canvas
 // need to look up inv_rend property here!
 invRendState *invRendBuildStateFromType(int flags, sInvRenderType* type, const Rect *r, grs_canvas *draw_cnv)
 {
-   invRendState *us=(invRendState *)Malloc(sizeof(invRendState));
+   invRendState *us=(invRendState *)Calloc(sizeof(invRendState));
 
    us->obj_id = OBJ_NULL;
    us->rendtype = *type;
@@ -490,6 +554,8 @@ void invRendUpdateState(invRendState *us, int flags, ObjID o_id, const Rect *r, 
       _invGetModelIdx(us);
       _invInitCamera(us);
    }
+   else if (us->obj_id)
+      _invReloadModelIdx(us);
    invRendSetRect(us,r);
    invRendSetCanvas(us,draw_cnv);
    if (flags&INVREND_SET)
@@ -558,7 +624,14 @@ void invRendDrawUpdate(invRendState *us)
       render_single_obj(us, TRUE);
 
    if (us->flags&INVREND_ROTATE)
-      us->off_ang.el[2]+=0x0100;
+   {
+      ulong step = gRealFrameTicks*0x3c00/1000;
+      if (step < 8)
+         step = 8;
+      else if (step > 0x400)
+         step = 0x400;
+      us->off_ang.el[2]+=step;
+   }
    //   us->off_ang.el[1]+=0x100;  // if you want wack-a-tronic implementation
 }
 

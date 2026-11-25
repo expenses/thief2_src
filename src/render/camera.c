@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/camera.c,v 1.35 2000/02/19 12:35:41 toml Exp $
 
 // camera stuff
@@ -18,6 +17,7 @@
 #include <physapi.h>
 #include <phmoapi.h>
 #include <camera.h>
+#include <camovl.h>
 #include <config.h>
 #include <plyrmode.h>
 #include <rendprop.h>
@@ -28,9 +28,18 @@
 #endif 
 
 #include <mprintf.h>
+#include <phclimb.h>
+#include <sphrcst.h>
+#include <simtime.h>
+#include <crjoint.h>
+#include <wrfunc.h>
+#include <phconst.h>
 
 //shock hack (gen_bind.cpp)  I'm using it here because it's useful.
-extern BOOL gNoMoveKeys;
+EXTERN BOOL gNoMoveKeys;
+
+void CameraSendAttachMessages(ObjID oldObj, ObjID newObj);
+BOOL g_bCameraQuietAttach = FALSE;
 
 mxs_vector CameraPosOffsets[MAX_CAMERA_MODE] = { { 0,0,0 }, { -5,0,3 }, { 0,0,0 }, { 0,0,0 }, { 0,0,0 }, {0,0,0} , {0,0,0} };
 mxs_angvec CameraAngOffsets[MAX_CAMERA_MODE] = { { 0,0,0 }, { 0,2048,0 }, { 0,0,0 }, { 0,0,0 }, { 0,0,0 }, {0,0,0}, {0,0,0} };
@@ -45,7 +54,11 @@ static void CameraSwitchProcess(Camera *cam, BOOL DoFlash, ObjID newobj)
   if (cam == PlayerCamera())
     {
 #ifdef THIEF
-      if (DoFlash) FlashOnlyPlayer(1.0);
+      if (DoFlash)
+      {
+         FlashOnlyPlayer(1.0);
+         CameraOverlayCameraSwitch();
+      }
 #endif 
       gNoMoveKeys = (cam->mode != FIRST_PERSON);
       if (gNoMoveKeys)
@@ -86,6 +99,7 @@ Camera* CameraInit(mxs_vector *pos, mxs_angvec *ang, ObjID objid)
       cam->ang_off.ty = 0;
       cam->ang_off.tz = 0;
       cam->objid = objid;
+      cam->unknown0 = 0;
    }
 
    if ((cam->mode == FIRST_PERSON) && PhysObjHasPhysics(cam->objid))
@@ -125,8 +139,10 @@ void CameraDetach(Camera *cam)
 {
    if (cam != NULL)
    {
+      ObjID oldObj = cam->objid;
       cam->objid = 0;
       cam->mode = DETACHED;
+      CameraSendAttachMessages(oldObj, OBJ_NULL);
    }
 }
 
@@ -150,8 +166,9 @@ void CameraAttach(Camera *cam, ObjID objid)
    BOOL DoFlash = FALSE;
    if (cam != NULL)
    {
-      if (cam->objid != OBJ_NULL)
-	ObjSetHasRefs(cam->objid, TRUE);
+      ObjID oldObj = cam->objid;
+      if (oldObj != OBJ_NULL)
+	ObjSetHasRefs(oldObj, TRUE);
       cam->objid = objid;
       if (objid == PlayerObject())
 	{
@@ -164,7 +181,8 @@ void CameraAttach(Camera *cam, ObjID objid)
       else
          cam->mode = OBJ_ATTACH; 
 
-
+      if (!g_bCameraQuietAttach)
+         CameraSendAttachMessages(oldObj, objid);
    }
 }
 
@@ -177,8 +195,9 @@ void CameraView(Camera *cam, ObjID objid)
 {
   if (cam != NULL)
     {
-      if (cam->objid != OBJ_NULL)
-	ObjSetHasRefs(cam->objid, TRUE);
+      ObjID oldObj = cam->objid;
+      if (oldObj != OBJ_NULL)
+	ObjSetHasRefs(oldObj, TRUE);
       cam->objid = objid;
       if (objid == PlayerObject())
 	{
@@ -197,6 +216,7 @@ void CameraView(Camera *cam, ObjID objid)
 	  Warning(("Remote attach should only attach to physical objects.  Making it OBJ_ATTACH instead.\n"));
 	  cam->mode=OBJ_ATTACH;
 	}
+      CameraSendAttachMessages(oldObj, objid);
     }
 }
 
@@ -208,8 +228,9 @@ void CameraRemote(Camera *cam, ObjID objid)
 {
   if (cam != NULL)
     {
-      if (cam->objid != OBJ_NULL)
-	ObjSetHasRefs(cam->objid, TRUE);
+      ObjID oldObj = cam->objid;
+      if (oldObj != OBJ_NULL)
+	ObjSetHasRefs(oldObj, TRUE);
       cam->objid = objid;
       if (objid == PlayerObject())
 	{
@@ -227,7 +248,8 @@ void CameraRemote(Camera *cam, ObjID objid)
 	{
 	  Warning(("Remote attach should only attach to physical objects.  Making it OBJ_ATTACH instead.\n"));
 	  cam->mode=OBJ_ATTACH;
-	}      
+	}
+      CameraSendAttachMessages(oldObj, objid);      
 
     }
 }
@@ -317,6 +339,9 @@ void CameraUpdate(Camera *cam)
       {
          if ((cam->mode == FIRST_PERSON) && PhysObjHasPhysics(cam->objid))
          {
+            if (g_bPhysFrameSkipped && PhysObjIsRopeClimbing(cam->objid))
+               return;
+
             PhysGetSubModLocation(cam->objid, 0, &cam->pos);
 
             PhysGetModRotation(cam->objid, &cam->ang);
@@ -324,26 +349,26 @@ void CameraUpdate(Camera *cam)
 
             PhysAdjustPlayerHead(&cam->pos, &cam->ang);
          }
-	 else
-	 if ((cam->mode == REMOTE_CAM) && (cam->objid != OBJ_NULL) && (PhysObjHasPhysics(cam->objid)))
-	   {
-	     ObjPos* pos = ObjPosGet(cam->objid); //get our attached obj pos.
-	     if (pos) 
-	       {
-		 cam->pos = pos->loc.vec;
-		 cam->ang = pos->fac;
-	       }
-	   }
-	 else
-	 if ((cam->mode == VIEW_CAM) && (cam->objid != OBJ_NULL) && (PhysObjHasPhysics(cam->objid)))
-	   {
-	     ObjPos* pos = ObjPosGet(cam->objid); //get our attached obj pos.
-	     if (pos) 
-	       {
-		 cam->pos = pos->loc.vec;
-		 cam->ang = pos->fac;
-	       }
-	   }
+         else
+         if ((cam->mode == REMOTE_CAM) && (cam->objid != OBJ_NULL) && (PhysObjHasPhysics(cam->objid)))
+         {
+            ObjPos* pos = ObjPosGet(cam->objid); //get our attached obj pos.
+            if (pos)
+            {
+               cam->pos = pos->loc.vec;
+               cam->ang = pos->fac;
+            }
+         }
+         else
+         if ((cam->mode == VIEW_CAM) && (cam->objid != OBJ_NULL) && (PhysObjHasPhysics(cam->objid)))
+         {
+            ObjPos* pos = ObjPosGet(cam->objid); //get our attached obj pos.
+            if (pos)
+            {
+               cam->pos = pos->loc.vec;
+               cam->ang = pos->fac;
+            }
+         }
          else
          if ((cam->mode == TRACKING) && (cam->objid != OBJ_NULL))
          {
@@ -363,7 +388,7 @@ void CameraUpdate(Camera *cam)
             if ((mx_mag2_vec(&y_axis) > 0) && (mx_mag2_vec(&z_axis) > 0))
             {
                mxs_matrix rotation;
-           
+
                rotation.vec[0] = x_axis;
                rotation.vec[1] = y_axis;
                rotation.vec[2] = z_axis;
@@ -374,7 +399,7 @@ void CameraUpdate(Camera *cam)
          else
          if (cam->mode != DETACHED)
          {
-            ObjPos* pos = ObjPosGet(cam->objid); 
+            ObjPos* pos = ObjPosGet(cam->objid);
             if (pos)
             {
                cam->pos = pos->loc.vec;
@@ -382,6 +407,94 @@ void CameraUpdate(Camera *cam)
             }
          }
 
+         if (cam->mode == THIRD_PERSON)
+         {
+            Location start, end;
+            mxs_vector delta, eye_offset, sub_pos;
+            float hit_time = 1.0;
+
+            mx_ang2mat(&mat, &cam->ang);
+
+            MakeLocationFromVector(&start, &cam->pos);
+            if ((cam->objid != OBJ_NULL) && (cam->objid == PlayerObject()) && PhysObjHasPhysics(cam->objid))
+            {
+               if (!g_bPhysFrameSkipped || !PhysObjIsRopeClimbing(cam->objid))
+               {
+                  PhysGetSubModLocation(cam->objid, 0, &sub_pos);
+                  mx_mk_vec(&eye_offset, 0, 0, gEyeLoc);
+                  mx_addeq_vec(&sub_pos, &eye_offset);
+                  MakeLocationFromVector(&start, &sub_pos);
+               }
+            }
+            else
+               GetCreatureNeckLoc(cam->objid, &start);
+
+            mx_scale_add_vec(&end.vec, &cam->pos, &mat.vec[0], CameraPosOffsets[cam->mode].x);
+            mx_scale_addeq_vec(&end.vec, &mat.vec[1], CameraPosOffsets[cam->mode].y);
+            mx_scale_addeq_vec(&end.vec, &mat.vec[2], CameraPosOffsets[cam->mode].z);
+            end.cell = CELL_INVALID;
+            end.hint = CELL_INVALID;
+            mx_sub_vec(&delta, &end.vec, &start.vec);
+
+            if (!SphrSphereInWorld(&start, 1.50001, 0))
+            {
+               hit_time = 0;
+               mx_zero_vec(&delta);
+            }
+            else if (!SphrRaycast(&start, &end, NULL, &hit_time, NULL, NULL, 1.5))
+               mx_scaleeq_vec(&delta, hit_time);
+
+            if (g_bCameraQuietAttach)
+               cam->unknown0 = 1.0 - hit_time;
+            else
+            {
+               float cur = 1.0 - cam->unknown0;
+               double rate = GetSimFrameTime() / 1000.0 * 5.0;
+               double min_step = rate * 0.75;
+               float step;
+
+               if (hit_time > cur)
+               {
+                  step = (hit_time - cur) * rate;
+                  if (step < min_step)
+                     step = min_step;
+                  step = cur + step;
+                  if (hit_time < step)
+                     step = hit_time;
+               }
+               else
+               {
+                  step = cur;
+                  if (hit_time < cur)
+                  {
+                     step = (cur - hit_time) * rate;
+                     if (step < min_step)
+                        step = min_step;
+                     step = cur - step;
+                     if (step < hit_time)
+                        step = hit_time;
+                  }
+               }
+
+               if (step != hit_time)
+               {
+                  mx_scale_add_vec(&end.vec, &start.vec, &delta, step);
+                  end.cell = CELL_INVALID;
+                  end.hint = CELL_INVALID;
+                  if (ComputeCellForLocation(&end) == CELL_INVALID)
+                     step = hit_time;
+               }
+
+               cam->unknown0 = 1.0 - step;
+               mx_scaleeq_vec(&delta, step);
+            }
+
+            mx_add_vec(&cam->pos, &delta, &start.vec);
+            cam->ang.tx += CameraAngOffsets[cam->mode].tx;
+            cam->ang.ty += CameraAngOffsets[cam->mode].ty;
+            cam->ang.tz += CameraAngOffsets[cam->mode].tz;
+         }
+         else
          if ((cam->mode != FIRST_PERSON) && (cam->mode != REMOTE_CAM) && (cam->mode != VIEW_CAM))
          {
             // add in the camera offset
@@ -410,7 +523,7 @@ void CameraUpdate(Camera *cam)
 void CameraNextMode(Camera *cam)
 {
    if (cam != NULL)
-      if (++cam->mode >= MAX_CAMERA_MODE)
+      if ((cam->mode = (eCameraMode)(cam->mode + 1)) >= MAX_CAMERA_MODE)
 	cam->mode = FIRST_PERSON;
 
 }
@@ -458,6 +571,7 @@ ObjID CameraGetObjID(Camera *cam)
 #include <string.h>
 
 #include <dump.h>
+#include <lg_file.h>
 
 #include <status.h>
 #include <memall.h>
@@ -476,7 +590,7 @@ void CameraSave(Camera *cam, char *str)
    else
    {
       // add .cam?
-      fh=open(str,O_BINARY|O_WRONLY|O_CREAT,S_IREAD|S_IWRITE);
+      fh=lg_open(str,O_BINARY|O_WRONLY|O_CREAT|O_TRUNC,S_IREAD|S_IWRITE);
    }
    if (fh==-1)
       Status("Couldnt Open File");
@@ -489,8 +603,8 @@ void CameraSave(Camera *cam, char *str)
       CameraGetLocation(cam, &pos, &ang);
       sprintf(buf,"%x %x %x %x %x %x",
               *((int *)&pos.x),*((int *)&pos.y),*((int *)&pos.z),(int)ang.el[0],(int)ang.el[1],(int)ang.el[2]);
-      write(fh,buf,strlen(buf));
-      close(fh);
+      lg_write(fh,buf,strlen(buf));
+      lg_close(fh);
       sprintf(buf,"Wrote %s",str);
       Status(buf);
    }

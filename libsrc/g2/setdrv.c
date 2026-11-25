@@ -17,6 +17,8 @@ void g2_use_default_drivers()
 //   g2d_flat24_canvas_table = g2d_default_flat24_canvas_table;
    g2d_flat24_canvas_table = g2d_default_gen_canvas_table;
    g2d_gen_canvas_table = g2d_default_gen_canvas_table;
+   g2d_flat32_canvas_table = g2d_default_flat32_canvas_table;
+   g2d_hw2d_canvas_table = g2d_default_hw2d_canvas_table;
 }
 
 void g2_use_generic_drivers()

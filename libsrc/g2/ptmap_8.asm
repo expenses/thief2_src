@@ -75,10 +75,21 @@ l8_16_last_mask_v      dd 0deadbeefh
 l8_16_last_p_src       dd 0deadbeefh
 l8_16_last_light_table dd 0deadbeefh
 
+u8_32_last_mask_u      dd 0deadbeefh
+u8_32_last_mask_v      dd 0deadbeefh
+u8_32_last_p_src       dd 0deadbeefh
+                       
+l8_32_last_mask_u      dd 0deadbeefh
+l8_32_last_mask_v      dd 0deadbeefh
+l8_32_last_p_src       dd 0deadbeefh
+l8_32_last_light_table dd 0deadbeefh
+
 u8_last_shift_v        db 0ach
 l8_last_shift_v        db 0ach
 u8_16_last_shift_v     db 0ach
 l8_16_last_shift_v     db 0ach
+u8_32_last_shift_v     db 0ach
+l8_32_last_shift_v     db 0ach
 
 _DATA	ends
 
@@ -301,7 +312,7 @@ g2pt_u8_p_src_7:
         mov     ebx, GRS_BITMAP_BITS[eax]
 
         mov     edx, GRS_BITMAP_W[eax]  ;width AND height
-        mov     al, GRS_BITMAP_WLOG[eax]
+        mov     al, GRS_BITMAP_ROWLOG[eax]
 
         mov     cl, 16
         sub     edx, 010001h            ;convert to masks
@@ -554,7 +565,7 @@ g2pt16_u8_p_src_7:
         mov     ebx, GRS_BITMAP_BITS[eax]
 
         mov     edx, GRS_BITMAP_W[eax]  ;width AND height
-        mov     al, GRS_BITMAP_WLOG[eax]
+        mov     al, GRS_BITMAP_ROWLOG[eax]
 
         mov     cl, 16
         sub     edx, 010001h            ;convert to masks
@@ -837,7 +848,7 @@ g2pt_l8_light_table_7:
         mov     ebx, GRS_BITMAP_BITS[eax]
 
         mov     edx, GRS_BITMAP_W[eax]  ;width AND height
-        mov     al, GRS_BITMAP_WLOG[eax]
+        mov     al, GRS_BITMAP_ROWLOG[eax]
 
         mov     cl, 16
         sub     edx, 010001h            ;convert to masks
@@ -1137,7 +1148,7 @@ g2pt16_l8_light_table_7:
         mov     ebx, GRS_BITMAP_BITS[eax]
 
         mov     edx, GRS_BITMAP_W[eax]  ;width AND height
-        mov     al, GRS_BITMAP_WLOG[eax]
+        mov     al, GRS_BITMAP_ROWLOG[eax]
 
         mov     cl, 16
         sub     edx, 010001h            ;convert to masks
@@ -1683,9 +1694,9 @@ g2pt816_t8_long_2:
   _FUNCDEF_ASM g2pt_clut_8
         push   esi
         push   eax
-        push   ebx
 
         mov    esi,_g2pt_clut
+        nop
 
         xor    ecx,ecx
         xor    eax,eax
@@ -1729,109 +1740,477 @@ g2pt816_t8_long_2:
         mov    b _g2pt_buffer+6,cl
         mov    b _g2pt_buffer+7,dl
 
-        pop    ebx
         pop    eax
         pop    esi
 
         jmp    [_g2pt_clut_8_chain]
 
+; 32 bit texels
 
-  _FUNCDEF_ASM g2pt16_clut_8
-        push   esi
-        push   eax
+   _FUNCDEF_ASM g2pt32_unlit_8
+
+        mov     ebx, esi
+        mov     edi, eax
+
+        shr     ebx, 16
+        and     edi, 0deadbeefh
+g2pt_u32_mask_v_0:
+
+        shr     edi, 0ach
+g2pt_u32_shift_v_0:
+        and     ebx, 0deadbeefh
+g2pt_u32_mask_u_0:
+
+        add     esi, edx
+        add     eax, ebp
+
+        mov     ecx, 0deadbeefh[edi + 4*ebx]
+g2pt_u32_p_src_0:
+        mov     edi, eax
+
+        mov     d _g2pt_buffer, ecx
+        mov     ebx, esi
+
+        shr     ebx, 16
+        and     edi, 0deadbeefh
+g2pt_u32_mask_v_1:
+
+        shr     edi, 0ach
+g2pt_u32_shift_v_1:
+        and     ebx, 0deadbeefh
+g2pt_u32_mask_u_1:
+
+        add     esi, edx
+        add     eax, ebp
+
+        mov     ecx, 0deadbeefh[edi + 4*ebx]
+g2pt_u32_p_src_1:
+        mov     edi, eax
+
+        mov     d _g2pt_buffer+4, ecx
+        mov     ebx, esi
+
+        shr     ebx, 16
+        and     edi, 0deadbeefh
+g2pt_u32_mask_v_2:
+
+        shr     edi, 0ach
+g2pt_u32_shift_v_2:
+        and     ebx, 0deadbeefh
+g2pt_u32_mask_u_2:
+
+        add     esi, edx
+        add     eax, ebp
+
+        mov     ecx, 0deadbeefh[edi + 4*ebx]
+g2pt_u32_p_src_2:
+        mov     edi, eax
+
+        mov     d _g2pt_buffer+8, ecx
+        mov     ebx, esi
+
+        shr     ebx, 16
+        and     edi, 0deadbeefh
+g2pt_u32_mask_v_3:
+
+        shr     edi, 0ach
+g2pt_u32_shift_v_3:
+        and     ebx, 0deadbeefh
+g2pt_u32_mask_u_3:
+
+        add     esi, edx
+        add     eax, ebp
+
+        mov     ecx, 0deadbeefh[edi + 4*ebx]
+g2pt_u32_p_src_3:
+        mov     edi, eax
+
+        mov     d _g2pt_buffer+12, ecx
+        mov     ebx, esi
+
+        shr     ebx, 16
+        and     edi, 0deadbeefh
+g2pt_u32_mask_v_4:
+
+        shr     edi, 0ach
+g2pt_u32_shift_v_4:
+        and     ebx, 0deadbeefh
+g2pt_u32_mask_u_4:
+
+        add     esi, edx
+        add     eax, ebp
+
+        mov     ecx, 0deadbeefh[edi + 4*ebx]
+g2pt_u32_p_src_4:
+        mov     edi, eax
+
+        mov     d _g2pt_buffer+16, ecx
+        mov     ebx, esi
+
+        shr     ebx, 16
+        and     edi, 0deadbeefh
+g2pt_u32_mask_v_5:
+
+        shr     edi, 0ach
+g2pt_u32_shift_v_5:
+        and     ebx, 0deadbeefh
+g2pt_u32_mask_u_5:
+
+        add     esi, edx
+        add     eax, ebp
+
+        mov     ecx, 0deadbeefh[edi + 4*ebx]
+g2pt_u32_p_src_5:
+        mov     edi, eax
+
+        mov     d _g2pt_buffer+20, ecx
+        mov     ebx, esi
+
+        shr     ebx, 16
+        and     edi, 0deadbeefh
+g2pt_u32_mask_v_6:
+
+        shr     edi, 0ach
+g2pt_u32_shift_v_6:
+        and     ebx, 0deadbeefh
+g2pt_u32_mask_u_6:
+
+        add     esi, edx
+        add     eax, ebp
+
+        mov     ecx, 0deadbeefh[edi + 4*ebx]
+g2pt_u32_p_src_6:
+        mov     edi, eax
+
+        mov     d _g2pt_buffer+24, ecx
+        mov     ebx, esi
+
+        shr     ebx, 16
+        and     edi, 0deadbeefh
+g2pt_u32_mask_v_7:
+
+        shr     edi, 0ach
+g2pt_u32_shift_v_7:
+        and     ebx, 0deadbeefh
+g2pt_u32_mask_u_7:
+
+        add     esi, edx
+        add     eax, ebp
+
+        mov     ecx, 0deadbeefh[edi + 4*ebx]
+g2pt_u32_p_src_7:
+
+        mov     d _g2pt_buffer+28, ecx
+        jmp     [_g2pt_unlit_8_chain]
+
+; setup
+;
+; takes pointer to bitmap in eax
+
+  _FUNCDEF g2pt32_unlit_8_setup,1
+        push    esi
+        push    edi
+
+        push    ebx
+        push    edx
+
+        push    ecx
+        mov     ebx, GRS_BITMAP_BITS[eax]
+
+        mov     edx, GRS_BITMAP_W[eax]  ;width AND height
+        mov     al, GRS_BITMAP_ROWLOG[eax]
+
+        mov     cl, 16
+        sub     edx, 010001h            ;convert to masks
+
+        sub     cl, al                  ;v_shift = 16-bm->rowlog
+        mov     eax, edx
+
+        and     edx, 0ffff0000h         ;v_mask  = fix_make(bm->h-1,0)
+        and     eax, 0ffffh             ;u_mask  = bm->w -1
+
+;eax = mask_u, edx = mask_v, ebx = p_src, cl = shift_v
+        mov     esi, u8_32_last_mask_u
+        mov     edi, u8_32_last_mask_v
+
+        cmp     esi, eax
+        jz      g2pt_u32_skip_mask_u
+
+        mov     d ds:[g2pt_u32_mask_u_0-4], eax
+        mov     d ds:[g2pt_u32_mask_u_1-4], eax
+        mov     d ds:[g2pt_u32_mask_u_2-4], eax
+        mov     d ds:[g2pt_u32_mask_u_3-4], eax
+        mov     d ds:[g2pt_u32_mask_u_4-4], eax
+        mov     d ds:[g2pt_u32_mask_u_5-4], eax
+        mov     d ds:[g2pt_u32_mask_u_6-4], eax
+        mov     d ds:[g2pt_u32_mask_u_7-4], eax
+        mov     u8_32_last_mask_u, eax
+g2pt_u32_skip_mask_u:
+        cmp     edi, edx
+        jz      g2pt_u32_skip_mask_v
+
+        mov     d ds:[g2pt_u32_mask_v_0-4], edx
+        mov     d ds:[g2pt_u32_mask_v_1-4], edx
+        mov     d ds:[g2pt_u32_mask_v_2-4], edx
+        mov     d ds:[g2pt_u32_mask_v_3-4], edx
+        mov     d ds:[g2pt_u32_mask_v_4-4], edx
+        mov     d ds:[g2pt_u32_mask_v_5-4], edx
+        mov     d ds:[g2pt_u32_mask_v_6-4], edx
+        mov     d ds:[g2pt_u32_mask_v_7-4], edx
+        mov     u8_32_last_mask_v, edx
+g2pt_u32_skip_mask_v:
+
+        mov     eax, u8_32_last_p_src
+        mov     dl, u8_32_last_shift_v
+
+        cmp     eax, ebx
+        jz      g2pt_u32_skip_p_src
+
+        mov     d ds:[g2pt_u32_p_src_0-4], ebx
+        mov     d ds:[g2pt_u32_p_src_1-4], ebx
+        mov     d ds:[g2pt_u32_p_src_2-4], ebx
+        mov     d ds:[g2pt_u32_p_src_3-4], ebx
+        mov     d ds:[g2pt_u32_p_src_4-4], ebx
+        mov     d ds:[g2pt_u32_p_src_5-4], ebx
+        mov     d ds:[g2pt_u32_p_src_6-4], ebx
+        mov     d ds:[g2pt_u32_p_src_7-4], ebx
+        mov     u8_32_last_p_src, ebx
+g2pt_u32_skip_p_src:
+        cmp     dl, cl
+        jz      g2pt_u32_skip_shift_v
+
+        mov     b ds:[g2pt_u32_shift_v_0-1], cl
+        mov     b ds:[g2pt_u32_shift_v_1-1], cl
+        mov     b ds:[g2pt_u32_shift_v_2-1], cl
+        mov     b ds:[g2pt_u32_shift_v_3-1], cl
+        mov     b ds:[g2pt_u32_shift_v_4-1], cl
+        mov     b ds:[g2pt_u32_shift_v_5-1], cl
+        mov     b ds:[g2pt_u32_shift_v_6-1], cl
+        mov     b ds:[g2pt_u32_shift_v_7-1], cl
+        mov     u8_32_last_shift_v, cl
+g2pt_u32_skip_shift_v:
+
+        pop     ecx
+        pop     edx
+        pop     ebx
+        pop     edi
+        pop     esi
+
+        ret
+
+
+  _FUNCDEF_ASM g2pt832_transp_8
+        push   edx
+        mov    edi, _g2pt_dest
+
         push   ebx
+        push   eax
 
-        mov    esi,_g2pt_clut
+        mov    eax, _g2pt_buffer
+        test   eax, 0ff000000h
+        jz     g2pt832_transp_8_skip_0
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi], ax
+g2pt832_transp_8_skip_0:
 
-        xor    ecx,ecx
-        xor    eax,eax
+        mov    eax, _g2pt_buffer+4
+        test   eax, 0ff000000h
+        jz     g2pt832_transp_8_skip_1
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+2], ax
+g2pt832_transp_8_skip_1:
 
-        xor    ebx,ebx
-        xor    edx,edx
+        mov    eax, _g2pt_buffer+8
+        test   eax, 0ff000000h
+        jz     g2pt832_transp_8_skip_2
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+4], ax
+g2pt832_transp_8_skip_2:
 
-        mov    al,b _g2pt_buffer+0
-        mov    cl,b _g2pt_buffer+2
+        mov    eax, _g2pt_buffer+12
+        test   eax, 0ff000000h
+        jz     g2pt832_transp_8_skip_3
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+6], ax
+g2pt832_transp_8_skip_3:
 
-        mov    bl,b _g2pt_buffer+1
-        mov    dl,b _g2pt_buffer+3
+        mov    eax, _g2pt_buffer+16
+        test   eax, 0ff000000h
+        jz     g2pt832_transp_8_skip_4
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+8], ax
+g2pt832_transp_8_skip_4:
 
-        mov    ax,[esi+2*eax]
-        mov    cx,[esi+2*ecx]
+        mov    eax, _g2pt_buffer+20
+        test   eax, 0ff000000h
+        jz     g2pt832_transp_8_skip_5
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+10], ax
+g2pt832_transp_8_skip_5:
 
-        add    ax,[esi+2*ebx+200h]
-        add    cx,[esi+2*edx+200h]
+        mov    eax, _g2pt_buffer+24
+        test   eax, 0ff000000h
+        jz     g2pt832_transp_8_skip_6
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+12], ax
+g2pt832_transp_8_skip_6:
 
-        mov    word ptr _g2pt_buffer+0,ax
-        xor    ebx,ebx
-        xor    edx,edx
+        mov    eax, _g2pt_buffer+28
+        test   eax, 0ff000000h
+        jz     g2pt832_transp_8_skip_7
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+14], ax
+g2pt832_transp_8_skip_7:
 
-        mov    word ptr _g2pt_buffer+2,cx
-
-        xor    eax,eax
-        xor    ecx,ecx
-
-        mov    al,b _g2pt_buffer+4
-        mov    cl,b _g2pt_buffer+6
-
-        mov    bl,b _g2pt_buffer+5
-        mov    dl,b _g2pt_buffer+7
-
-        mov    ax,[esi+2*eax]
-        mov    cx,[esi+2*ecx]
-
-        add    ax,[esi+2*ebx+200h]
-        add    cx,[esi+2*edx+200h]
-
-        mov    word ptr _g2pt_buffer+4,ax
-        xor    ebx,ebx
-        xor    edx,edx
-
-        mov    word ptr _g2pt_buffer+6,cx
-
-        xor    eax,eax
-        xor    ecx,ecx
-
-        mov    al,b _g2pt_buffer+8
-        mov    cl,b _g2pt_buffer+10
-
-        mov    bl,b _g2pt_buffer+9
-        mov    dl,b _g2pt_buffer+11
-
-        mov    ax,[esi+2*eax]
-        mov    cx,[esi+2*ecx]
-
-        add    ax,[esi+2*ebx+200h]
-        add    cx,[esi+2*edx+200h]
-
-        mov    word ptr _g2pt_buffer+8,ax
-        xor    ebx,ebx
-        xor    edx,edx
-
-        mov    word ptr _g2pt_buffer+10,cx
-
-        xor    eax,eax
-        xor    ecx,ecx
-
-        mov    al,b _g2pt_buffer+12
-        mov    cl,b _g2pt_buffer+14
-
-        mov    bl,b _g2pt_buffer+13
-        mov    dl,b _g2pt_buffer+15
-
-        mov    ax,[esi+2*eax]
-        mov    cx,[esi+2*ecx]
-
-        add    ax,[esi+2*ebx+200h]
-        add    cx,[esi+2*edx+200h]
-
-        mov    word ptr _g2pt_buffer+12,ax
-        mov    word ptr _g2pt_buffer+14,cx
-
-        pop    ebx
         pop    eax
-        pop    esi
+        pop    ebx
+        pop    edx
 
-        jmp    [_g2pt_clut_8_chain]
+        add    edi,16
+        ret
+
+
+  _FUNCDEF_ASM g2pt_pal832_8
+        push   edx
+        mov    edi, _g2pt_dest
+
+        push   ebx
+        push   eax
+
+        mov    eax, _g2pt_buffer
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi], ax
+
+        mov    eax, _g2pt_buffer+4
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+2], ax
+
+        mov    eax, _g2pt_buffer+8
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+4], ax
+
+        mov    eax, _g2pt_buffer+12
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+6], ax
+
+        mov    eax, _g2pt_buffer+16
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+8], ax
+
+        mov    eax, _g2pt_buffer+20
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+10], ax
+
+        mov    eax, _g2pt_buffer+24
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+12], ax
+
+        mov    eax, _g2pt_buffer+28
+        mov    ebx, eax
+        shr     ah, 2
+        and     ebx, 0f80000h
+        shr     eax, 3
+        shr     ebx, 8
+        and     eax, 07ffh
+        or      eax, ebx
+        mov    [edi+14], ax
+
+        pop    eax
+        pop    ebx
+        pop    edx
+
+        add    edi,16
+        ret
 
 
 if 0

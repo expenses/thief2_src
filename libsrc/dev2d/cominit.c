@@ -89,7 +89,9 @@ void gd_use_com()
 
    gdd_flat8_canvas_table   = gdd_default_flat8_canvas_table;
    gdd_flat16_canvas_table  = gdd_default_flat16_canvas_table;
+   gdd_flat32_canvas_table  = gdd_default_flat32_canvas_table;
    gdd_dispdev_canvas_table = gdd_default_dispdev_canvas_table;
+   gdd_hw2d_canvas_table    = gdd_default_hw2d_canvas_table;
 }
 
 

@@ -38,12 +38,43 @@ typedef enum eObjCastResult
 // to test all objects along our ray, rather than a given list
 #define kObjCastAllObjs -1
 
+#define kObjCastStopAtFirstObj  1
+#define kObjCastStopAtAnyHit    2
+#define kObjCastIgnoreSky       4
+#define kObjCastNoMesh          0x10000
+
 struct IBoolProperty;
 
 #ifdef __cplusplus
 
 // We cast against terrain, then objects, but can choose to ignore all
 // but certain objects.
+// A raycast filter is passed as pObjProp: only Get is meaningful, the
+// rest of IBoolProperty is stubbed out.
+#define DECLARE_OBJCAST_FILTER_STUBS() \
+   STDMETHOD(QueryInterface)(REFIID, void **) { return E_FAIL; } \
+   STDMETHOD_(ULONG, AddRef)() { return 1; } \
+   STDMETHOD_(ULONG, Release)() { return 1; } \
+   STDMETHOD_(const sPropertyDesc *, Describe)() CONSTFUNC { return NULL; } \
+   STDMETHOD_(PropertyID, GetID)() CONSTFUNC { return PROPID_NULL; } \
+   STDMETHOD_(const sPropertyTypeDesc *, DescribeType)() CONSTFUNC { return NULL; } \
+   STDMETHOD(Create)(ObjID) { return E_FAIL; } \
+   STDMETHOD(Copy)(ObjID, ObjID) { return E_FAIL; } \
+   STDMETHOD(Delete)(ObjID) { return E_FAIL; } \
+   STDMETHOD_(BOOL, IsRelevant)(ObjID) CONSTFUNC { return FALSE; } \
+   STDMETHOD_(BOOL, IsSimplyRelevant)(ObjID) CONSTFUNC { return FALSE; } \
+   STDMETHOD_(BOOL, Touch)(ObjID) { return FALSE; } \
+   STDMETHOD_(void, Notify)(ePropertyNotifyMsg, PropNotifyData) { } \
+   STDMETHOD_(PropListenerHandle, Listen)(PropertyListenMsgSet, PropertyListenFunc, PropListenerData) { return 0; } \
+   STDMETHOD(Unlisten)(PropListenerHandle) { return E_FAIL; } \
+   STDMETHOD_(void, IterStart)(sPropertyObjIter *) CONSTFUNC { } \
+   STDMETHOD_(BOOL, IterNext)(sPropertyObjIter *, ObjID *) CONSTFUNC { return FALSE; } \
+   STDMETHOD_(void, IterStop)(sPropertyObjIter *) CONSTFUNC { } \
+   STDMETHOD(Set)(ObjID, BOOL) { return E_FAIL; } \
+   STDMETHOD_(BOOL, TouchValue)(ObjID, BOOL) { return FALSE; } \
+   STDMETHOD_(BOOL, GetSimple)(ObjID, BOOL *) CONSTFUNC { return FALSE; } \
+   STDMETHOD_(BOOL, IterNextValue)(sPropertyObjIter *, ObjID *, BOOL *) CONSTFUNC { return FALSE; }
+
 extern eObjCastResult ObjRaycast(Location *pStartLoc, Location *pEndLoc,
                                  Location *pHitLoc, BOOL ShortCircuit,
                                  ObjID *pObjList = 0,

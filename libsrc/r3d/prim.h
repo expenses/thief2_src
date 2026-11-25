@@ -24,6 +24,8 @@ EXTERN int r3_bitmap (r3s_texture bm, r3s_phandle p);
 #define r3_draw_poly     (r3d_glob.prim_tab.draw_3d_poly)
 #define r3_draw_tmap     (r3d_glob.prim_tab.draw_3d_tmap)
 EXTERN BOOL r3d_do_setup;
+EXTERN int r3d_last_poly_n;
+EXTERN r3s_phandle *r3d_last_poly_vlist;
 
 // flags for draw_point context
 #define R3_PT_TRANSLUCENT 1

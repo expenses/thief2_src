@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sim/objloop.cpp,v 1.32 2000/02/19 12:36:58 toml Exp $
 
 #include <lg.h>
@@ -163,6 +162,7 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
          CollisionTypePropInit();
          ParticlePropInit();
          LightPropInit();
+         g_pLightBasedAlphaProp = CreateLightBasedAlphaProperty();
          AnimLightPropInit();
          ExtraLightPropInit();
          proptest_init();
@@ -175,6 +175,7 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
          SafeRelease(ObjSys);
          SafeRelease(LinkMan); 
          LightPropRelease();
+         SafeRelease(g_pLightBasedAlphaProp);
          AnimLightPropRelease();
          ModelNamePropTerm();
          ModelNumberPropTerm();

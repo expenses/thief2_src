@@ -1,61 +1,179 @@
 #line 72
 #include "net.h"
-#include <dplobby.h>
 #include <appagg.h>
 #include <aggmemb.h>
-#include <msgdelay.h>
 #include <prikind.h>
 #include <lg.h>
+#include <lglog.h>
 #include <mprintf.h>
 #include <config.h>
 #include <memall.h>
 #include <string.h>
 #include <memory.h>
+#include <dlist.h>
+#include <hashpp.h>
+#include <hshpptem.h>
 #include <initguid.h>
 #include <netiid.h>
-
-#ifdef SHIP
-#define NetSpew(x)
-#else
-#define NetSpew(x) mprintf x
-#endif
-
-HRESULT CreateServiceProviderAddress(IDirectPlayLobby3 *, void **, DWORD *, char *);
-
-struct sHostData
-{
-   double scale;
-   double delta;
-   double time_of_delta;
-   double delta2;
-   double time_of_delta2;
-   double first_delta;
-   double time_of_first_delta;
-};
-
-struct sLocalData
-{
-   sHostData *hostData;
-   void *userData;
-};
-
-struct sAddrBuf
-{
-   char *buffer;
-   int size;
-};
-
-struct SessCon
-{
-   unsigned char none;
-   char *name;
-};
+#include <dplay8.h>
 
 struct PlayCon
 {
    unsigned int id;
    char *name;
 };
+
+struct sDPlayError
+{
+   sDPlayError(const char *pszMsg, HRESULT hResult)
+      : msg(pszMsg), hr(hResult)
+   {
+   }
+
+   const char *msg;
+   HRESULT hr;
+};
+
+struct sHostEnumData
+{
+   IDirectPlay8Address *pHost;
+   IDirectPlay8Address *pDevice;
+   DPN_APPLICATION_DESC desc;
+};
+
+enum eNetMsgType
+{
+   kNetMsgCreatePlayer,
+   kNetMsgDestroyPlayer,
+   kNetMsgUnused,
+   kNetMsgEnumHost,
+   kNetMsgSessionLost,
+   kNetMsgData,
+};
+
+DEFINE_GUID(GUID_DarkSession, 0x00f682d7, 0xab11, 0x4540, 0x9f, 0xb2, 0xc4, 0x3e, 0x97, 0x35, 0x8c, 0x73);
+
+static const DWORD g_dwDarkPort = 5198;
+
+class cDPlayMsg;
+typedef cDListNode<cDPlayMsg, 0> cDPlayMsgNode;
+
+class cDPlayMsg : public cDPlayMsgNode
+{
+public:
+   cDPlayMsg(const void *pData, DWORD size, DPID from, int type)
+   {
+      m_pData = (char *)operator new(size);
+      memcpy(m_pData, pData, size);
+      m_size = size;
+      m_from = from;
+      m_type = type;
+   }
+
+   virtual ~cDPlayMsg()
+   {
+      operator delete(m_pData);
+   }
+
+   char *m_pData;
+   DWORD m_size;
+   DPID m_from;
+   int m_type;
+};
+
+class cDPlayMsgQueue : public cDList<cDPlayMsg, 0>
+{
+public:
+   cDPlayMsgQueue()
+   {
+      InitializeCriticalSection(&m_cs);
+   }
+
+   ~cDPlayMsgQueue()
+   {
+      Clear();
+      DeleteCriticalSection(&m_cs);
+   }
+
+   void Push(cDPlayMsg *pMsg)
+   {
+      EnterCriticalSection(&m_cs);
+      Append(pMsg);
+      LeaveCriticalSection(&m_cs);
+   }
+
+   cDPlayMsg *Pop()
+   {
+      EnterCriticalSection(&m_cs);
+      cDPlayMsg *pMsg = GetFirst();
+      if (pMsg)
+      {
+         Remove(pMsg);
+         LeaveCriticalSection(&m_cs);
+         return pMsg;
+      }
+      LeaveCriticalSection(&m_cs);
+      return NULL;
+   }
+
+   cDPlayMsg *PopType(int type)
+   {
+      EnterCriticalSection(&m_cs);
+      for (cDPlayMsg *pMsg = GetFirst(); pMsg; pMsg = pMsg->GetNext())
+      {
+         if (pMsg->m_type == type)
+         {
+            Remove(pMsg);
+            LeaveCriticalSection(&m_cs);
+            return pMsg;
+         }
+      }
+      LeaveCriticalSection(&m_cs);
+      return NULL;
+   }
+
+   void Clear()
+   {
+      while (GetFirst())
+      {
+         cDPlayMsg *pMsg = GetFirst();
+         Remove(pMsg);
+         delete pMsg;
+      }
+   }
+
+   CRITICAL_SECTION m_cs;
+};
+
+class cNet;
+static cNet *gNet;
+
+static HRESULT WINAPI NetMessageHandler(PVOID pvUserContext, DWORD dwMessageType, PVOID pMessage);
+
+static BOOL AddressToString(IDirectPlay8Address *pAddr, char *pBuf, int size)
+{
+   IDirectPlay8AddressIP *pAddrIP;
+   if (FAILED(pAddr->QueryInterface(IID_IDirectPlay8AddressIP, (void **)&pAddrIP)))
+      return FALSE;
+
+   SOCKADDR sockAddr;
+   DWORD sockAddrSize = sizeof(sockAddr);
+   WCHAR wszAddr[256];
+   DWORD addrSize;
+   USHORT port;
+   if (SUCCEEDED(pAddrIP->GetSockAddress(&sockAddr, &sockAddrSize)) && sockAddr.sa_family == AF_INET)
+   {
+      addrSize = sizeof(wszAddr);
+      if (SUCCEEDED(pAddrIP->GetAddress(wszAddr, &addrSize, &port)))
+      {
+         WideCharToMultiByte(CP_ACP, 0, wszAddr, addrSize, pBuf, size, NULL, NULL);
+         SafeRelease(pAddrIP);
+         return TRUE;
+      }
+   }
+   SafeRelease(pAddrIP);
+   return FALSE;
+}
 
 class cNet : public cCTDelegating<INet>, public cCTAggregateMemberControl<0>
 {
@@ -64,401 +182,221 @@ public:
       : cCTDelegating<INet>(),
         cCTAggregateMemberControl<0>()
    {
+      InitializeCriticalSection(&m_EnumLock);
       MI_INIT_AGGREGATION_1(pOuter, INet, kPriorityNormal, NULL);
+      m_pDevice = NULL;
+      m_pHost = NULL;
+      m_pDP = NULL;
+      m_Queue.Clear();
+      m_Mode = 0;
+      m_LocalPlayer = 0;
+      CoInitialize(NULL);
+      gNet = this;
    }
 
-#ifdef NET_ALLOW_SIMULATION
-   cMessageDelayQueue m_MessageDelayQueue;
-   int m_SimulateInternet;
-#endif
+   STDMETHODIMP AddPlayerToGroup(DPID a, DPID b) { return E_FAIL; }
 
-private:
-   static IDirectPlay4 *gDP;
-   static DPSESSIONDESC2 Session;
-   static char session_buffer[80];
-
-public:
-   int GetLocalPlayerData(unsigned int player, sLocalData *ldata)
+   STDMETHODIMP Close()
    {
-      unsigned int lsize;
-      HRESULT hr;
-
-      lsize = 8;
-      hr = gDP->GetPlayerData(player, ldata, (LPDWORD)&lsize, 1);
-      if (hr >= 0)
+      HRESULT hr = 0;
+      if (m_pDP)
       {
-         if (lsize == 0)
-         {
-            ResetPlayerData(player, 0);
-            lsize = 8;
-            hr = gDP->GetPlayerData(player, ldata, (LPDWORD)&lsize, 1);
-         }
-#line 191
-         AssertMsg(lsize == 8, "Corrupt local player data");
+         hr = m_pDP->Close(0);
+         SafeRelease(m_pDevice);
+         SafeRelease(m_pHost);
+         SafeRelease(m_pDP);
+         m_Mode = 0;
+         m_Queue.Clear();
+         m_LocalPlayer = 0;
       }
       return hr;
    }
-   sHostData *GetHostData(unsigned int player)
+
+   STDMETHODIMP CreateGroup(LPDPID a, LPDPNAME b, LPVOID c, DWORD d, DWORD e) { return E_FAIL; }
+
+   STDMETHODIMP CreatePlayer(LPDPID a, LPDPNAME b, HANDLE c, LPVOID d, DWORD e, DWORD f)
    {
-      sLocalData ldata;
-      if (GetLocalPlayerData(player, &ldata) >= 0)
-         return ldata.hostData;
-      return 0;
-   }
-
-   STDMETHODIMP Init()
-   {
-      HRESULT hr;
-
-      hr = CoInitialize(0);
-      if (hr < 0)
-      {
-         MessageBoxA(NULL, "Failed to initialize COM", NULL, 0);
-         return hr;
-      }
-
-      hr = CoCreateInstance(CLSID_DirectPlay, 0, 1, IID_IDirectPlay4A, (LPVOID *)&gDP);
-      if (hr < 0)
-      {
-         MessageBoxA(NULL, "Direct play 4a failed to load", NULL, 0);
-         return hr;
-      }
-
-#ifdef NET_ALLOW_SIMULATION
-      m_SimulateInternet = 0;
-      m_MessageDelayQueue.Init();
-#endif
+      *a = m_LocalPlayer;
       return S_OK;
    }
 
-   STDMETHODIMP End()
+   STDMETHODIMP DeletePlayerFromGroup(DPID a, DPID b) { return E_FAIL; }
+   STDMETHODIMP DestroyGroup(DPID a) { return E_FAIL; }
+
+   STDMETHODIMP DestroyPlayer(DPID a)
    {
-      int numLeft;
-      numLeft = gDP->Release();
-      if (numLeft > 0)
-         NetSpew(("There are %d refs to DirectPlay left over!\n", numLeft));
-      CoUninitialize();
+      if (m_pDP)
+         return m_pDP->DestroyPeer(a, NULL, 0, 0);
+      return E_FAIL;
+   }
+
+   STDMETHODIMP EnumGroupPlayers(DPID a, LPGUID b, LPDPENUMPLAYERSCALLBACK2 c, LPVOID d, DWORD e) { return E_FAIL; }
+   STDMETHODIMP EnumGroups(LPGUID a, LPDPENUMPLAYERSCALLBACK2 b, LPVOID c, DWORD d) { return E_FAIL; }
+
+   STDMETHODIMP EnumPlayers(LPGUID a, LPDPENUMPLAYERSCALLBACK2 b, LPVOID c, DWORD d)
+   {
+      DWORD count = 8;
+      DPNID *pPlayers = (DPNID *)operator new(8 * sizeof(DPNID));
+      memset(pPlayers, 0, count * sizeof(DPNID));
+      m_pDP->EnumPlayersAndGroups(pPlayers, &count, DPNENUM_PLAYERS);
+      for (DWORD i = 0; i < count; i++)
+         b(pPlayers[i], DPPLAYERTYPE_PLAYER, NULL, 0, c);
       return S_OK;
    }
 
-   STDMETHODIMP JoinOrCreate(char *media, char *sessionName, BOOL *created, void *pAddress)
+   STDMETHODIMP EnumSessions(LPDPSESSIONDESC2 a, DWORD b, LPDPENUMSESSIONSCALLBACK2 c, LPVOID d, DWORD e) { return S_OK; }
+   STDMETHODIMP GetCaps(LPDPCAPS a, DWORD b) { return S_OK; }
+   STDMETHODIMP GetGroupData(DPID a, LPVOID b, LPDWORD c, DWORD d) { return E_FAIL; }
+   STDMETHODIMP GetGroupName(DPID a, LPVOID b, LPDWORD c) { return E_FAIL; }
+   STDMETHODIMP GetMessageCount(DPID a, LPDWORD b) { return E_FAIL; }
+   STDMETHODIMP GetPlayerAddress(DPID a, LPVOID b, LPDWORD c) { return E_FAIL; }
+   STDMETHODIMP GetPlayerCaps(DPID a, LPDPCAPS b, DWORD c) { return E_FAIL; }
+
+   STDMETHODIMP GetPlayerData(DPID a, LPVOID b, LPDWORD c, DWORD d)
    {
-      HRESULT hr;
-      SessCon sc;
+      *(long *)b = 0;
+      m_PlayerData.Lookup(a, (long *)b);
+      return S_OK;
+   }
 
+   STDMETHODIMP GetPlayerName(DPID a, LPVOID b, LPDWORD c) { return E_FAIL; }
+   STDMETHODIMP GetSessionDesc(LPVOID a, LPDWORD b) { return E_FAIL; }
+   STDMETHODIMP Initialize(LPGUID a) { return E_FAIL; }
 
-      hr = EnumConnections(NULL, ConnCallback, media, 1);
+   STDMETHODIMP Open(LPDPSESSIONDESC2 a, DWORD b)
+   {
+      return HostSession();
+   }
 
-      memset(&Session, 0, sizeof(DPSESSIONDESC2));
-      Session.dwSize = sizeof(DPSESSIONDESC2);
-      Session.guidApplication = GUID_NULL;
-
-      sc.none = 0;
-      sc.name = sessionName;
-      hr = EnumSessions(&Session, 0, SessionCallback, &sc, 0);
-
-      if (sc.none != 0)
+   STDMETHODIMP Receive(LPDPID a, LPDPID b, DWORD c, LPVOID d, LPDWORD e)
+   {
+      cDPlayMsg *pMsg = m_Queue.Pop();
+      if (pMsg)
       {
-         // Session not found — create new
-         Session.dwSize = sizeof(DPSESSIONDESC2);
-         Session.dwFlags = DPSESSION_MIGRATEHOST;
-         Session.guidApplication = GUID_NULL;
-         Session.dwMaxPlayers = 100;
-         Session.dwCurrentPlayers = 0;
-         Session.lpszSessionNameA = sessionName;
-         Session.dwUser1 = 666;
-         Session.dwUser2 = 667;
-
-         hr = Open(&Session, 2);
-         if (created)
-            *created = 1;
-         if (hr >= 0)
+         if (pMsg->m_size < *e)
          {
-            NetSpew(("successfully created %s\n", sessionName));
-            return 1;
+            memcpy(d, pMsg->m_pData, pMsg->m_size);
+            if (pMsg->m_type == kNetMsgData)
+               *a = pMsg->m_from;
+            else
+               *a = DPID_SYSMSG;
+            *e = pMsg->m_size;
+            *b = m_LocalPlayer;
+            delete pMsg;
+            return S_OK;
          }
-         NetSpew(("failed to create %s\n", sessionName));
-         return 0;
+         delete pMsg;
       }
-
-      // Session found — join it
-      hr = Open(&Session, 1);
-      if (created)
-         *created = 0;
-      if (hr >= 0)
-      {
-         NetSpew(("successfully joined %s\n", sessionName));
-         return 1;
-      }
-
-      NetSpew(("failed to join %s with %s [%x]\n", sessionName, DPlayErrorAsString(hr), hr));
-      return 0;
+      return DPERR_NOMESSAGES;
    }
 
-private:
-   static BOOL FAR PASCAL ConnCallback(LPCGUID guid, LPVOID lpConnection, DWORD dwSize, LPCDPNAME lpName, DWORD dwFlags, LPVOID lpContext)
+   STDMETHODIMP Send(DPID a, DPID b, DWORD c, LPVOID d, DWORD e) { return E_FAIL; }
+   STDMETHODIMP SetGroupData(DPID a, LPVOID b, DWORD c, DWORD d) { return E_FAIL; }
+   STDMETHODIMP SetGroupName(DPID a, LPDPNAME b, DWORD c) { return E_FAIL; }
+
+   STDMETHODIMP SetPlayerData(DPID a, LPVOID b, DWORD c, DWORD d)
    {
-      int hr;
-      void *data;
-      char *ctx;
-      char buf[256];
-
-      ctx = (char *)lpContext;
-      if (strnicmp(ctx, lpName->lpszShortNameA, strlen((char *)lpContext)) != 0)
-         return 1;
-
-      data = Malloc(dwSize);
-      memcpy(data, lpConnection, dwSize);
-      hr = gDP->InitializeConnection(data, 0);
-      switch (hr)
-      {
-      case DPERR_INVALIDFLAGS:
-         NetSpew(("Status DPERR_INVALIDFLAGS!\n"));
-         break;
-      case DPERR_INVALIDPARAMS:
-         NetSpew(("Status DPERR_INVALIDPARAMS!\n"));
-         break;
-      case DPERR_ALREADYINITIALIZED:
-         NetSpew(("Status DPERR_ALREADYINITIALIZED!\n"));
-         break;
-      case DP_OK:
-         NetSpew(("Status OK!\n"));
-         break;
-      case DPERR_UNAVAILABLE:
-         sprintf(buf, "You do not have the right hardware & drivers to use %s", ctx);
-         MessageBoxA(NULL, buf, NULL, 0);
-         NetSpew(("Status DPERR_UNAVAILABLE!\n"));
-         break;
-      default:
-         NetSpew(("Direct play InitializeConnection returned an unknown failure [%x]!\n", hr));
-         break;
-      }
-      return 1;
+      m_PlayerData.Set(a, *(int *)b);
+      return S_OK;
    }
-public:
 
-private:
-   static BOOL FAR PASCAL SessionCallback(LPCDPSESSIONDESC2 lpThisSD, LPDWORD lpdwTimeOut, DWORD dwFlags, LPVOID lpContext)
+   STDMETHODIMP SetPlayerName(DPID a, LPDPNAME b, DWORD c) { return E_FAIL; }
+   STDMETHODIMP SetSessionDesc(LPDPSESSIONDESC2 a, DWORD b) { return E_FAIL; }
+   STDMETHODIMP AddGroupToGroup(DPID a, DPID b) { return E_FAIL; }
+   STDMETHODIMP CreateGroupInGroup(DPID a, LPDPID b, LPDPNAME c, LPVOID d, DWORD e, DWORD f) { return E_FAIL; }
+   STDMETHODIMP DeleteGroupFromGroup(DPID a, DPID b) { return E_FAIL; }
+   STDMETHODIMP EnumConnections(LPCGUID a, LPDPENUMCONNECTIONSCALLBACK b, LPVOID c, DWORD d) { return E_FAIL; }
+   STDMETHODIMP EnumGroupsInGroup(DPID a, LPGUID b, LPDPENUMPLAYERSCALLBACK2 c, LPVOID d, DWORD e) { return E_FAIL; }
+   STDMETHODIMP GetGroupConnectionSettings(DWORD a, DPID b, LPVOID c, LPDWORD d) { return E_FAIL; }
+   STDMETHODIMP InitializeConnection(LPVOID a, DWORD b) { return S_OK; }
+   STDMETHODIMP SecureOpen(LPCDPSESSIONDESC2 a, DWORD b, LPCDPSECURITYDESC c, LPCDPCREDENTIALS d) { return E_FAIL; }
+   STDMETHODIMP SendChatMessage(DPID a, DPID b, DWORD c, LPDPCHAT d) { return E_FAIL; }
+   STDMETHODIMP SetGroupConnectionSettings(DWORD a, DPID b, LPDPLCONNECTION c) { return E_FAIL; }
+   STDMETHODIMP StartSession(DWORD a, DPID b) { return E_FAIL; }
+   STDMETHODIMP GetGroupFlags(DPID a, LPDWORD b) { return E_FAIL; }
+   STDMETHODIMP GetGroupParent(DPID a, LPDPID b) { return E_FAIL; }
+   STDMETHODIMP GetPlayerAccount(DPID a, DWORD b, LPVOID c, LPDWORD d) { return E_FAIL; }
+   STDMETHODIMP GetPlayerFlags(DPID a, LPDWORD b) { return S_OK; }
+   STDMETHODIMP GetGroupOwner(DPID a, LPDPID b) { return E_FAIL; }
+   STDMETHODIMP SetGroupOwner(DPID a, DPID b) { return E_FAIL; }
+
+   STDMETHODIMP SendEx(DPID a, DPID b, DWORD c, LPVOID d, DWORD e, DWORD f, DWORD g, LPVOID h, LPDWORD i)
    {
-      SessCon *sc = (SessCon *)lpContext;
-      if (!lpThisSD)
-      {
-         sc->none = 1;
-         return 0;
-      }
-
-      if (sc->name)
-      {
-         if (stricmp(sc->name, lpThisSD->lpszSessionNameA) != 0)
-            return 1;
-      }
-
-      sc->none = 0;
-      memcpy(&Session, lpThisSD, lpThisSD->dwSize);
-      strcpy(session_buffer, lpThisSD->lpszSessionNameA);
-      Session.lpszSessionNameA = session_buffer;
-      return 0;
+      DPN_BUFFER_DESC buf;
+      buf.dwBufferSize = e;
+      buf.pBufferData = (BYTE *)d;
+      DWORD flags;
+      if (c & DPSEND_GUARANTEED)
+         flags = DPNSEND_GUARANTEED | DPNSEND_NOLOOPBACK | DPNSEND_COALESCE;
+      else
+         flags = DPNSEND_NOCOMPLETE | DPNSEND_NOLOOPBACK | DPNSEND_COALESCE;
+      HRESULT hr = m_pDP->SendTo(b, &buf, 1, g, NULL, (DPNHANDLE *)&e, flags);
+      return SUCCEEDED(hr) ? S_OK : E_FAIL;
    }
-public:
+
+   STDMETHODIMP GetMessageQueue(DPID a, DPID b, DWORD c, LPDWORD d, LPDWORD e) { return E_FAIL; }
+   STDMETHODIMP CancelMessage(DWORD a, DWORD b) { return E_FAIL; }
+   STDMETHODIMP CancelPriority(DWORD a, DWORD b, DWORD c) { return E_FAIL; }
+
+   STDMETHODIMP GetPlayerAddress(DPID player, char *pBuf, int size)
+   {
+      HRESULT hr = E_FAIL;
+      pBuf[0] = '\0';
+      if (!m_pDP)
+         return hr;
+
+      IDirectPlay8Address *pAddr;
+      if (SUCCEEDED(m_pDP->GetPeerAddress(player, &pAddr, 0)))
+      {
+         if (AddressToString(pAddr, pBuf, size))
+            hr = S_OK;
+         if (pAddr)
+            pAddr->Release();
+         return hr;
+      }
+
+      IDirectPlay8Address *aAddrs[32];
+      DWORD nAddrs = 32;
+      if (SUCCEEDED(m_pDP->GetLocalHostAddresses(aAddrs, &nAddrs, 0)))
+      {
+         DWORD i;
+         for (i = 0; i < nAddrs; i++)
+         {
+            if (AddressToString(aAddrs[i], pBuf, size))
+            {
+               hr = S_OK;
+               break;
+            }
+         }
+         for (i = 0; i < nAddrs; i++)
+         {
+            if (aAddrs[i])
+               aAddrs[i]->Release();
+            aAddrs[i] = NULL;
+         }
+      }
+      return hr;
+   }
+
+   STDMETHODIMP JoinOrCreate(char *media, char *sessionName, int *created, void *rest) { return E_FAIL; }
 
    STDMETHODIMP_(BOOL) Host(char *media, char *sessionName)
    {
-      HRESULT hr;
-      IDirectPlayLobby3 *pLobby;
-      void *pAddress;
-      DWORD addressSize;
-
-      hr = CoCreateInstance(CLSID_DirectPlayLobby, 0, 1, IID_IDirectPlayLobby3A, (LPVOID *)&pLobby);
-      if (hr < 0)
-      {
-         NetSpew(("Couldn't create Lobby Interface - %s\n", DPlayErrorAsString(hr)));
-         return 0;
-      }
-
-      hr = CreateServiceProviderAddress(pLobby, &pAddress, &addressSize, "");
-      if (hr < 0)
-      {
-         NetSpew(("Couldn't create host address!\n"));
-         return 0;
-      }
-
-      if (pLobby) pLobby->Release();
-      pLobby = 0;
-
-      hr = gDP->InitializeConnection(pAddress, 0);
-      Free(pAddress);
-      if (hr < 0 && hr != DPERR_ALREADYINITIALIZED)
-      {
-         NetSpew(("Couldn't initialize connection - %s\n", DPlayErrorAsString(hr)));
-         return 0;
-      }
-
-      Session.dwSize = sizeof(DPSESSIONDESC2);
-      Session.dwFlags = DPSESSION_DIRECTPLAYPROTOCOL | DPSESSION_OPTIMIZELATENCY;
-
-      if (!config_get_raw("net_no_keepalive", 0, 0))
-         Session.dwFlags |= DPSESSION_KEEPALIVE;
-
-      Session.guidApplication = GUID_NULL;
-      Session.dwMaxPlayers = 100;
-      Session.dwCurrentPlayers = 0;
-      Session.lpszSessionNameA = sessionName;
-      Session.dwUser1 = 666;
-      Session.dwUser2 = 667;
-
-      hr = Open(&Session, 2);
-      if (hr >= 0)
-      {
-         NetSpew(("successfully created %s\n", sessionName));
-         return 1;
-      }
-
-      NetSpew(("failed to create %s\n", sessionName));
-      return 0;
+      return SUCCEEDED(Open(NULL, DPOPEN_CREATE));
    }
 
    STDMETHODIMP_(BOOL) Join(char *media, char *sessionName, char *IPAddress)
    {
-      HRESULT hr;
-      IDirectPlayLobby3 *pLobby;
-      void *pAddress = 0;
-      DWORD addressSize;
-      SessCon sc;
-
-      hr = CoCreateInstance(CLSID_DirectPlayLobby, 0, 1, IID_IDirectPlayLobby3A, (LPVOID *)&pLobby);
-      if (hr < 0)
-      {
-         NetSpew(("Couldn't create Lobby Interface - %s\n", DPlayErrorAsString(hr)));
-         return 0;
-      }
-
-      hr = CreateServiceProviderAddress(pLobby, &pAddress, &addressSize, IPAddress);
-      if (hr < 0)
-      {
-         NetSpew(("Error creating CSAddress - %s\n", DPlayErrorAsString(hr)));
-         if (pLobby) pLobby->Release();
-         pLobby = 0;
-         return 0;
-      }
-
-      if (pLobby) pLobby->Release();
-      pLobby = 0;
-
-      hr = gDP->InitializeConnection(pAddress, 0);
-      Free(pAddress);
-      if (hr < 0 && hr != DPERR_ALREADYINITIALIZED)
-      {
-         NetSpew(("Couldn't initialize connection - %s\n", DPlayErrorAsString(hr)));
-         return 0;
-      }
-
-      memset(&Session, 0, sizeof(DPSESSIONDESC2));
-      Session.dwSize = sizeof(DPSESSIONDESC2);
-      Session.guidApplication = GUID_NULL;
-
-      sc.none = 0;
-      sc.name = sessionName;
-      hr = EnumSessions(&Session, 0, SessionCallback, &sc, 0);
-      if (sc.none != 0)
-      {
-         NetSpew(("session %s not found (sc.none is TRUE)\n", sessionName));
-         return 0;
-      }
-
-      hr = Open(&Session, 1);
-      if (hr >= 0)
-      {
-         NetSpew(("successfully joined %s\n", sessionName));
-         return 1;
-      }
-
-      NetSpew(("failed to join %s with %s [%x]\n", sessionName, DPlayErrorAsString(hr), hr));
-      return 0;
-   }
-
-   STDMETHODIMP GetPlayerAddress(DPID player, char *pBuffer, int bufSize)
-   {
-      HRESULT hr;
-      DWORD size = 0;
-      LPVOID pTmp;
-      IDirectPlayLobby3 *pLobby;
-      sAddrBuf addrBuf;
-
-      hr = GetPlayerAddress(player, NULL, (LPDWORD)&size);
-      if (size == 0)
+      if (FAILED(InitPeer()))
          return E_FAIL;
-
-      pTmp = malloc(size);
-      hr = GetPlayerAddress(player, pTmp, (LPDWORD)&size);
-      if (hr < 0)
-      {
-         free(pTmp);
-         return E_FAIL;
-      }
-
-      hr = CoCreateInstance(CLSID_DirectPlayLobby, 0, 1, IID_IDirectPlayLobby3A, (LPVOID *)&pLobby);
-      if (hr < 0)
-      {
-         mprintf("Couldn't create Lobby Interface - %s\n", DPlayErrorAsString(hr));
-         return E_FAIL;
-      }
-
-      addrBuf.buffer = pBuffer;
-      addrBuf.size = bufSize;
-      hr = pLobby->EnumAddress(addressCallback, pTmp, size, &addrBuf);
-      free(pTmp);
-      if (hr < 0)
-      {
-         mprintf("Couldn't get player address - %s\n", DPlayErrorAsString(hr));
-         return E_FAIL;
-      }
-
-      if (pLobby)
-         pLobby->Release();
-      pLobby = 0;
-      return 0;
-   }
-
-   static BOOL FAR PASCAL addressCallback(REFGUID guid, DWORD dataSize, LPCVOID data, LPVOID context)
-   {
-      unsigned int copySize;
-      unsigned int tmpSize;
-      sAddrBuf *addrBuf;
-
-      if (IsEqualGUID(guid, DPAID_INet))
-      {
-         addrBuf = (sAddrBuf *)context;
-         if ((unsigned int)addrBuf->size < dataSize)
-            copySize = addrBuf->size;
-         else
-            copySize = dataSize;
-
-         tmpSize = copySize;
-         memcpy(addrBuf->buffer, data, tmpSize);
-         return 0;
-      }
-      return 1;
+      return Connect(IPAddress);
    }
 
    STDMETHODIMP_(DPID) SimpleCreatePlayer(char *name)
    {
-      DPID dpId;
-      HRESULT hr;
-      DPNAME dpName;
-
-      dpId = 0;
-      dpName.dwSize = sizeof(dpName);
-      dpName.dwFlags = 0;
-      dpName.lpszShortNameA = name;
-      dpName.lpszLongNameA = name;
-      hr = CreatePlayer(&dpId, &dpName, 0, 0, 0, 0);
-      if (hr == 0)
-      {
-         ResetPlayerData(dpId, 0);
-         NetSpew(("created %s okay\n", name));
-      }
-      else
-         NetSpew(("Couldn't create %s, exiting\n", name));
+      DPID dpId = 0;
+      if (CreatePlayer(&dpId, NULL, NULL, NULL, 0, 0))
+         ResetPlayerData(dpId, NULL);
       return dpId;
    }
 
@@ -469,7 +407,7 @@ public:
       pc.name = name;
       pc.id = 0;
       EnumPlayers(NULL, PlayerCallback, &pc, 0);
-      return pc.id;
+      return 0;
    }
 
 private:
@@ -485,655 +423,262 @@ private:
    }
 public:
 
-#ifdef NET_ALLOW_SIMULATION
-   STDMETHODIMP_(void) UseInternetSimulation(BOOL value)
+   STDMETHODIMP_(void) ResetPlayerData(DPID player, void *user_data)
    {
-      m_SimulateInternet = value;
-   }
-
-   STDMETHODIMP_(BOOL) IsSimulatingInternet()
-   {
-      return m_SimulateInternet;
-   }
-
-   STDMETHODIMP_(void) SetFullInternetParameters(double minLatency, double aveLatency, double maxLatency, ulong packetLoss, ulong duplicates, ulong truncation)
-   {
-      m_MessageDelayQueue.SetFullInternetParameters(packetLoss, (ulong)minLatency, (ulong)aveLatency, (ulong)maxLatency, duplicates, truncation);
-   }
-
-   STDMETHODIMP_(void) SetInternetParameters(double minLatency, double aveLatency, double maxLatency, ulong packetLoss)
-   {
-      m_MessageDelayQueue.SetInternetParameters(packetLoss, (ulong)minLatency, (ulong)aveLatency, (ulong)maxLatency);
-   }
-#endif
-
-   STDMETHODIMP_(void) ResetPlayerData(DPID a, void *b)
-   {
-      sHostData *hd = new sHostData;
-      sLocalData ldata;
-      unsigned int lsize;
-
-      ldata.hostData = hd;
-      ldata.userData = b;
-      lsize = 8;
-      memset(hd, 0, sizeof(sHostData));
-      hd->scale = 1.0;
-      gDP->SetPlayerData(a, &ldata, 8, 1);
-   }
-
-#ifdef NET_ALLOW_TIME_SYNCH
-   STDMETHODIMP_(double) ToThisGameTime(double player_time, DPID player)
-   {
-      sHostData *hd = GetHostData(player);
-      if (!hd)
-         return player_time;
-      return (player_time - hd->delta) / hd->scale;
-   }
-
-   STDMETHODIMP_(double) PlayerTimeScale(DPID player)
-   {
-      sHostData *hd = GetHostData(player);
-      return (hd) ? hd->scale : 1.0;
-   }
-
-   STDMETHODIMP_(double) PlayerTimeDelta(DPID player)
-   {
-      sHostData *hd = GetHostData(player);
-      return (hd) ? hd->delta : 0.0;
-   }
-
-   STDMETHODIMP_(void) UpdatePlayerTime(double game_time, double player_time, DPID player)
-   {
-      sHostData *hd = GetHostData(player);
-      double delta = player_time - game_time;
-      if (!hd)
-         return;
-      if (hd->time_of_delta2 == 0.0 || (game_time - hd->time_of_delta2) >= 5.0 || delta > hd->delta2)
-      {
-         hd->delta2 = delta;
-         hd->time_of_delta2 = game_time;
-      }
-      if (hd->time_of_delta == 0.0 || delta > hd->delta)
-      {
-         hd->delta = delta;
-         hd->time_of_delta = game_time;
-      }
-      else if ((game_time - hd->time_of_delta) > 10.0)
-      {
-         hd->delta = hd->delta2;
-         hd->time_of_delta = hd->time_of_delta2;
-      }
-      hd->scale = 1.0;
-   }
-#endif
-
-   STDMETHODIMP Send(DPID a, DPID b, DWORD c, LPVOID d, DWORD e)
-   {
-#line 873
-      AssertMsg1(e > 0, "Nonpositive send size %d", e);
-#ifdef NET_ALLOW_SIMULATION
-      if (!m_SimulateInternet)
-         return gDP->Send(a, b, c, d, e);
-
-      void *buf = new char[e];
-      memcpy(buf, d, e);
-      m_MessageDelayQueue.DelayMessage(a, b, c, buf, e);
-      return 0;
-#else
-      return gDP->Send(a, b, c, d, e);
-#endif
-   }
-
-   STDMETHODIMP SendEx(DPID a, DPID b, DWORD c, LPVOID d, DWORD e, DWORD f, DWORD g, LPVOID h, LPDWORD i)
-   {
-#ifdef NET_ALLOW_SIMULATION
-      if (!m_SimulateInternet)
-         return gDP->SendEx(a, b, c, d, e, f, g, h, i);
-
-      void *buf = new char[e];
-      memcpy(buf, d, e);
-      m_MessageDelayQueue.DelayMessage(a, b, c, buf, e);
-      return 0;
-#else
-      return gDP->SendEx(a, b, c, d, e, f, g, h, i);
-#endif
-   }
-
-   STDMETHODIMP Receive(LPDPID a, LPDPID b, DWORD c, LPVOID d, LPDWORD e)
-   {
-      HRESULT hr;
-
-
-
-
-
-      hr = gDP->Receive(a, b, c, d, e);
-#ifdef NET_ALLOW_SIMULATION
-      if (m_SimulateInternet)
-      {
-         DWORD to, from, size;
-         void *data;
-         DWORD flags;
-         HRESULT sendResult;
-         do
-         {
-            m_MessageDelayQueue.NextReadyMessage(&from, &to, &flags, &data, &size);
-            if (data == NULL) break;
-            sendResult = gDP->SendEx(from, to, flags, data, size, 0, 0, 0, 0);
-            delete data;
-         }
-         while (sendResult >= 0);
-      }
-#endif
-      if (hr == 0 && *a == 0 && ((DWORD *)d)[0] == 5)
-      {
-         sLocalData *ldata = (sLocalData *)((DWORD *)d)[3];
-         if (ldata)
-         {
-            ((DWORD *)d)[3] = (DWORD)ldata->userData;
-            ((DWORD *)d)[4] = 4;
-         }
-      }
-      return hr;
-   }
-
-   STDMETHODIMP Open(LPDPSESSIONDESC2 a, DWORD b)
-   {
-      HRESULT hr = gDP->Open(a, b);
-      if (hr >= 0)
-         EnumPlayers(NULL, InitExistingPlayer, this, 0);
-      return hr;
-   }
-
-
-
-private:
-   static BOOL FAR PASCAL InitExistingPlayer(DPID dpId, DWORD dwPlayerType, LPCDPNAME lpName, DWORD dwFlags, LPVOID lpContext)
-   {
-      void *ctx = lpContext;
-      ((INet *)ctx)->ResetPlayerData(dpId, NULL);
-      return 1;
-   }
-public:
-
-   STDMETHODIMP CreatePlayer(LPDPID a, LPDPNAME b, HANDLE c, LPVOID d, DWORD e, DWORD f)
-   {
-      HRESULT hr = gDP->CreatePlayer(a, b, c, d, e, f);
-      if (hr >= 0)
-         ResetPlayerData(*a, 0);
-      else
-         Warning(("Couldn't create player: %s\n", DPlayErrorAsString(hr)));
-      return hr;
-   }
-
-   STDMETHODIMP SetPlayerData(DPID a, LPVOID b, DWORD c, DWORD d)
-   {
-      if (!(d & 1))
-         return gDP->SetPlayerData(a, b, c, d);
-
-#line 996
-      AssertMsg(c == 4, "SetPlayerData for local data can only take a size of 4 bytes");
-      sLocalData ldata;
-      HRESULT hr = GetLocalPlayerData(a, &ldata);
-      if (hr >= 0)
-      {
-         ldata.userData = *(void **)b;
-         return gDP->SetPlayerData(a, &ldata, 8, 1);
-      }
-      return hr;
-   }
-
-   STDMETHODIMP GetPlayerData(DPID a, LPVOID b, LPDWORD c, DWORD d)
-   {
-      HRESULT hr;
-      sLocalData ldata;
-
-      if (!(d & 1))
-         return gDP->GetPlayerData(a, b, c, d);
-
-      AssertMsg(*c == 4, "SetPlayerData for local data can only take a size of 4 bytes");
-      hr = GetLocalPlayerData(a, &ldata);
-      if (hr >= 0)
-         *(DWORD *)b = (DWORD)ldata.userData;
-      return hr;
+      m_PlayerData.Set(player, 0);
    }
 
    STDMETHODIMP_(const char *) DPlayErrorAsString(HRESULT a)
    {
-#ifdef SHIP
-      switch (a)
+      return "";
+   }
+
+   virtual ~cNet()
+   {
+      DeleteCriticalSection(&m_EnumLock);
+   }
+
+   STDMETHOD(MessageHandler)(PVOID pvUserContext, DWORD dwMessageType, PVOID pMessage)
+   {
+      switch (dwMessageType)
       {
-         case DPERR_SESSIONLOST:
-            return "DPERR_SESSIONLOST";
-         case DPERR_INVALIDOBJECT:
-            return "DPERR_INVALIDOBJECT";
-         case DPERR_BUFFERTOOSMALL:
-            return "DPERR_BUFFERTOOSMALL";
-         case DPERR_ALREADYINITIALIZED:
-            return "DPERR_ALREADYINITIALIZED";
-         case DPERR_ACCESSDENIED:
-            return "DPERR_ACCESSDENIED";
-         case DPERR_ACTIVEPLAYERS:
-            return "DPERR_ACTIVEPLAYERS";
-         case DPERR_INVALIDPARAM:
-            return "DPERR_INVALIDPARAM";
-         case DPERR_GENERIC:
-            return "DPERR_GENERIC";
-         case DPERR_UNSUPPORTED:
-            return "DPERR_UNSUPPORTED";
-         case DPERR_NOINTERFACE:
-            return "DPERR_NOINTERFACE";
-         case DPERR_NOMEMORY:
-            return "DPERR_NOMEMORY";
-         case DPERR_CANTADDPLAYER:
-            return "DPERR_CANTADDPLAYER";
-         case DPERR_CANTCREATEGROUP:
-            return "DPERR_CANTCREATEGROUP";
-         case DPERR_CANTCREATEPLAYER:
-            return "DPERR_CANTCREATEPLAYER";
-         case DPERR_CANTCREATESESSION:
-            return "DPERR_CANTCREATESESSION";
-         case DPERR_CAPSNOTAVAILABLEYET:
-            return "DPERR_CAPSNOTAVAILABLEYET";
-         case DPERR_EXCEPTION:
-            return "DPERR_EXCEPTION";
-         case DPERR_INVALIDFLAGS:
-            return "DPERR_INVALIDFLAGS";
-         case DPERR_INVALIDPLAYER:
-            return "DPERR_INVALIDPLAYER";
-         case DPERR_INVALIDGROUP:
-            return "DPERR_INVALIDGROUP";
-         case DPERR_NOCAPS:
-            return "DPERR_NOCAPS";
-         case DPERR_NOCONNECTION:
-            return "DPERR_NOCONNECTION";
-         case DPERR_NOMESSAGES:
-            return "DPERR_NOMESSAGES";
-         case DPERR_NONAMESERVERFOUND:
-            return "DPERR_NONAMESERVERFOUND";
-         case DPERR_NOPLAYERS:
-            return "DPERR_NOPLAYERS";
-         case DPERR_NOSESSIONS:
-            return "DPERR_NOSESSIONS";
-         case DPERR_SENDTOOBIG:
-            return "DPERR_SENDTOOBIG";
-         case DPERR_TIMEOUT:
-            return "DPERR_TIMEOUT";
-         case DPERR_UNAVAILABLE:
-            return "DPERR_UNAVAILABLE";
-         case DPERR_BUSY:
-            return "DPERR_BUSY";
-         case DPERR_USERCANCEL:
-            return "DPERR_USERCANCEL";
-         case DPERR_CANNOTCREATESERVER:
-            return "DPERR_CANNOTCREATESERVER";
-         case DPERR_PLAYERLOST:
-            return "DPERR_PLAYERLOST";
-         case DPERR_NOSERVICEPROVIDER:
-            return "DPERR_NOSERVICEPROVIDER";
-         case DPERR_INVALIDPRIORITY:
-            return "DPERR_INVALIDPRIORITY";
-         case DPERR_UNINITIALIZED:
-            return "DPERR_UNINITIALIZED";
-         case DPERR_NONEWPLAYERS:
-            return "DPERR_NONEWPLAYERS";
-         case DPERR_INVALIDPASSWORD:
-            return "DPERR_INVALIDPASSWORD";
-         case DPERR_CONNECTING:
-            return "DPERR_CONNECTING";
-         case DPERR_CONNECTIONLOST:
-            return "DPERR_CONNECTIONLOST";
-         case DPERR_UNKNOWNMESSAGE:
-            return "DPERR_UNKNOWNMESSAGE";
-         case DPERR_CANCELFAILED:
-            return "DPERR_CANCELFAILED";
-         case DPERR_BUFFERTOOLARGE:
-            return "DPERR_BUFFERTOOLARGE";
-         case DPERR_NOTHANDLED:
-            return "DPERR_NOTHANDLED";
-         case DPERR_CANCELLED:
-            return "DPERR_CANCELLED";
-         case DPERR_ABORTED:
-            return "DPERR_ABORTED";
-         case DPERR_CANTCREATEPROCESS:
-            return "DPERR_CANTCREATEPROCESS";
-         case DPERR_APPNOTSTARTED:
-            return "DPERR_APPNOTSTARTED";
-         case DPERR_INVALIDINTERFACE:
-            return "DPERR_INVALIDINTERFACE";
-         case DPERR_ENCRYPTIONFAILED:
-            return "DPERR_ENCRYPTIONFAILED";
-         case DPERR_ALREADYREGISTERED:
-            return "DPERR_ALREADYREGISTERED";
-         case DPERR_UNKNOWNAPPLICATION:
-            return "DPERR_UNKNOWNAPPLICATION";
-         case DPERR_NOTLOBBIED:
-            return "DPERR_NOTLOBBIED";
-         case DPERR_SERVICEPROVIDERLOADED:
-            return "DPERR_SERVICEPROVIDERLOADED";
-         case DPERR_NOTREGISTERED:
-            return "DPERR_NOTREGISTERED";
-         case DPERR_AUTHENTICATIONFAILED:
-            return "DPERR_AUTHENTICATIONFAILED";
-         case DPERR_CANTLOADSSPI:
-            return "DPERR_CANTLOADSSPI";
-         case DPERR_CANTLOADCAPI:
-            return "DPERR_CANTLOADCAPI";
-         case DPERR_SIGNFAILED:
-            return "DPERR_SIGNFAILED";
-         case DPERR_CANTLOADSECURITYPACKAGE:
-            return "DPERR_CANTLOADSECURITYPACKAGE";
-         case DPERR_ENCRYPTIONNOTSUPPORTED:
-            return "DPERR_ENCRYPTIONNOTSUPPORTED";
-         case DPERR_NOTLOGGEDIN:
-            return "DPERR_NOTLOGGEDIN";
-         case DPERR_LOGONDENIED:
-            return "DPERR_LOGONDENIED";
-         case 0:
-            return "DP_OK";
+         case DPN_MSGID_CREATE_PLAYER:
+         {
+            DPNMSG_CREATE_PLAYER *pCreate = (DPNMSG_CREATE_PLAYER *)pMessage;
+            DWORD flags = 1;
+            DPN_PLAYER_INFO *pInfo = GetPeerInfo(pCreate->dpnidPlayer);
+            if (pInfo)
+            {
+               flags = pInfo->dwPlayerFlags & (DPNPLAYER_LOCAL | DPNPLAYER_HOST);
+               if ((pInfo->dwPlayerFlags & DPNPLAYER_LOCAL) || pCreate->pvPlayerContext == this)
+               {
+                  m_LocalPlayer = pCreate->dpnidPlayer;
+                  delete pInfo;
+                  return S_OK;
+               }
+               delete pInfo;
+            }
+            if (m_Mode != 2 && flags)
+               break;
+            DPMSG_CREATEPLAYERORGROUP msg;
+            memset(&msg, 0, sizeof(msg));
+            msg.dwType = DPSYS_CREATEPLAYERORGROUP;
+            msg.dwPlayerType = DPPLAYERTYPE_PLAYER;
+            msg.dpId = pCreate->dpnidPlayer;
+            m_Queue.Push(new cDPlayMsg(&msg, sizeof(msg), DPID_SYSMSG, kNetMsgCreatePlayer));
+            break;
+         }
+
+         case DPN_MSGID_DESTROY_PLAYER:
+         {
+            DPMSG_DESTROYPLAYERORGROUP msg;
+            memset(&msg, 0, sizeof(msg));
+            msg.dpId = ((DPNMSG_DESTROY_PLAYER *)pMessage)->dpnidPlayer;
+            msg.dwType = DPSYS_DESTROYPLAYERORGROUP;
+            msg.dwPlayerType = DPPLAYERTYPE_PLAYER;
+            GetLocalData(msg.dpId, (long *)&msg.lpLocalData);
+            m_Queue.Push(new cDPlayMsg(&msg, sizeof(msg), DPID_SYSMSG, kNetMsgDestroyPlayer));
+            break;
+         }
+
+         case DPN_MSGID_TERMINATE_SESSION:
+         {
+            DPMSG_GENERIC msg;
+            msg.dwType = DPSYS_SESSIONLOST;
+            m_Queue.Push(new cDPlayMsg(&msg, sizeof(msg), DPID_SYSMSG, kNetMsgSessionLost));
+            break;
+         }
+
+         case DPN_MSGID_ENUM_HOSTS_RESPONSE:
+         {
+            DPNMSG_ENUM_HOSTS_RESPONSE *pResponse = (DPNMSG_ENUM_HOSTS_RESPONSE *)pMessage;
+            const DPN_APPLICATION_DESC *pDesc = pResponse->pApplicationDescription;
+            EnterCriticalSection(&m_EnumLock);
+            sHostEnumData *pData = (sHostEnumData *)operator new(sizeof(sHostEnumData));
+            pResponse->pAddressSender->Duplicate(&pData->pHost);
+            pResponse->pAddressDevice->Duplicate(&pData->pDevice);
+            pData->desc = *pDesc;
+            m_Queue.Push(new cDPlayMsg(pData, sizeof(sHostEnumData), DPID_SYSMSG, kNetMsgEnumHost));
+            LeaveCriticalSection(&m_EnumLock);
+            break;
+         }
+
+         case DPN_MSGID_CONNECT_COMPLETE:
+            m_LocalPlayer = ((DPNMSG_CONNECT_COMPLETE *)pMessage)->dpnidLocal;
+            break;
+
+         case DPN_MSGID_RECEIVE:
+         {
+            DPNMSG_RECEIVE *pReceive = (DPNMSG_RECEIVE *)pMessage;
+            m_Queue.Push(new cDPlayMsg(pReceive->pReceiveData, pReceive->dwReceiveDataSize, pReceive->dpnidSender, kNetMsgData));
+            break;
+         }
+
       }
-      return "Unknown DPlay Error";
-#else
-      return "Dplay Error";
-#endif
+      return S_OK;
    }
 
-   STDMETHODIMP AddPlayerToGroup(DPID a, DPID b)
+   STDMETHOD(HostSession)()
    {
-      return gDP->AddPlayerToGroup(a, b);
+      HRESULT hr;
+      try
+      {
+         m_pDP = NULL;
+         m_pDevice = NULL;
+         m_pHost = NULL;
+         m_LocalPlayer = 0;
+
+         DPN_APPLICATION_DESC desc = { 0 };
+         m_Mode = 2;
+
+         CoCreateInstance(CLSID_DirectPlay8Peer, NULL, CLSCTX_INPROC_SERVER, IID_IDirectPlay8Peer, (void **)&m_pDP);
+         hr = CoCreateInstance(CLSID_DirectPlay8Address, NULL, CLSCTX_INPROC_SERVER, IID_IDirectPlay8Address, (void **)&m_pDevice);
+         if (FAILED(hr))
+            throw sDPlayError("COM initialization failed", hr);
+
+         desc.dwSize = sizeof(desc);
+         desc.dwFlags = DPNSESSION_NODPNSVR;
+         desc.guidApplication = GUID_DarkSession;
+         desc.dwMaxPlayers = 8;
+         desc.pwszSessionName = (WCHAR *)"d";
+
+         hr = m_pDP->Initialize(this, NetMessageHandler, 0);
+         if (FAILED(hr))
+            throw sDPlayError("Could not initialize DirectPlay", hr);
+         hr = m_pDevice->SetSP(&CLSID_DP8SP_TCPIP);
+         if (FAILED(hr))
+            throw sDPlayError("SetSP() failed", hr);
+         hr = m_pDevice->AddComponent((WCHAR *)"p", &g_dwDarkPort, sizeof(DWORD), DPNA_DATATYPE_DWORD);
+         if (FAILED(hr))
+            throw sDPlayError("AddComponent() failed", hr);
+         hr = m_pDP->Host(&desc, &m_pDevice, 1, NULL, NULL, this, 0);
+         if (FAILED(hr))
+            throw sDPlayError("Host() failed", hr);
+      }
+      catch (sDPlayError &err)
+      {
+         SafeRelease(m_pDevice);
+         SafeRelease(m_pDP);
+         LogMsg2("DPlay initialization error: %s (0x%X)", err.msg, err.hr);
+         return E_FAIL;
+      }
+      return hr;
    }
 
-   STDMETHODIMP Close()
+private:
+   HRESULT InitPeer()
    {
-      return gDP->Close();
+      HRESULT hr;
+      try
+      {
+         m_pDP = NULL;
+         m_pDevice = NULL;
+         m_pHost = NULL;
+         m_LocalPlayer = 0;
+         m_Queue.Clear();
+         m_Mode = 1;
+
+         CoCreateInstance(CLSID_DirectPlay8Peer, NULL, CLSCTX_INPROC_SERVER, IID_IDirectPlay8Peer, (void **)&m_pDP);
+         CoCreateInstance(CLSID_DirectPlay8Address, NULL, CLSCTX_ALL, IID_IDirectPlay8Address, (void **)&m_pDevice);
+         hr = CoCreateInstance(CLSID_DirectPlay8Address, NULL, CLSCTX_ALL, IID_IDirectPlay8Address, (void **)&m_pHost);
+         if (FAILED(hr))
+            throw sDPlayError("COM initialization failed", hr);
+
+         hr = m_pDP->Initialize(this, NetMessageHandler, 0);
+         if (FAILED(hr))
+            throw sDPlayError("Could not initialize DirectPlay", hr);
+         m_pHost->SetSP(&CLSID_DP8SP_TCPIP);
+         hr = m_pDevice->SetSP(&CLSID_DP8SP_TCPIP);
+         if (FAILED(hr))
+            throw sDPlayError("SetSP() failed", hr);
+      }
+      catch (sDPlayError &err)
+      {
+         SafeRelease(m_pDevice);
+         SafeRelease(m_pHost);
+         SafeRelease(m_pDP);
+         LogMsg2("DPlay initialization error: %s (0x%X)", err.msg, err.hr);
+         return E_FAIL;
+      }
+      return hr;
    }
 
-   STDMETHODIMP CreateGroup(LPDPID a, LPDPNAME b, LPVOID c, DWORD d, DWORD e)
+   BOOL Connect(const char *pszAddress)
    {
-      return gDP->CreateGroup(a, b, c, d, e);
+      WCHAR wszAddress[150];
+      if (pszAddress)
+         MultiByteToWideChar(CP_ACP, 0, pszAddress, -1, wszAddress, sizeof(wszAddress) - 1);
+
+      DPN_APPLICATION_DESC desc = { 0 };
+      desc.dwSize = sizeof(desc);
+      desc.guidApplication = GUID_DarkSession;
+
+      m_pHost->AddComponent(DPNA_KEY_HOSTNAME, wszAddress, (wcslen(wszAddress) + 1) * sizeof(WCHAR), DPNA_DATATYPE_STRING);
+      m_pHost->AddComponent(DPNA_KEY_PORT, &g_dwDarkPort, sizeof(DWORD), DPNA_DATATYPE_DWORD);
+      if (SUCCEEDED(m_pDP->EnumHosts(&desc, m_pHost, m_pDevice, NULL, 0, 1, 0, 0, NULL, NULL, DPNENUMHOSTS_SYNC)))
+      {
+         cDPlayMsg *pMsg = m_Queue.PopType(kNetMsgEnumHost);
+         if (pMsg)
+         {
+            sHostEnumData *pData = (sHostEnumData *)pMsg->m_pData;
+            m_pDP->Connect(&pData->desc, pData->pHost, pData->pDevice, NULL, NULL, NULL, 0, this, NULL, NULL, DPNCONNECT_SYNC);
+            pData->pHost->Release();
+            pData->pDevice->Release();
+            delete pMsg;
+            return TRUE;
+         }
+      }
+      return FALSE;
    }
 
-   STDMETHODIMP DeletePlayerFromGroup(DPID a, DPID b)
+   DPN_PLAYER_INFO *GetPeerInfo(DPNID player)
    {
-      return gDP->DeletePlayerFromGroup(a, b);
+      DWORD size = 0;
+      HRESULT hr;
+      do
+         hr = m_pDP->GetPeerInfo(player, NULL, &size, 0);
+      while (hr == DPNERR_CONNECTING);
+      if (hr == DPNERR_BUFFERTOOSMALL)
+      {
+         DPN_PLAYER_INFO *pInfo = (DPN_PLAYER_INFO *)operator new(size);
+         memset(pInfo, 0, size);
+         pInfo->dwSize = sizeof(DPN_PLAYER_INFO);
+         hr = m_pDP->GetPeerInfo(player, pInfo, &size, 0);
+         return SUCCEEDED(hr) ? pInfo : NULL;
+      }
+      return NULL;
    }
 
-   STDMETHODIMP DestroyGroup(DPID a)
+   __declspec(noinline) void GetLocalData(long player, long *pData)
    {
-      return gDP->DestroyGroup(a);
+      *pData = 0;
+      m_PlayerData.Lookup(player, pData);
    }
 
-   STDMETHODIMP DestroyPlayer(DPID a)
-   {
-      return gDP->DestroyPlayer(a);
-   }
-
-   STDMETHODIMP EnumGroupPlayers(DPID a, LPGUID b, LPDPENUMPLAYERSCALLBACK2 c, LPVOID d, DWORD e)
-   {
-      return gDP->EnumGroupPlayers(a, b, c, d, e);
-   }
-
-   STDMETHODIMP EnumGroups(LPGUID a, LPDPENUMPLAYERSCALLBACK2 b, LPVOID c, DWORD d)
-   {
-      return gDP->EnumGroups(a, b, c, d);
-   }
-
-   STDMETHODIMP EnumPlayers(LPGUID a, LPDPENUMPLAYERSCALLBACK2 b, LPVOID c, DWORD d)
-   {
-      return gDP->EnumPlayers(a, b, c, d);
-   }
-
-   STDMETHODIMP EnumSessions(LPDPSESSIONDESC2 a, DWORD b, LPDPENUMSESSIONSCALLBACK2 c, LPVOID d, DWORD e)
-   {
-      return gDP->EnumSessions(a, b, c, d, e);
-   }
-
-   STDMETHODIMP GetCaps(LPDPCAPS a, DWORD b)
-   {
-      return gDP->GetCaps(a, b);
-   }
-
-   STDMETHODIMP GetGroupData(DPID a, LPVOID b, LPDWORD c, DWORD d)
-   {
-      return gDP->GetGroupData(a, b, c, d);
-   }
-
-   STDMETHODIMP GetGroupName(DPID a, LPVOID b, LPDWORD c)
-   {
-      return gDP->GetGroupName(a, b, c);
-   }
-
-   STDMETHODIMP GetMessageCount(DPID a, LPDWORD b)
-   {
-      return gDP->GetMessageCount(a, b);
-   }
-
-   STDMETHODIMP GetPlayerAddress(DPID a, LPVOID b, LPDWORD c)
-   {
-      return gDP->GetPlayerAddress(a, b, c);
-   }
-
-   STDMETHODIMP GetPlayerCaps(DPID a, LPDPCAPS b, DWORD c)
-   {
-      return gDP->GetPlayerCaps(a, b, c);
-   }
-
-   STDMETHODIMP GetPlayerName(DPID a, LPVOID b, LPDWORD c)
-   {
-      return gDP->GetPlayerName(a, b, c);
-   }
-
-   STDMETHODIMP GetSessionDesc(LPVOID a, LPDWORD b)
-   {
-      return gDP->GetSessionDesc(a, b);
-   }
-
-   STDMETHODIMP Initialize(LPGUID a)
-   {
-      return gDP->Initialize(a);
-   }
-
-   STDMETHODIMP SetGroupData(DPID a, LPVOID b, DWORD c, DWORD d)
-   {
-      return gDP->SetGroupData(a, b, c, d);
-   }
-
-   STDMETHODIMP SetGroupName(DPID a, LPDPNAME b, DWORD c)
-   {
-      return gDP->SetGroupName(a, b, c);
-   }
-
-   STDMETHODIMP SetPlayerName(DPID a, LPDPNAME b, DWORD c)
-   {
-      return gDP->SetPlayerName(a, b, c);
-   }
-
-   STDMETHODIMP SetSessionDesc(LPDPSESSIONDESC2 a, DWORD b)
-   {
-      return gDP->SetSessionDesc(a, b);
-   }
-
-   STDMETHODIMP AddGroupToGroup(DPID a, DPID b)
-   {
-      return gDP->AddGroupToGroup(a, b);
-   }
-
-   STDMETHODIMP CreateGroupInGroup(DPID a, LPDPID b, LPDPNAME c, LPVOID d, DWORD e, DWORD f)
-   {
-      return gDP->CreateGroupInGroup(a, b, c, d, e, f);
-   }
-
-   STDMETHODIMP DeleteGroupFromGroup(DPID a, DPID b)
-   {
-      return gDP->DeleteGroupFromGroup(a, b);
-   }
-
-   STDMETHODIMP EnumConnections(LPCGUID a, LPDPENUMCONNECTIONSCALLBACK b, LPVOID c, DWORD d)
-   {
-      return gDP->EnumConnections(a, b, c, d);
-   }
-
-   STDMETHODIMP EnumGroupsInGroup(DPID a, LPGUID b, LPDPENUMPLAYERSCALLBACK2 c, LPVOID d, DWORD e)
-   {
-      return gDP->EnumGroupsInGroup(a, b, c, d, e);
-   }
-
-   STDMETHODIMP GetGroupConnectionSettings(DWORD a, DPID b, LPVOID c, LPDWORD d)
-   {
-      return gDP->GetGroupConnectionSettings(a, b, c, d);
-   }
-
-   STDMETHODIMP InitializeConnection(LPVOID a, DWORD b)
-   {
-      return gDP->InitializeConnection(a, b);
-   }
-
-   STDMETHODIMP SecureOpen(LPCDPSESSIONDESC2 a, DWORD b, LPCDPSECURITYDESC c, LPCDPCREDENTIALS d)
-   {
-      return gDP->SecureOpen(a, b, c, d);
-   }
-
-   STDMETHODIMP SendChatMessage(DPID a, DPID b, DWORD c, LPDPCHAT d)
-   {
-      return gDP->SendChatMessage(a, b, c, d);
-   }
-
-   STDMETHODIMP SetGroupConnectionSettings(DWORD a, DPID b, LPDPLCONNECTION c)
-   {
-      return gDP->SetGroupConnectionSettings(a, b, c);
-   }
-
-   STDMETHODIMP StartSession(DWORD a, DPID b)
-   {
-      return gDP->StartSession(a, b);
-   }
-
-   STDMETHODIMP GetGroupFlags(DPID a, LPDWORD b)
-   {
-      return gDP->GetGroupFlags(a, b);
-   }
-
-   STDMETHODIMP GetGroupParent(DPID a, LPDPID b)
-   {
-      return gDP->GetGroupParent(a, b);
-   }
-
-   STDMETHODIMP GetPlayerAccount(DPID a, DWORD b, LPVOID c, LPDWORD d)
-   {
-      return gDP->GetPlayerAccount(a, b, c, d);
-   }
-
-   STDMETHODIMP GetPlayerFlags(DPID a, LPDWORD b)
-   {
-      return gDP->GetPlayerFlags(a, b);
-   }
-
-   STDMETHODIMP GetGroupOwner(DPID a, LPDPID b)
-   {
-      return gDP->GetGroupOwner(a, b);
-   }
-
-   STDMETHODIMP SetGroupOwner(DPID a, DPID b)
-   {
-      return gDP->SetGroupOwner(a, b);
-   }
-
-   STDMETHODIMP GetMessageQueue(DPID a, DPID b, DWORD c, LPDWORD d, LPDWORD e)
-   {
-      return gDP->GetMessageQueue(a, b, c, d, e);
-   }
-
-   STDMETHODIMP CancelMessage(DWORD a, DWORD b)
-   {
-      return gDP->CancelMessage(a, b);
-   }
-
-   STDMETHODIMP CancelPriority(DWORD a, DWORD b, DWORD c)
-   {
-      return gDP->CancelPriority(a, b, c);
-   }
+   IDirectPlay8Peer *m_pDP;
+   IDirectPlay8Address *m_pDevice;
+   IDirectPlay8Address *m_pHost;
+   DPNID m_LocalPlayer;
+   int m_Mode;
+   cHashTable<long, long, cScalarHashFunctions<long> > m_PlayerData;
+   cDPlayMsgQueue m_Queue;
+   CRITICAL_SECTION m_EnumLock;
 };
 
-IDirectPlay4 *cNet::gDP;
-char cNet::session_buffer[80];
-DPSESSIONDESC2 cNet::Session;
-
-HRESULT CreateServiceProviderAddress(IDirectPlayLobby3 *pIDirectPlayLobby3A, void **ppDPlayAddress, DWORD *puDPlayAddressSize, char *IPAddress)
+static HRESULT WINAPI NetMessageHandler(PVOID pvUserContext, DWORD dwMessageType, PVOID pMessage)
 {
-   DWORD tempSize;
-   GUID tcpipGuid;
-   unsigned short port;
-   DPCOMPOUNDADDRESSELEMENT elements[3];
-   char ipBuffer[52];
-   int i;
-   int result;
-   int hr;
-
-   result = 0;
-   tempSize = 0;
-
-   // Copy DPSPGUID_TCPIP (dead store, originally done by the Thief code)
-   tcpipGuid = DPSPGUID_TCPIP;
-
-   port = 0;
-
-   // Element 0: Service Provider (TCP/IP) - guidDataType identifies the type as
-   // DPAID_ServiceProvider, and lpData points to the actual service provider GUID.
-   i = 0;
-   elements[i].guidDataType = DPAID_ServiceProvider;
-   elements[i].dwDataSize = sizeof(GUID);
-   elements[i].lpData = (LPVOID)&DPSPGUID_TCPIP;
-   i++;
-
-   // Copy IP address
-   lstrcpyA(ipBuffer, IPAddress);
-
-   // Element 1: IP Address (DPAID_INet)
-   elements[i].guidDataType = DPAID_INet;
-   elements[i].dwDataSize = lstrlenA(ipBuffer) + 1;
-   elements[i].lpData = ipBuffer;
-   i++;
-
-   // Check for custom port
-   if (config_get_single_value("net_port", CONFIG_INT_TYPE, &port))
-   {
-      if (port > 0)
-      {
-         // Element 2: Port (DPAID_INetPort)
-         elements[i].guidDataType = DPAID_INetPort;
-         elements[i].dwDataSize = 2;
-         elements[i].lpData = &port;
-         i++;
-      }
-   }
-
-   // Create the compound address (first call with NULL to get required size)
-   result = pIDirectPlayLobby3A->CreateCompoundAddress(elements, i, NULL, &tempSize);
-   if (result != DPERR_BUFFERTOOSMALL)
-      return result;
-
-   result = (int)(size_t)Malloc(tempSize);
-   if (result == NULL)
-      return DPERR_OUTOFMEMORY;
-
-   hr = pIDirectPlayLobby3A->CreateCompoundAddress(elements, i, (void*)result, &tempSize);
-   if (hr < 0)
-      return hr;
-
-   *ppDPlayAddress = (void*)result;
-   *puDPlayAddressSize = tempSize;
-   return 0;
+   return gNet->MessageHandler(pvUserContext, dwMessageType, pMessage);
 }
 
 void NetCreate(void)
 {
    IUnknown *pOuter;
-   cNet *pNet;
 
    pOuter = _AppGetAggregated(IID_IUnknown);
 #ifdef DBG_ON
-   pNet = new(__FILE__, __LINE__) cNet(pOuter);
+   new(__FILE__, __LINE__) cNet(pOuter);
 #else
-   pNet = new cNet(pOuter);
+   new cNet(pOuter);
 #endif
+   SafeRelease(pOuter);
 }

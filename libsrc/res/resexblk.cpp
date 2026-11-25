@@ -111,7 +111,7 @@ void ResExtractInBlocks(Id id, void *buff, long blockSize,
             Warning(("ResRetrieve: id $%x doesn't exist\n", id));
       }
    });
-   lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
+   lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
 
 //  If uncompressed, read each block from disk and pass along
 
@@ -203,7 +203,7 @@ void RefExtractInBlocks(RefTable * prt, Ref ref, void *buff, long blockSize,
 
 //  Seek to start of all data in compound resource
 
-   lseek(fd, RES_OFFSET_DESC2REAL(prd->offset) + REFTABLESIZE(prt->numRefs),
+   lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset) + REFTABLESIZE(prt->numRefs),
          SEEK_SET);
    skipAmt = prt->offset[index] - REFTABLESIZE(prt->numRefs);
    refSize = RefSize(prt, index);
@@ -212,7 +212,7 @@ void RefExtractInBlocks(RefTable * prt, Ref ref, void *buff, long blockSize,
 
    if ((ResFlags(REFID(ref)) & (RDF_PKZIP | RDF_LZW)) == 0)
    {
-      lseek(fd, skipAmt, SEEK_CUR);
+      lg_lseek(fd, skipAmt, SEEK_CUR);
       ResGrabInBlocks(fd, buff, blockSize, refSize, f_ProcBlock);
    }
 
@@ -308,7 +308,7 @@ static void ResGrabInBlocks(int fd, void *buff, long blockSize, long totSize,
       n = (blockSize > bytesLeft) ? bytesLeft : blockSize;
 
       // Read it and call proc func
-      read(fd, buff, n);
+      lg_read(fd, buff, n);
       newBlockSize = (*f_ProcBlock) (buff, n, iblock);
 
       // A new blocksize of 0 means use last blocksize.

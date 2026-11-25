@@ -11,6 +11,11 @@ struct sLoopQueueMessage
 	int message;
 	tLoopMessageData hData;
 	int flags;
+};
+
+struct sLoopQueueSlot
+{
+	sLoopQueueMessage msg;
 	int alignmentPadTo16Bytes;
 };
 
@@ -30,9 +35,9 @@ public:
 	void PackAppend(const sLoopQueueMessage& message);
 
 private:
-	ulong m_nRemovePoint;
-	ulong m_nInsertPoint;
-	sLoopQueueMessage m_Messages[kQueueSize];
+	int m_nRemovePoint;
+	int m_nInsertPoint;
+	sLoopQueueSlot m_Messages[kQueueSize];
 };
 
 inline cLoopQueue::cLoopQueue()

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sim/objtool.cpp,v 1.4 1999/05/23 01:33:00 mahk Exp $
 #include <iobjsys.h>
 #include <string.h>
@@ -80,8 +79,34 @@ static char wildcard[] = "*";
 ObjID EditGetObjNamed(const char* name)
 {
    // try integer id
-   ObjID obj = atoi(name); 
-   if (obj != OBJ_NULL) return obj;
+   while (isspace(*(uchar*)name))
+      name++;
+   BOOL numeric;
+   const uchar* p = (const uchar*)name;
+   if (isdigit(*p))
+   {
+      do
+      {
+         do
+            p++;
+         while (isdigit(*p));
+      } while (isspace(*p));
+      numeric = FALSE;
+      if (*p == '\0')
+         numeric = TRUE;
+   }
+   else
+   {
+      numeric = FALSE;
+      if (*name == '-' || *name == '+')
+         numeric = TRUE;
+   }
+   ObjID obj;
+   if (numeric)
+   {
+      obj = atoi(name);
+      if (obj != OBJ_NULL) return obj;
+   }
 
    // try object name
    AutoAppIPtr_(ObjectSystem,ObjSys);

@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <lgassert.h>
+#include <lg.h>
 
 static const int CongruentialMagic = 23479589;
 
@@ -18,7 +19,7 @@ void* RNGCongruential::GetState(long* sz)
 {
     *sz = sizeof(State);
 
-    State* result = new State();
+    State* result = (State*)Malloc(sizeof(State));
 
     result->Magic = CongruentialMagic;
     result->Seed = m_seed;

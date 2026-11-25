@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aiutils.h,v 1.20 2000/02/28 19:35:19 bfarquha Exp $
 //
@@ -16,6 +15,7 @@
 #pragma once
 
 #include <dynarray.h>
+#include <qt.h>
 
 #include <aitype.h>
 #include <aidist.h>
@@ -75,7 +75,7 @@ void GetObjAngVelocity(ObjID obj, mxs_vector * p);
 void SetObjImpulse(ObjID obj, float x, float y, float z, float facing, BOOL rotating = TRUE);
 
 typedef mxs_vector tAIFloorBBox[4];
-BOOL AIGetObjFloorBBox(ObjID object, tAIFloorBBox * pBBox, const mxs_vector * pAltLoc = NULL, const mxs_angvec * pAltFac = NULL);
+BOOL AIGetObjFloorBBox(ObjID object, tAIFloorBBox * pBBox, const mxs_vector * pAltLoc = NULL, const mxs_angvec * pAltFac = NULL, quat * pOrient = NULL, mxs_vector * pHalfExtents = NULL);
 
 BOOL AIGetPhysSphereZMinMax(ObjID object, float *pMinZ, float *pMaxZ);
 
@@ -87,13 +87,18 @@ BOOL AIGetPhysSphereZMinMax(ObjID object, float *pMinZ, float *pMaxZ);
 enum eAIDoorFlags
 {
    kAIDF_BlocksVision = 0x01,
-   kAIDF_LargeDoor = 0x02
+   kAIDF_LargeDoor = 0x02,
+   kAIDF_ExDoor = 0x04
 };
 
 struct sAIDoorInfo
 {
-   ObjID    obj;
-   unsigned flags;
+   ObjID       obj;
+   unsigned    flags;
+   float       clearance2;
+   quat        orient;
+   mxs_vector  halfExtents;
+   int         thinAxis;
 };
 
 const cDynArray<sAIDoorInfo> & AIGetDoors();
@@ -416,6 +421,6 @@ void CalcArc(mxs_vector* pDir, float initVelocity, float gravity);
 
 ///////////////////////////////////////////////////////////////////////////////
 
-BOOL DoorIsBig(ObjID door);
+int AIDoorIndex(ObjID door);
 
 #endif /* !__AIUTILS_H */

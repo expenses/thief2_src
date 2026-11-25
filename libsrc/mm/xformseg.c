@@ -9,7 +9,7 @@
 #include <g2.h>
 
 
-extern bool mmd_indexed;
+extern BOOL mmd_indexed;
 extern float mm_fGlobalGlowLevel;
 extern int mm_bGlobalGlowUsed;
 
@@ -17,14 +17,21 @@ static void handle_light_cback(int num,int pt_start,mms_uvn *uvns,mxs_vector *lo
 static void mm_add_self_illum(float fSILevel, int nNoEntries, float *pfColorEntries, unsigned int uiStride);
 static void mm_transform_stretchy_data_weighted(mms_data_chunk *d, mxs_vector *viewer, quat *qchild);
 static void mm_transform_stretchy_data_unweighted(mms_data_chunk *d);
+static void mm_transform_stretchy_data_weighted_scaled(mms_data_chunk *d, mxs_vector *viewer, quat *qchild);
+static void mm_transform_stretchy_data_unweighted_scaled(mms_data_chunk *d);
 
 static void (*transform_stretchy_data_func)(mms_data_chunk *d, mxs_vector *viewer, quat *qchild);
+static void (*transform_stretchy_data_func_scaled)(mms_data_chunk *d, mxs_vector *viewer, quat *qchild);
 
 void mm_setup_xform_funcs(char flags)
 {
-   transform_stretchy_data_func = (void (*)(mms_data_chunk *, mxs_vector *, quat *))mm_transform_stretchy_data_unweighted;
-   if (!(flags & 1))
+   if (flags & 1) {
+      transform_stretchy_data_func = (void (*)(mms_data_chunk *, mxs_vector *, quat *))mm_transform_stretchy_data_unweighted;
+      transform_stretchy_data_func_scaled = (void (*)(mms_data_chunk *, mxs_vector *, quat *))mm_transform_stretchy_data_unweighted_scaled;
+   } else {
       transform_stretchy_data_func = mm_transform_stretchy_data_weighted;
+      transform_stretchy_data_func_scaled = mm_transform_stretchy_data_weighted_scaled;
+   }
 }
 
 static set_uvs(int num, int pt_start, mms_uvn *uvns)
@@ -76,13 +83,46 @@ static void mm_transform_stretchy_data_weighted(mms_data_chunk *d, mxs_vector *v
    }
 }
 
+static void mm_transform_stretchy_data_weighted_scaled(mms_data_chunk *d, mxs_vector *viewer, quat *qchild)
+{
+   if (d->verts) {
+      int i;
+      mxs_vector *vtemp;
+      quat q, qid;
+      mxs_matrix delta;
+      mxs_vector omega;
+      bool flip;
+
+      vtemp = (mxs_vector *)temp_malloc(12 * d->verts);
+      quat_identity(&qid);
+      flip = quat_get_slerp_info(&omega, &qid, qchild);
+      for (i = 0; i < d->verts; ++i) {
+         quat_slerp_cached_info(&q, &qid, qchild, mmd_weights[d->weight_start + i], &omega, flip);
+         quat_to_matrix(&delta, &q);
+         mx_scaleeq_mat(&delta, mm_object_scale);
+         {
+            mxs_vector *pv = &mmd_vert_vecs[d->vert_start + i];
+            mx_mat_mul_vec(&vtemp[i], &delta, pv);
+         }
+      }
+      if (mmd_indexed)
+         r3_transform_block_indexed(d->vert_start, d->verts, vtemp);
+      else
+         r3_transform_block(d->verts, mmd_buff_point(d->vert_start), vtemp);
+      temp_free(vtemp);
+      if (mmd_light_cback)
+         handle_light_cback(d->verts, d->vert_start, &mmd_vert_uvns[d->vert_start], &mmd_vert_vecs[d->vert_start]);
+      set_uvs(d->verts, d->vert_start, &mmd_vert_uvns[d->vert_start]);
+   }
+}
+
 static void handle_light_cback(int num,int pt_start,mms_uvn *uvns,mxs_vector *loc)
 {
    int j;
    float *output;
    r3s_point *pts;
    if (mmd_rgb_lighting) {
-      output = Malloc(3 * num * sizeof(*output));
+      output = (float *)temp_malloc(3 * num * sizeof(*output));
       mmd_light_cback(num, output, uvns, loc);
       if (mm_bGlobalGlowUsed)
          mm_add_self_illum(mm_fGlobalGlowLevel, num, output, 3);
@@ -99,7 +139,7 @@ static void handle_light_cback(int num,int pt_start,mms_uvn *uvns,mxs_vector *lo
          }
       }
    } else {
-      output = Malloc(num * sizeof(*output));
+      output = (float *)temp_malloc(num * sizeof(*output));
       mmd_light_cback(num, output, uvns, loc);
       if (mm_bGlobalGlowUsed)
          mm_add_self_illum(mm_fGlobalGlowLevel, num, output, 1);
@@ -113,28 +153,20 @@ static void handle_light_cback(int num,int pt_start,mms_uvn *uvns,mxs_vector *lo
          }
       }
    }
-   Free(output);
+   temp_free(output);
 }
 
 static void mm_add_self_illum(float fSILevel, int nNoEntries, float *pfColorEntries, unsigned int uiStride)
 {
-   int i, num_iters;
+   unsigned int i, num_iters;
    float *pfEntry;
 
-
-   if (fSILevel != 0.0f) {
-       if (!pfColorEntries); else {
-
-
-           num_iters = uiStride * nNoEntries;
-
-           pfEntry = pfColorEntries;
-
-
-           for (i = 0; i < num_iters; ++i, ++pfEntry) {
-               *pfEntry = fSILevel + *pfEntry;
-           }
-       }
+   if (pfColorEntries && fSILevel != 0.0f) {
+      num_iters = uiStride * nNoEntries;
+      pfEntry = pfColorEntries;
+      for (i = 0; i < num_iters; ++i, ++pfEntry) {
+         *pfEntry = fSILevel + *pfEntry;
+      }
    }
 }
 
@@ -145,6 +177,24 @@ static void mm_transform_stretchy_data_unweighted(mms_data_chunk *d)
          r3_transform_block_indexed(d->vert_start, d->verts, &mmd_vert_vecs[d->vert_start]);
       else
          r3_transform_block(d->verts, mmd_buff_point(d->vert_start), &mmd_vert_vecs[d->vert_start]);
+      if (mmd_light_cback)
+         handle_light_cback(d->verts, d->vert_start, &mmd_vert_uvns[d->vert_start], &mmd_vert_vecs[d->vert_start]);
+      set_uvs(d->verts, d->vert_start, &mmd_vert_uvns[d->vert_start]);
+   }
+}
+
+static void mm_transform_stretchy_data_unweighted_scaled(mms_data_chunk *d)
+{
+   if (d->verts) {
+      int i;
+      mxs_vector *vtemp = (mxs_vector *)temp_malloc(12 * d->verts);
+      for (i = 0; i < d->verts; ++i)
+         mx_scale_vec(&vtemp[i], &mmd_vert_vecs[d->vert_start + i], mm_object_scale);
+      if (mmd_indexed)
+         r3_transform_block_indexed(d->vert_start, d->verts, vtemp);
+      else
+         r3_transform_block(d->verts, mmd_buff_point(d->vert_start), vtemp);
+      temp_free(vtemp);
       if (mmd_light_cback)
          handle_light_cback(d->verts, d->vert_start, &mmd_vert_uvns[d->vert_start], &mmd_vert_vecs[d->vert_start]);
       set_uvs(d->verts, d->vert_start, &mmd_vert_uvns[d->vert_start]);
@@ -213,6 +263,36 @@ static void mm_transform_data_chunk(mms_data_chunk *d,mxs_vector *viewer)
    set_uvs(d->verts,d->vert_start,&mmd_vert_uvns[d->vert_start]);
 }
 
+static void mm_transform_data_chunk_scaled(mms_data_chunk *d,mxs_vector *viewer)
+{
+   int j;
+   mxs_vector *vtemp;
+
+   if(!d->verts)
+      return;
+
+   vtemp = (mxs_vector *)temp_malloc(12 * d->verts);
+   for (j = 0; j < d->verts; ++j)
+      mx_scale_vec(&vtemp[j], &mmd_vert_vecs[d->vert_start + j], mm_object_scale);
+
+   if (mmd_indexed)
+      r3_transform_block_indexed(d->vert_start, d->verts, vtemp);
+   else
+      r3_transform_block(d->verts, mmd_buff_point(d->vert_start), vtemp);
+   temp_free(vtemp);
+
+   for (j=d->pgon_start;j<d->pgon_start+d->pgons;j++)
+   {
+      mmd_buff_norms[j] = mx_dot_vec(viewer,&mmd_norms[j]);
+   }
+   if(mmd_light_cback)
+   {
+      handle_light_cback(d->verts, d->vert_start,
+                      mmd_vert_uvns+d->vert_start, mmd_vert_vecs+d->vert_start);
+   }
+   set_uvs(d->verts,d->vert_start,&mmd_vert_uvns[d->vert_start]);
+}
+
 void mm_transform_stretchy_normals(mms_segment *s)
 {
    int i, j;
@@ -259,11 +339,7 @@ void mm_transform_stretchy_normals(mms_segment *s)
 }
 
 
-#ifdef SHIP
-#define MM_ATTACH_XFORM r3_transform_block_func
-#else
 #define MM_ATTACH_XFORM r3_rotate_block
-#endif
 static void _mm_transform_attachments(mxs_trans *segment_trans,
                                       int segment_index)
 {
@@ -310,9 +386,12 @@ void mm_transform_seg_any(mms_segment *s, int segment_index)
       stretchy_joint_cback(mmd_model, s->joint_id, &trans, &q);
       r3_start_object_trans(&trans);
       r3_start_block();
-      for(i = 0; i < num_smatsegs; ++map, ++i)
-      {
-         transform_stretchy_data_func(&mmd_smatsegs[*map].data,viewer,&q);
+      if (mm_object_scale != 1.0) {
+         for(i = 0; i < num_smatsegs; ++map, ++i)
+            transform_stretchy_data_func_scaled(&mmd_smatsegs[*map].data,viewer,&q);
+      } else {
+         for(i = 0; i < num_smatsegs; ++map, ++i)
+            transform_stretchy_data_func(&mmd_smatsegs[*map].data,viewer,&q);
       }
 
       r3_end_block();
@@ -323,9 +402,12 @@ void mm_transform_seg_any(mms_segment *s, int segment_index)
       // XXX should make this a start and stop function?
       r3_start_object_trans(&trans);
       r3_start_block();
-      for(i = 0; i < num_smatsegs; ++map, ++i)
-      {
-         mm_transform_data_chunk(&mmd_smatsegs[*map].data,viewer);
+      if (mm_object_scale != 1.0) {
+         for(i = 0; i < num_smatsegs; ++map, ++i)
+            mm_transform_data_chunk_scaled(&mmd_smatsegs[*map].data,viewer);
+      } else {
+         for(i = 0; i < num_smatsegs; ++map, ++i)
+            mm_transform_data_chunk(&mmd_smatsegs[*map].data,viewer);
       }
 
       r3_end_block();
@@ -373,6 +455,40 @@ static void mm_o2w_data_chunk(mms_data_chunk *d)
 }
 
 
+static void mm_o2w_weighted_data_chunk_scaled(mms_data_chunk *d, quat *qchild)
+{
+   int i;
+   quat q,qid;
+   mxs_matrix delta;
+   mxs_vector v;
+
+   quat_identity(&qid);
+
+   for (i = 0; i < d->verts; ++i) {
+      quat_slerp(&q, &qid, qchild, mmd_weights[d->weight_start + i]);
+      quat_to_matrix(&delta, &q);
+      mx_scaleeq_mat(&delta, mm_object_scale);
+      mx_mat_mul_vec(&v, &delta, &mmd_vert_vecs[d->vert_start + i]);
+      r3_transform_o2w(&mmd_buff_point(d->vert_start + i)->p, &v);
+   }
+}
+
+
+static void mm_o2w_data_chunk_scaled(mms_data_chunk *d)
+{
+   int i;
+   mxs_vector v;
+
+   if(!d->verts)
+      return;
+
+   for (i = 0; i < d->verts; ++i) {
+      mx_scale_vec(&v, &mmd_vert_vecs[d->vert_start + i], mm_object_scale);
+      r3_transform_o2w(&mmd_buff_point(d->vert_start + i)->p, &v);
+   }
+}
+
+
 void mm_o2w_seg_any(mms_segment *s)
 {
    int i;
@@ -404,6 +520,44 @@ void mm_o2w_seg_any(mms_segment *s)
 
       for(i = 0; i < num_smatsegs; ++map, ++i)
          mm_o2w_data_chunk(&mmd_smatsegs[*map].data);
+
+      r3_end_block();
+      r3_end_object();
+   }
+}
+
+
+void mm_o2w_seg_any_scaled(mms_segment *s)
+{
+   int i;
+   mms_mapping *map;
+   mxs_trans trans;
+   int num_smatsegs = s->smatsegs;
+
+   if (!num_smatsegs)
+      return;
+
+   map = &mmd_mappings[s->map_start];
+
+   if(s->flags & MMSEG_FLAG_STRETCHY) {
+      quat q;
+
+      stretchy_joint_cback(mmd_model, s->joint_id, &trans, &q);
+      r3_start_object_trans(&trans);
+      r3_start_block();
+
+      for(i = 0; i < num_smatsegs; ++map, ++i)
+         mm_o2w_weighted_data_chunk_scaled(&mmd_smatsegs[*map].data, &q);
+
+      r3_end_block();
+      r3_end_object();
+   } else {
+      joint_pos_cback(mmd_model, s->joint_id, &trans);
+      r3_start_object_trans(&trans);
+      r3_start_block();
+
+      for(i = 0; i < num_smatsegs; ++map, ++i)
+         mm_o2w_data_chunk_scaled(&mmd_smatsegs[*map].data);
 
       r3_end_block();
       r3_end_object();

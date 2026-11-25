@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sound/sndloop.cpp,v 1.27 2000/02/28 17:28:28 toml Exp $
 
 #include <lg.h>
@@ -85,16 +84,16 @@ BOOL sgInGameMode = FALSE;
 
 //static void init_sim_msg();
 
-static void _SongStart();
+static __declspec(noinline) void _SongStart();
 static void _SongStop();
-static void _SongPause();
-static void _SongResume();
+static __declspec(noinline) void _SongPause();
+static __declspec(noinline) void _SongResume();
 
 ////////////////////////////////////////
 //
 // Database message handler
 //
-static void db_message(DispatchData * msg)
+static __declspec(noinline) void db_message(DispatchData * msg)
 {
    msgDatabaseData data;
 
@@ -141,7 +140,7 @@ static void db_message(DispatchData * msg)
 // Frame update
 //
 
-static void do_frame(void)
+static __declspec(noinline) void do_frame(void)
 {
    mxs_vector pos;
    mxs_angvec ang;
@@ -183,7 +182,7 @@ static void obj_message(ObjID obj, eObjNotifyMsg msg, void *data)
 }
 #pragma on(unreferenced)
 
-static void init_obj_message(void)
+static __declspec(noinline) void init_obj_message(void)
 {
    IObjectSystem* pObjSys = AppGetObj(IObjectSystem);
    sObjListenerDesc desc = { obj_message, NULL };

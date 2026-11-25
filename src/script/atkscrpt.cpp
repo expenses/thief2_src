@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ////////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/script/atkscrpt.cpp,v 1.1 1998/10/20 21:16:14 CCAROLLO Exp $
 //
@@ -14,6 +13,7 @@
 #include <atkscrpt.h>
 
 // must be last header
+#include <objscrt.h>
 #include <dbmem.h>
 
 ////////////////////////////////////////
@@ -24,6 +24,6 @@
 IMPLEMENT_SCRMSG_PERSISTENT(sAttackMsg)
 {
    PersistenceHeader(sScrMsg, kAttackMsgVer);
-   PersistentEnum(weapon);
+   PersistentObject(weapon);
    return TRUE;
 }

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/rndflash.cpp,v 1.6 1999/10/26 21:00:50 adurant Exp $
 
 #include <property.h>
@@ -127,13 +126,39 @@ void RendFlashPropShutdown(void)
 }
 
 EXTERN void portal_add_light_bright(Location *loc, float radius, BOOL light);
+EXTERN int portal_render_depth;
+
+#define MAX_QUEUED_WORLD_LIGHTS 32
+
+struct sQueuedWorldLight
+{
+   Location loc;
+   float range;
+   BOOL light;
+};
+
+static int g_nQueuedWorldLights;
+static sQueuedWorldLight g_QueuedWorldLights[MAX_QUEUED_WORLD_LIGHTS];
 static void world_light(ObjID obj, FlashbombRender *fr, bool light)
 {
    Position *pos = ObjPosGet(obj);
 
    // do updating of world rep
    if (pos)
-      portal_add_light_bright(&pos->loc, fr->range, light);
+   {
+      if (portal_render_depth)
+      {
+         if (g_nQueuedWorldLights < MAX_QUEUED_WORLD_LIGHTS)
+         {
+            sQueuedWorldLight *pQueued = &g_QueuedWorldLights[g_nQueuedWorldLights++];
+            pQueued->loc = pos->loc;
+            pQueued->range = fr->range;
+            pQueued->light = light;
+         }
+      }
+      else
+         portal_add_light_bright(&pos->loc, fr->range, light);
+   }
 
    // set flag to right state
    fr->worldlit = light;
@@ -240,12 +265,22 @@ static float process_object(ObjID obj, FlashbombRender *fr, uchar *rgb)
    return alpha;
 }
 
+void RendFlashReset(void)
+{
+   g_nQueuedWorldLights = 0;
+}
+
 float compute_flashbomb_effects(uchar *rgb)
 {
    sPropertyObjIter iter;
    FlashbombRender *fr;
    ObjID obj;
-   float alpha=0;
+   float alpha;
+
+   for (int i = 0; i < g_nQueuedWorldLights; i++)
+      portal_add_light_bright(&g_QueuedWorldLights[i].loc, g_QueuedWorldLights[i].range, g_QueuedWorldLights[i].light);
+   alpha = 0;
+   g_nQueuedWorldLights = 0;
 
    rndflash_prop->IterStart(&iter);
    while (rndflash_prop->IterNextValue(&iter, &obj, &fr)) {

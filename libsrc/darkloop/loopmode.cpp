@@ -48,7 +48,7 @@ cLoopMode::cLoopMode(const sLoopModeDesc* pDescription)
 	AssertMsg(pDescription->ppClientIDs, "Empty loop modes are not supported");
 
 	m_desc = *pDescription;
-	m_desc.ppClientIDs = new tLoopClientID * [m_desc.nClients];
+	m_desc.ppClientIDs = new tLoopClientID * [pDescription->nClients];
 	memcpy(m_desc.ppClientIDs, pDescription->ppClientIDs, sizeof(tLoopClientID*) * pDescription->nClients);
 }
 

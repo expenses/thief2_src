@@ -3,9 +3,9 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/scalprop.cpp,v 1.13 1999/06/17 23:31:35 Justin Exp $
 
+#include <float.h>
 #include <propert_.h>
 #include <propface.h>
 #include <scalprop.h>
@@ -150,4 +150,37 @@ void ObjResetScale(ObjID obj)
 {
    if (scaleprop)
       scaleprop->Delete(obj);
+}
+
+void ScalePropFixNonFinite(void)
+{
+   sPropertyObjIter iter;
+   ObjID obj;
+   mxs_vector *pScale;
+
+   scaleprop->IterStart(&iter);
+   while (scaleprop->IterNext(&iter, &obj))
+   {
+      if (!scaleprop->Get(obj, &pScale))
+         continue;
+      BOOL bChanged = FALSE;
+      if (!_finite(pScale->x))
+      {
+         pScale->x = 1.0;
+         bChanged = TRUE;
+      }
+      if (!_finite(pScale->y))
+      {
+         pScale->y = 1.0;
+         bChanged = TRUE;
+      }
+      if (!_finite(pScale->z))
+      {
+         pScale->z = 1.0;
+         bChanged = TRUE;
+      }
+      if (bChanged)
+         scaleprop->Set(obj, pScale);
+   }
+   scaleprop->IterStop(&iter);
 }

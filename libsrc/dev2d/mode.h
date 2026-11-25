@@ -135,6 +135,12 @@ extern int gr_set_mode (int mode, uint flags);
 #define gr_mode_info_from_mode(mode) (&grd_mode_info[(mode)])
 extern int gr_mode_from_info(int w, int h, int bitDepth);
 extern const char * gr_mode_name(int mode);
+extern double gr_mode_aspect(int mode);
+extern const char *gr_mode_aspect_name(int mode);
+extern fix gr_mode_aspect_fix(int mode);
+extern void gr_init_user_modes(void);
+#define GR_SET_MODE_NO_CHECK 0x1000
+extern BOOL grd_wide_hfov;
 
 // Finds the first 2d mode with w,h, and bitdepth
 // Note it doesn't care about flat, linear, banked, or anything else

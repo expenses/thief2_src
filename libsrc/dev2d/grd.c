@@ -53,12 +53,14 @@ void (**grd_device_table)();
 /* pointers to canvas tables. */
 void (**gdd_flat8_canvas_table)();
 void (**gdd_flat16_canvas_table)();
+void (**gdd_flat32_canvas_table)();
 void (**gdd_flat24_canvas_table)();
 void (**gdd_bank8_canvas_table)();
 void (**gdd_bank16_canvas_table)();
 void (**gdd_bank24_canvas_table)();
 void (**gdd_modex_canvas_table)();
 void (**gdd_dispdev_canvas_table)();
+void (**gdd_hw2d_canvas_table)();
 
 /* pointer to start of current bitmap driver's function table for clipped
    primitives. */

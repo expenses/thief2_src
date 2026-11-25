@@ -13,48 +13,60 @@ void GetPathTop(const char* pFullPath, char* pTopLevel, const char** ppPathRest)
 	for (c = *pFullPath; c != '\0' && c != '\\' && c != '/'; c = pFullPath[i])
 		++i;
 
-	memmove(pTopLevel, pFullPath, i);
-	pTopLevel[i] = '\\';
-	pTopLevel[i + 1] = '\0';
-
-	if (c == '\0')
-		*ppPathRest = &pFullPath[i];
+	if (i + 2 > 32)
+	{
+		memmove(pTopLevel, pFullPath, 30);
+		pTopLevel[30] = '\\';
+		pTopLevel[31] = '\0';
+	}
 	else
+	{
+		memmove(pTopLevel, pFullPath, i);
+		pTopLevel[i] = '\\';
+		pTopLevel[i + 1] = '\0';
+	}
+
+	if (c != '\0')
 		*ppPathRest = &pFullPath[i + 1];
+	else
+		*ppPathRest = &pFullPath[i];
 }
 
-bool PathAndName(const char* pPathName, char* pPath, char* pName)
+BOOL PathAndName(const char* pPathName, char* pPath, char* pName)
 {
 	if (!pPathName || !pPath || !pName)
-		return false;
+		return FALSE;
 
 	int nSize = strlen(pPathName);
 	*pPath = '\0';
 	*pName = '\0';
-
-	if (nSize > 544)
-	{
-		*pPath = '\0'; *pName = '\0';
-		return false;
-	}
+	if (!nSize)
+		return FALSE;
 
 	int i;
+	if (nSize > 544)
+		goto fail;
+
 	for (i = nSize - 1; i >= 0 && pPathName[i] != '\\' && pPathName[i] != '/'; --i)
 		;
 	if (nSize - i > 32)
+		goto fail;
+
+	memmove(pName, &pPathName[i + 1], nSize - i);
+	if (i < 0)
+		return FALSE;
+
+	if (i + 1 < 512)
 	{
-		*pPath = '\0'; *pName = '\0';
-		return false;
+		memmove(pPath, pPathName, i + 1);
+		pPath[i + 1] = '\0';
+		return TRUE;
 	}
 
-	memmove(pName, &pPathName[i + 1], nSize - i + 1);
-	if (i < 0)
-		return false;
-
-	memmove(pPath, pPathName, i + 1);
-	pPath[i + 1] = '\0';
-
-	return true;
+fail:
+	*pPath = '\0';
+	*pName = '\0';
+	return FALSE;
 }
 
 void GetNormalizedPath(const char* pOldPath, char** ppNewPath)
@@ -65,8 +77,8 @@ void GetNormalizedPath(const char* pOldPath, char** ppNewPath)
 		return;
 	}
 
-	size_t nameLen = strlen(pOldPath);
-	char lastChar = pOldPath[nameLen - 1];
+	int nameLen = strlen(pOldPath);
+	char lastChar = (nameLen > 0) ? pOldPath[nameLen - 1] : '\0';
 	BOOL needSlash = FALSE;
 
 	if (lastChar != '\\' && lastChar != '/')
@@ -75,15 +87,21 @@ void GetNormalizedPath(const char* pOldPath, char** ppNewPath)
 		needSlash = TRUE;
 	}
 
-	*ppNewPath = (char*)Malloc(nameLen + 1);
+	*ppNewPath = (char*)operator new(nameLen + 1);
+	const char* p = pOldPath;
 	char* pNewPath = *ppNewPath;
 
-	for (const char* p = pOldPath; *p != '\0'; ++p, ++pNewPath)
+	while (*p != '\0')
 	{
-		if (*p == '/')
-			*pNewPath = '\\';
+		if (*p == '\\' || *p == '/')
+		{
+			*pNewPath++ = '\\';
+			++p;
+			while (*p != '\0' && (*p == '\\' || *p == '/'))
+				++p;
+		}
 		else
-			*pNewPath = *p;
+			*pNewPath++ = *p++;
 	}
 
 	if (needSlash)

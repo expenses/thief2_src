@@ -93,8 +93,10 @@ mxs_real mx_mag_vec(const mxs_vector *v);
 
 // dest = v1/|v1|, returns |v1|
 mxs_real mx_norm_vec(mxs_vector *dest,const mxs_vector *v);
+mxs_real mx_norm_vec_safe(mxs_vector *dest,const mxs_vector *v);
 // v1 /= |v1|, return |v1|
 mxs_real mx_normeq_vec(mxs_vector *v1);
+mxs_real mx_normeq_vec_safe(mxs_vector *v1);
 
 // return v1 . v2
 mxs_real mx_dot_vec(const mxs_vector *v1,const mxs_vector *v2);

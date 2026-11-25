@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/object/linkstor.cpp,v 1.17 1999/08/19 16:54:53 Justin Exp $
 #include <appagg.h>
 #include <string.h>
@@ -52,40 +51,33 @@ static eObjPartition partition_masks[] = { kObjPartAbstract, kObjPartMission, kO
 
 static BOOL IsLinkSavePartition(LinkID id, ObjID src, ObjID dest, int partition)
 {
-   // currently, we ignore the partition field of the link id. 
-   // that's because we're going to recompute it anyway. 
-   //   if (partition_masks[LINKID_PARTITION(id)] & partition)
-   //      return TRUE; 
+   if (NOTIFY_PARTITION(partition) == kObjPartAbstract && (OBJ_IS_CONCRETE(src) || OBJ_IS_CONCRETE(dest)))
+      return FALSE;
 
-   // otherwise, look at the endpoints 
    int num_objs_in = 0; 
    if (gpObjSys->IsObjSavePartition(src,partition))
       num_objs_in++; 
    if (gpObjSys->IsObjSavePartition(dest,partition))
    {
-      // swap src and dest, so we're sure that src is in the partition
       ObjID temp = src; 
       src = dest;
-      dest = src; 
+      dest = temp; 
       num_objs_in++; 
    }
    
    if (num_objs_in == 0) return FALSE;
    if (num_objs_in == 2) return TRUE; 
 
-   // num_objs_in == 1
+   if (src != OBJ_NULL && !gpObjSys->Exists(src))
+      return FALSE;
+   if (dest != OBJ_NULL && !gpObjSys->Exists(dest))
+      return FALSE;
 
-
-   // src is in partition, if dest is in a LOWER partition, we win.  
    eObjPartition destpart = gpObjSys->ObjDefaultPartition(dest);  
 
-   // Special briefcase hack.  
-   // Don't save links out from the briefcase to other concrete partitions
    if ((partition & kObjPartBriefcase) && OBJ_IS_CONCRETE(dest))
       return FALSE; 
 
-   
-   // mask out the major-concrete case 
    destpart &= ~kObjectConcrete; 
    if (destpart == 0) return FALSE; 
 
@@ -176,8 +168,7 @@ STDMETHODIMP cBaseLinkStore::Save(RelationID id, IUnknown* fileunk, int partitio
          sLink link;
          query->Link(&link);
 
-         if (IsLinkSavePartition(id, link.source,link.dest, partition) 
-             && gpObjSys->Exists(link.source) && gpObjSys->Exists(link.dest))
+         if (IsLinkSavePartition(id, link.source,link.dest, partition))
          {
             file->Write((char*)&id,sizeof(id));
             file->Write((char*)&link,sizeof(link));
@@ -200,8 +191,18 @@ STDMETHODIMP cBaseLinkStore::Save(RelationID id, IUnknown* fileunk, int partitio
 // This is for back-compatibility purposes.  Once all the levels get over, 
 // we should probably punt this.  
 
+class cLinkMap : public cHashTable<LinkID,LinkID,cHashFunctions>
+{
+
+}; 
+
+static cLinkMap* gpLinkMap = NULL; 
+
 STDMETHODIMP cBaseLinkStore::Load(RelationID id, IUnknown* fileunk, int partition)
 {
+   if (!NOTIFY_PARTITION(partition))
+      return S_OK;
+
    HRESULT retval = S_OK;
    ITagFile* file;
    IRelation* rel = LinkMan()->GetRelation(id);
@@ -229,6 +230,10 @@ STDMETHODIMP cBaseLinkStore::Load(RelationID id, IUnknown* fileunk, int partitio
          if (!gpObjSys->IsObjLoadPartition(link.source,(eObjPartition)partition)
              && !gpObjSys->IsObjLoadPartition(link.dest,(eObjPartition)partition))
             continue; 
+
+         LinkID oldlink = linkid;
+         if (gpLinkMap)
+            gpLinkMap->Set(oldlink,oldlink);
             
          // build the link id based on format 
          if (v.major < kLinkIDFormat)  
@@ -363,6 +368,9 @@ STDMETHODIMP cBaseLinkDataStore::Save(RelationID id , IUnknown* fileunk, int fil
 
 STDMETHODIMP cBaseLinkDataStore::Load(RelationID id , IUnknown* fileunk, int filetype)
 {
+   if (NOTIFY_PARTITION(filetype) == 0)
+      return S_OK;
+
    HRESULT retval = S_OK;
    ITagFile* file;
    IRelation* rel = LinkMan()->GetRelation(id);
@@ -455,13 +463,6 @@ STDMETHODIMP cBaseLinkDataStore::Reset(RelationID id)
 // LINK MAPPING TABLE
 //
 
-class cLinkMap : public cHashTable<LinkID,LinkID,cHashFunctions>
-{
-
-}; 
-
-static cLinkMap* gpLinkMap = NULL; 
-
 void ClearLinkMappingTable(void)
 {
    delete gpLinkMap;
@@ -470,9 +471,13 @@ void ClearLinkMappingTable(void)
 
 void AddLinkMappingToTable(LinkID targ, LinkID src)
 {
-   if (!gpLinkMap)
-      gpLinkMap = new cLinkMap; 
-   gpLinkMap->Set(src,targ); 
+   cLinkMap *pMap = gpLinkMap;
+   if (!pMap)
+   {
+      pMap = new cLinkMap;
+      gpLinkMap = pMap;
+   }
+   pMap->Set(src,targ);
 }
 
 LinkID LinkRemapOnLoad(LinkID link)

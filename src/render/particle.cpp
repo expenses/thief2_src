@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/particle.cpp,v 1.42 1998/10/05 17:26:55 mahk Exp $
 
 // fake particle system for neat effects
@@ -81,8 +80,7 @@ void ParticlesInit()
 
    next_free_particle = 0;
 
-   for (i=0; i<MAX_PARTICLES; i++)
-      memset(particles, 0, sizeof(ParticleStruct));
+   memset(particles, 0, sizeof(particles));
 
    RndSeed(&particleStream, tm_get_millisec());
 }

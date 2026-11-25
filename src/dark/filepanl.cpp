@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/filepanl.cpp,v 1.1 1999/02/22 13:06:01 mahk Exp $
 
 #include <appagg.h>
@@ -52,7 +51,7 @@ void cFilePanel::LoadStyle(const char* prefix, guiStyle* style)
 void cFilePanel::InitUI()
 {
    cDarkPanel::InitUI(); 
-   cUiAnim::InitUI();
+   cUiAnim::InitUI(mpPanelMode && mpPanelMode->Describe() ? mpPanelMode->Describe()->pal : NULL);
 
    mTotalFailure = FALSE; 
    mpSlots = new sSlot[kNumSlots]; 
@@ -290,6 +289,7 @@ void cFilePanel::OnLoopMsg(eLoopMessage msg, tLoopMessageData data)
 
 void cFilePanel::Message(const char* msg)
 {
+   short w,h; 
    cStr str = msg;  // copy the string 
    char* s = (char*)(const char*)str;  // get a mutable pointer
 
@@ -304,10 +304,10 @@ void cFilePanel::Message(const char* msg)
 
    gr_font_string_wrap(gr_get_font(),s,RectWidth(&r)); 
 
-   short w,h; 
    gr_string_size(s,&w,&h); 
 
-   gr_string(s,0,(RectHeight(&r) - h)/2); 
+   int y = (RectHeight(&r) - h)/2;
+   gr_string(s,0,y); 
 
    guiStyleCleanupFont(&mMessageStyle,StyleFontNormal) ;
 

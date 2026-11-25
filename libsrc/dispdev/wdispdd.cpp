@@ -33,6 +33,11 @@
 
 #include <wdispdd.h>
 #include <wddmode.h>
+#include <config.h>
+
+EXTERN sGrModeInfo g_DesktopModeInfo;
+EXTERN sGrModeInfo g_D3DWindowedModeInfo;
+EXTERN DWORD g_D3DWindowMode;
 
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -64,6 +69,7 @@ private:
     static void LGAPI CritMsgNotificationHandler(enum eCritMsgNotification);
     static cDDProvider * pDisplayDevice;
     static int iLockCount;
+    static int iMutexLevel;
     static BOOL fCantContinue;
 };
 
@@ -71,6 +77,7 @@ private:
 
 cDDProvider * cDDCritMsgHandler::pDisplayDevice;
 int cDDCritMsgHandler::iLockCount;
+int cDDCritMsgHandler::iMutexLevel;
 BOOL cDDCritMsgHandler::fCantContinue;
 
 ///////////////////////////////////////
@@ -84,18 +91,21 @@ void LGAPI cDDCritMsgHandler::CritMsgNotificationHandler(enum eCritMsgNotificati
     {
         case kCritMsgEnter:
             iLockCount = pDisplayDevice->m_pDisplayDevice->BreakLock();
+            iMutexLevel = pDisplayDevice->m_pDisplayDevice->BreakMutex();
             pDisplayDevice->m_pDD->FlipToGDISurface();
-            // @TBD (toml 05-16-96): when flippable, we'll have to flip to GDI here
             break;
 
         case kCritMsgExit:
-            if (fCantContinue)
-            {
-// @TBD (toml 11-13-96): this used to be true, but it should be verified whether it still is...
-                MessageBox(NULL, "Can't continue after debug break under DirectDraw", NULL, MB_OK);
-                ExitProcess(1); // swoosh
-            }
+            fCantContinue = FALSE;
+            if (g_D3DWindowMode != DDSCL_NORMAL)
+                pDisplayDevice->m_pDD->SetCooperativeLevel(pDisplayDevice->GetMainWnd(), g_D3DWindowMode);
+            pDisplayDevice->m_pDisplayDevice->RestoreMutex(iMutexLevel);
             pDisplayDevice->m_pDisplayDevice->RestoreLock(iLockCount);
+            if (g_D3DWindowMode != DDSCL_NORMAL)
+            {
+                int bitDepth = (pDisplayDevice->m_Flags & cDDProvider::kDesktopRes) ? g_DesktopModeInfo.bitDepth : pDisplayDevice->m_pModeOps->GetModeInfoEx().depth;
+                pDisplayDevice->m_pDD->SetDisplayMode(pDisplayDevice->GetDisplayWidth(), pDisplayDevice->GetDisplayHeight(), bitDepth, 0, 0);
+            }
             break;
 
         case kCritMsgIgnoring:
@@ -104,8 +114,11 @@ void LGAPI cDDCritMsgHandler::CritMsgNotificationHandler(enum eCritMsgNotificati
         case kCritMsgTerminating:
         case kCritMsgDebugging:
             fCantContinue = TRUE;
-            pDisplayDevice->m_pDD->RestoreDisplayMode();
-            pDisplayDevice->m_pDD->SetCooperativeLevel(pDisplayDevice->GetMainWnd(), DDSCL_NORMAL);
+            if (g_D3DWindowMode != DDSCL_NORMAL)
+            {
+                pDisplayDevice->m_pDD->RestoreDisplayMode();
+                pDisplayDevice->m_pDD->SetCooperativeLevel(pDisplayDevice->GetMainWnd(), DDSCL_NORMAL);
+            }
             break;
     }
 }
@@ -113,6 +126,8 @@ void LGAPI cDDCritMsgHandler::CritMsgNotificationHandler(enum eCritMsgNotificati
 ///////////////////////////////////////
 
 static cDDCritMsgHandler g_DDCritMsgNotificationHandler;
+static short * g_pEnumModesStart;
+void __stdcall AddConfigDisplayModes(short * pModes, int desktopDepth, sGrModeInfo * pModeInfo);
 
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -225,14 +240,16 @@ cDDProvider::cDDProvider(cWinDisplayDevice * pOwner)
   : cWinDisplayProvider(pOwner),
     m_pDD(0),               // DirectDraw object
     m_pModeOps(0),
+    m_bPersistentMode(FALSE),
     m_Flags(0),
     m_PalFlags(DDPCAPS_8BIT | DDPCAPS_ALLOW256),  // | DDPCAPS_INITIALIZE;
     m_DDCoopFlags(0),
     m_NormalWindowStyle(0)
 {
+    m_SurfaceCaps.dwCaps = 0;
     DebugMsg("cDDProvider::cDDProvider()");
 #if 0
-    if (GetPrivateProfileInt("WinShell", "NoPrimaryAccess", FALSE, "lg.ini"))
+    if (GetPrivateProfileInt("WinShell", "NoPrimaryAccess", FALSE, ".\\lg.ini"))
     {
         m_Flags |= kAlwaysEmulate;
     }
@@ -244,6 +261,11 @@ cDDProvider::cDDProvider(cWinDisplayDevice * pOwner)
 cDDProvider::~cDDProvider()
 {
     DebugMsg("cDDProvider::~cDDProvider()");
+    if (m_pModeOps)
+    {
+        m_bPersistentMode = FALSE;
+        DoClose();
+    }
     // This is redundent, but necessary if ->Close was not called befor we are terminated
     AssertMsg(!m_pDD, "cDDProvider destroyed without Close()");
 }
@@ -254,20 +276,19 @@ HRESULT CALLBACK
   cDDProvider::EnumDisplayModesCallback(LPDDSURFACEDESC2 pSurfaceDesc, LPVOID context)
 {
     int bitDepth = pSurfaceDesc->ddpfPixelFormat.dwRGBBitCount;
-
-#if ENABLE_LATER
-// @TBD (toml 11-13-96): This should be enabled when we have time to make the 2d and the games deal with it... For now WE LIE!
-    if (bitDepth == 16 && pSurfaceDesc->ddpfPixelFormat.dwGBitMask == 0x03E0)
-        bitDepth = 15;
-#endif
-
-    int mode;
-    if (cDisplayDevice::ModeInfoToEnumMode(pSurfaceDesc->dwWidth, pSurfaceDesc->dwHeight, bitDepth, &mode))
+    int mode = gr_mode_from_info(pSurfaceDesc->dwWidth, pSurfaceDesc->dwHeight, bitDepth);
+    if (mode >= 0)
     {
-        DebugMsg1("%s", cDisplayDevice::EnumModeToName(mode));
+        short * pMode = g_pEnumModesStart;
+        while (*pMode != -1)
+            if (*pMode++ == mode)
+                return DDENUMRET_OK;
+
         short ** ppModes = (short **)context;
         *(*ppModes) = (short)mode;
         (*ppModes)++;
+        *(*ppModes) = -1;
+        LogMsg3("%d x %d x %d", pSurfaceDesc->dwWidth, pSurfaceDesc->dwHeight, bitDepth);
     }
 
     return DDENUMRET_OK;
@@ -287,12 +308,7 @@ BOOL cDDProvider::DoProcessMessage(UINT msg, WPARAM /*wParam*/, LPARAM /*lParam*
         case WM_SIZE:
             if (m_pModeOps && (m_pModeOps->GetModeInfoEx().flags & kGrModeIsWindowed))
             {
-                m_pModeOps->SetScaleFactor(
-                    AdjustWindow(GetMainWnd(),
-                                 m_pModeOps->GetModeInfoEx().width,
-                                 m_pModeOps->GetModeInfoEx().height,
-                                 TRUE)
-                    );
+                m_pModeOps->SetScaleFactor(AdjustWindow(GetMainWnd(), GetDisplayWidth(), GetDisplayHeight()));
             }
             break;
 
@@ -334,13 +350,7 @@ static BOOL FindMode(short * pModes, short mode)
 
 void cDDProvider::DoGetInfo(sGrDeviceInfo * pGrDeviceInfo, sGrModeInfo * pModeInfo)
 {
-    BEGIN_DEBUG_MSG("cDDProvider::GetInfo()");
-
     short * pModes;
-
-    //
-    // Determine which modes are native
-    //
     DDCAPS ddcaps;
     HRESULT result;
 
@@ -348,21 +358,13 @@ void cDDProvider::DoGetInfo(sGrDeviceInfo * pGrDeviceInfo, sGrModeInfo * pModeIn
     ddcaps.dwSize = sizeof(ddcaps);
     result = m_pDD->GetCaps(&ddcaps, NULL);
 
-    DebugMsgIfErr("DoGetInfo: GetCaps", result);
-
     m_lTotalVideoMemory = (long)(ddcaps.dwVidMemTotal);
 
-    //
-    // Get Modes from direct draw
-    //
-    BEGIN_DEBUG_MSG("Enumerating native modes from DirectDraw");
+    LogMsg("DDProvider: Enumerating modes");
+    LogIncIndent();
 
     YieldDisplay(m_pDisplayDevice);
 
-    // We set the cooperative level to ensure DirectDraw exposes the
-    // Mode X modes. Since setting the cooperative level forces a show of
-    // the window, we save the attributes of the window, make it so it
-    // won't draw, then restore that state
     const BOOL fWasVisible     = IsWindowVisible(GetMainWnd());
     const long ulWindowStyle   = GetWindowLong(GetMainWnd(), GWL_STYLE);
     const long ulWindowExStyle = GetWindowLong(GetMainWnd(), GWL_EXSTYLE);
@@ -371,27 +373,30 @@ void cDDProvider::DoGetInfo(sGrDeviceInfo * pGrDeviceInfo, sGrModeInfo * pModeIn
     {
         SetWindowLong(GetMainWnd(), GWL_EXSTYLE, WS_EX_TOPMOST);
         SetWindowLong(GetMainWnd(), GWL_STYLE, WS_POPUP);
+        SetWindowPos(GetMainWnd(), NULL, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
         ShowWindow(GetMainWnd(), SW_SHOW);
     }
-    SetCooperativeLevel(kDDFullScreenCoopFlags);
 
     pModes = pGrDeviceInfo->modes;
+    *pModes = -1;
+    g_pEnumModesStart = pGrDeviceInfo->modes;
     result = m_pDD->EnumDisplayModes(0, NULL, &pModes, EnumDisplayModesCallback);
     *pModes = -1;
 
-    SetCooperativeLevel(DDSCL_NORMAL);
+    LogDecIndent();
+    LogMsg("DDProvider: Enumeration done");
+
     if (!fWasVisible)
     {
         ShowWindow(GetMainWnd(), SW_HIDE);
         SetWindowLong(GetMainWnd(), GWL_STYLE, ulWindowStyle);
         SetWindowLong(GetMainWnd(), GWL_EXSTYLE, ulWindowExStyle);
+        SetWindowPos(GetMainWnd(), NULL, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
     }
-
-    DebugMsgIfErr("DoGetInfo: EnumDisplayModes", result);
 
     RegainDisplay(m_pDisplayDevice);
 
-    // Claim native for all modes enumerated above 
+    // Claim native for all modes enumerated above
     pModes = pGrDeviceInfo->modes;
     while (*pModes != -1)
     {
@@ -399,12 +404,9 @@ void cDDProvider::DoGetInfo(sGrDeviceInfo * pGrDeviceInfo, sGrModeInfo * pModeIn
         pModes++;
     }
 
-    END_DEBUG;
-
     //
     // Determine modes we can fake well
     //
-    BEGIN_DEBUG_MSG("Enumerating emulatable modes");
 
     // Start by putting in 320xN if we have doubled mode
     if (!FindMode(pGrDeviceInfo->modes, GRM_320x200x8) && FindMode(pGrDeviceInfo->modes, GRM_640x400x8))
@@ -425,7 +427,6 @@ void cDDProvider::DoGetInfo(sGrDeviceInfo * pGrDeviceInfo, sGrModeInfo * pModeIn
         *pModes++ = GRM_512x384x8;
         *pModes = -1;
     }
-    END_DEBUG;
 
     //
     // Fill in mode support detail
@@ -437,7 +438,16 @@ void cDDProvider::DoGetInfo(sGrDeviceInfo * pGrDeviceInfo, sGrModeInfo * pModeIn
     memset(&desktopSurfaceDesc, 0, sizeof(desktopSurfaceDesc));
     desktopSurfaceDesc.dwSize = sizeof(desktopSurfaceDesc);
 
-    m_pDD->GetDisplayMode(&desktopSurfaceDesc);
+    HDC hdc = GetDC(NULL);
+    desktopSurfaceDesc.ddpfPixelFormat.dwRGBBitCount = GetDeviceCaps(hdc, BITSPIXEL);
+    ReleaseDC(NULL, hdc);
+
+    desktopSurfaceDesc.dwWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    desktopSurfaceDesc.dwHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (!desktopSurfaceDesc.dwWidth)
+        desktopSurfaceDesc.dwWidth = GetSystemMetrics(SM_CXSCREEN);
+    if (!desktopSurfaceDesc.dwHeight)
+        desktopSurfaceDesc.dwHeight = GetSystemMetrics(SM_CYSCREEN);
 
     // Claim fullscreen for all
     pModes = pGrDeviceInfo->modes;
@@ -461,7 +471,7 @@ void cDDProvider::DoGetInfo(sGrDeviceInfo * pGrDeviceInfo, sGrModeInfo * pModeIn
         pModes++;
     }
 
-    END_DEBUG;
+    AddConfigDisplayModes(pGrDeviceInfo->modes, desktopSurfaceDesc.ddpfPixelFormat.dwRGBBitCount, pModeInfo);
 }
 
 ///////////////////////////////////////
@@ -470,6 +480,11 @@ BOOL cDDProvider::DoOpen(sGrModeCap *, int)
 {
     HRESULT result;
     LPDIRECTDRAW pDDraw;
+
+    if (m_bPersistentMode)
+        return TRUE;
+
+    m_DDCoopFlags = 0;
 
     // Create an instance of a Direct Draw object.
     result = DynDirectDrawCreate(m_pDisplayDevice->m_pDDrawGuid, &pDDraw, NULL);
@@ -487,9 +502,7 @@ BOOL cDDProvider::DoOpen(sGrModeCap *, int)
         return FALSE;
     }
 
-    if (pDDraw)
-        pDDraw->Release();
-    pDDraw = NULL;
+    pDDraw->Release();
 
     m_NormalWindowStyle = GetWindowLong(GetMainWnd(), GWL_STYLE);
     m_NormalWindowExStyle = GetWindowLong(GetMainWnd(), GWL_EXSTYLE);
@@ -510,28 +523,32 @@ BOOL cDDProvider::DoOpen(sGrModeCap *, int)
 BOOL cDDProvider::DoClose()
 {
     BEGIN_DEBUG_MSG("cDDProvider::DoClose()");
-    g_DDCritMsgNotificationHandler.Set(NULL);
-
-    if (m_pModeOps)
+    if (!m_bPersistentMode)
     {
-        delete m_pModeOps;
-        m_pModeOps = 0;
+        g_DDCritMsgNotificationHandler.Set(NULL);
+
+        if (m_pModeOps)
+        {
+            delete m_pModeOps;
+            m_pModeOps = 0;
+        }
+
+        m_pDD->FlipToGDISurface();
+        m_pDD->RestoreDisplayMode();
+        g_D3DWindowMode = DDSCL_NORMAL;
+        m_pDD->SetCooperativeLevel(GetMainWnd(), g_D3DWindowMode);
+
+        SafeRelease(m_pDD);
+
+        SetWindowLong(GetMainWnd(), GWL_STYLE, m_NormalWindowStyle);
+        SetWindowLong(GetMainWnd(), GWL_EXSTYLE, m_NormalWindowExStyle);
+        SetWindowPos(GetMainWnd(), NULL, 0, 0, 0, 0,
+                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+
+        InvalidateRect(NULL, NULL, TRUE);
+
+        ShowWindow(GetMainWnd(), SW_SHOW);
     }
-
-    m_pDD->FlipToGDISurface();
-    m_pDD->RestoreDisplayMode();
-    m_pDD->SetCooperativeLevel(GetMainWnd(), DDSCL_NORMAL);
-
-    SafeRelease(m_pDD);
-
-    SetWindowLong(GetMainWnd(), GWL_STYLE, m_NormalWindowStyle);
-    SetWindowLong(GetMainWnd(), GWL_EXSTYLE, m_NormalWindowExStyle);
-
-    InvalidateRect(NULL, NULL, TRUE);
-
-    // call show here?
-    ShowWindow(GetMainWnd(), SW_SHOW);
-
     return TRUE;
     END_DEBUG;
 }
@@ -543,228 +560,193 @@ cDDProvider::DoSetMode(const sGrModeInfo & modeInfo,
                        int flags,
                        sGrModeCap * pReturnModeInfo)
 {
-    BEGIN_DEBUG_MSG3("cDDProvider::DoSetMode(width %ld, height %ld, bitDepth %ld)", modeInfo.w, modeInfo.h, modeInfo.bitDepth);
-
+    static BOOL fInRetry;
     HRESULT result = S_OK;
     LPDIRECTDRAWPALETTE pPalette = NULL;
 
-    ///////////////////////////////////
-
-#if 0
-    // Hook for experiemental windowed DD mode (toml 05-20-96)
-    if (GetPrivateProfileInt("WinShell", "ExperimentalWindowedDirectDraw", FALSE, "lg.ini"))
-    {
+    BOOL bForceWindowed = config_is_defined("force_windowed");
+    if (bForceWindowed)
         flags |= kGrSetWindowed;
+
+    m_Flags &= ~kDesktopRes;
+    int nScaleMode = 0;
+    const sGrModeInfo * pDesktopMode = NULL;
+
+    if (g_DesktopModeInfo.flags & kGrModeIsNative)
+    {
+        if (!(flags & kGrSetFullScreen) && modeInfo.bitDepth < 32)
+        {
+            g_D3DWindowedModeInfo = modeInfo;
+            pDesktopMode = &g_D3DWindowedModeInfo;
+        }
+        if (!(flags & kGrSetFullScreen))
+            flags |= kGrSetWindowed;
     }
-#endif
+    else if (config_is_defined("single_display_mode"))
+    {
+        int mode = gr_mode_from_info(g_DesktopModeInfo.w, g_DesktopModeInfo.h, g_DesktopModeInfo.bitDepth);
+        if (mode != -1)
+        {
+            g_DesktopModeInfo.flags |= grd_mode_info[mode].flags & kGrModeExtended;
+            g_DesktopModeInfo.bankShift = grd_mode_info[mode].bankShift;
+            m_Flags |= kDesktopRes;
+            pDesktopMode = &g_DesktopModeInfo;
+            if (config_is_defined("scale_ui_even_pixels"))
+                nScaleMode = 1;
+            config_get_int("ui_scale_mode", &nScaleMode);
+            if (nScaleMode < 0 || nScaleMode >= 3)
+                nScaleMode = 0;
+        }
+    }
 
     if (!(flags & (kGrSetWindowed | kGrSetFullScreen)))
     {
-        eDisplayDeviceKind kind = m_pDisplayDevice->GetKind();
-
-        switch (kind)
+        switch (m_pDisplayDevice->GetKind())
         {
             case kDispDefault:
             case kDispFullScreen:
             case kDispUndefined:
-            {
                 flags |= kGrSetFullScreen;
                 break;
-            }
 
             case kDispDebug:
             case kDispWindowed:
-            {
                 flags |= kGrSetWindowed;
                 break;
-            }
 
             default:
-
                 CriticalMsg("Unknown display device kind");
         }
     }
 
-    // Make sure we can do the mode in the way desired
     if ((flags & kGrSetWindowed) && !(modeInfo.flags & kGrModeCanWindow))
         flags &= ~kGrSetWindowed;
 
-    // Set proper DirectDraw cooperative level
-    
-    YieldDisplay(m_pDisplayDevice);
-    
-    if (flags & kGrSetWindowed)
+    if (m_bPersistentMode)
     {
-        if (m_DDCoopFlags != kDDWindowedCoopFlags)
+        if (!pDesktopMode ||
+            !!(flags & kGrSetWindowed) != (m_DDCoopFlags == kDDWindowedCoopFlags) ||
+            !((cFixedDDModeOps *) m_pModeOps)->IsDesktopMode(*pDesktopMode))
         {
-            SetWindowLong(GetMainWnd(), GWL_STYLE, m_NormalWindowStyle);
-            m_DDCoopFlags = kDDWindowedCoopFlags;
-            m_pDD->RestoreDisplayMode();
-            result = SetCooperativeLevel(m_DDCoopFlags);
+            m_bPersistentMode = FALSE;
+            DoClose();
+            DoOpen(NULL, 0);
         }
     }
-    else
+
+    if (!m_bPersistentMode)
     {
-        if (m_DDCoopFlags != kDDFullScreenCoopFlags)
+        YieldDisplay(m_pDisplayDevice);
+        if (flags & kGrSetWindowed)
+        {
+            if (m_DDCoopFlags != kDDWindowedCoopFlags)
+            {
+                SetWindowLong(GetMainWnd(), GWL_STYLE, m_NormalWindowStyle);
+                SetWindowPos(GetMainWnd(), NULL, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
+                m_DDCoopFlags = kDDWindowedCoopFlags;
+                m_pDD->RestoreDisplayMode();
+                result = SetCooperativeLevel(m_DDCoopFlags);
+            }
+        }
+        else if (m_DDCoopFlags != kDDFullScreenCoopFlags)
         {
             SetWindowLong(GetMainWnd(), GWL_STYLE, WS_POPUP);
+            SetWindowPos(GetMainWnd(), NULL, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
             SetForegroundWindow(GetMainWnd());
-
             m_DDCoopFlags = kDDFullScreenCoopFlags;
             result = SetCooperativeLevel(m_DDCoopFlags);
         }
+        RegainDisplay(m_pDisplayDevice);
+        if (result != S_OK)
+            return NULL;
     }
-    
-    RegainDisplay(m_pDisplayDevice);
-    
-    DebugMsgIfErr("SetCooperativeLevel", result);
 
-    if (result != S_OK)
-        return NULL;
-
-    ///////////////////////////////////
-
-    // detach the existing palette and destroy the present mode operations
     if (m_pModeOps)
     {
-        DebugMsgEx(SETMODE, "Detaching existing palette and destroying old mode operations...");
         pPalette = m_pModeOps->GetPalette();
         m_pModeOps->AttachPalette(NULL);
-        delete m_pModeOps;
-        m_pModeOps = NULL;
+        if (!m_bPersistentMode)
+        {
+            delete m_pModeOps;
+            m_pModeOps = NULL;
+        }
     }
 
-    // If we're 8-bit palettized and haven't got a palette
-    if ((modeInfo.bitDepth == 8)&&(pPalette == NULL))
+    if (modeInfo.bitDepth == 8 && pPalette == NULL)
     {
-        // ... then create a palette
-        DebugMsgEx(SETMODE, "Creating palette...");
-        m_PalFlags = DDPCAPS_8BIT | DDPCAPS_ALLOW256 | DDPCAPS_INITIALIZE;
-
-        result = m_pDD->CreatePalette(m_PalFlags, m_pDisplayDevice->GetPaletteEntries(), &pPalette, NULL);
-        DebugMsgIfErr("CreatePalette", result);
-
-        AssertMsg(pPalette, "Failed to create palette");
+        m_PalFlags = DDPCAPS_8BIT | DDPCAPS_ALLOW256;
+        m_pDD->CreatePalette(m_PalFlags, m_pDisplayDevice->GetPaletteEntries(), &pPalette, NULL);
     }
 
-    ///////////////////////////////////
-
-    // Create the appropriate set of operations for the requested mode
-//    const BOOL fModeIsNative = (cDisplayDevice::GetAvailableMode(modeInfo.w, modeInfo.h, modeInfo.bitDepth) != -1);
     const BOOL fModeIsNative = (modeInfo.flags & kGrModeIsNative);
-
-    DebugMsgEx2(SETMODE, "using flags = 0x%x, m_Flags = 0x%x", flags, m_Flags);
-
-    // For now, we always emulate modeX modes, and (only for now), windowed operation
     BOOL bUseEmulation = (m_Flags & kAlwaysEmulate) || !fModeIsNative || (!(flags & kGrSetWindowed) && modeInfo.w < 400);
 
-    if (modeInfo.w == 512 && !fModeIsNative) // @Note (toml 12-09-96): hack for Dark.  Need real support for direct-faked subregion modes
+    if (pDesktopMode)
     {
-        DebugMsg("New mode is an emulated mode");
+        if (!m_pModeOps)
+        {
+            if (!config_is_defined("no_persistent_display_mode"))
+                m_bPersistentMode = TRUE;
+            m_pModeOps = new cFixedDDModeOps(m_pDisplayDevice, this, pPalette, *pDesktopMode, nScaleMode, m_bPersistentMode);
+        }
+    }
+    else if (modeInfo.w == 512 && !fModeIsNative)
         m_pModeOps = new cPhoney512ModeOps(m_pDisplayDevice, this, pPalette);
-    }
-    else if (bUseEmulation)
-    {
-        DebugMsgTrue1(fModeIsNative, "New mode is a native mode, but choosing emulation (%d)", !!(m_Flags & kAlwaysEmulate));
-        DebugMsgTrue(!fModeIsNative, "New mode is an emulated mode");
-        m_pModeOps = new cOffVideoDDModeOps(m_pDisplayDevice, this, pPalette);
-    }
-    else
-    {
-        DebugMsg("New mode is a native mode");
+    else if (!bUseEmulation && (!(flags & kGrSetWindowed) || (m_pDisplayDevice->GetCreateFlags() & 2)))
         m_pModeOps = new cDirectDDModeOps(m_pDisplayDevice, this, pPalette);
-    }
+    else
+        m_pModeOps = new cOffVideoDDModeOps(m_pDisplayDevice, this, pPalette);
 
-    DebugMsgEx(SETMODE, "Created new mode operations");
-
-    // Release our lock on palette now that mode ops has it
     SafeRelease(pPalette);
 
-    // Make sure the main window is visible
     if (!IsWindowVisible(GetMainWnd()))
     {
         YieldDisplay(m_pDisplayDevice);
-
-        m_pModeOps->SetScaleFactor(
-            AdjustWindow(GetMainWnd(),
-                         modeInfo.w,
-                         modeInfo.h,
-                         TRUE)
-            );
-
+        m_pModeOps->SetScaleFactor(AdjustWindow(GetMainWnd(),
+                                                (m_Flags & kDesktopRes) ? g_DesktopModeInfo.w : modeInfo.w,
+                                                (m_Flags & kDesktopRes) ? g_DesktopModeInfo.h : modeInfo.h));
         ShowMainWnd();
-
         RegainDisplay(m_pDisplayDevice);
     }
 
-    // Attempt to start the mode
-    DebugMsgEx(SETMODE, "Attempting to start mode...");
     if (!m_pModeOps->StartMode(modeInfo, flags, pReturnModeInfo))
     {
-        static BOOL fInRetry;
-
-        // We failed, so clean up...
-
-        if (!fInRetry)
+        if (!fInRetry && !bForceWindowed)
         {
-            fInRetry = TRUE;
             cWinDisplayModeOperations * pReturn = NULL;
-            if ((flags & kGrSetWindowed))
+            fInRetry = TRUE;
+            if (flags & kGrSetWindowed)
             {
-                // Try full screen
-                pReturn = DoSetMode(modeInfo, (flags & ~kGrSetWindowed), pReturnModeInfo);
+                flags &= ~kGrSetWindowed;
+                pReturn = DoSetMode(modeInfo, flags, pReturnModeInfo);
             }
             else if (!bUseEmulation)
             {
-                // In this case, DD has told us that it supports direct modes
-                // but it lied, since the direct mode didn't work. So we're
-                // always going to emulate and not believe DD again.
-                DebugMsg("StartMode() on native mode failed, switching to emulation");
                 m_Flags |= kAlwaysEmulate;
                 pReturn = DoSetMode(modeInfo, flags, pReturnModeInfo);
             }
             fInRetry = FALSE;
             return pReturn;
         }
-        else
-        {
-            DebugMsgEx(SETMODE, "Start mode failed.  No recourse.");
-            delete m_pModeOps;
-            m_pModeOps = NULL;
-        }
+        delete m_pModeOps;
+        m_pModeOps = NULL;
+        m_bPersistentMode = FALSE;
     }
 
-    DebugDumpModeInfo(m_pModeOps, pReturnModeInfo);
-    DebugMsg1("DoSetMode %s", (m_pModeOps) ? "success" : "failure");
-
-    // If we succeeded...
     if (m_pModeOps)
     {
         YieldDisplay(m_pDisplayDevice);
-
-        // ... and windowed, adjust the outer frame
         if (m_pModeOps->GetModeInfoEx().flags & kGrModeIsWindowed)
         {
-            m_pModeOps->SetScaleFactor(
-                AdjustWindow(GetMainWnd(),
-                             m_pModeOps->GetModeInfoEx().width,
-                             m_pModeOps->GetModeInfoEx().height,
-                             TRUE)
-                );
+            m_pModeOps->SetScaleFactor(AdjustWindow(GetMainWnd(), GetDisplayWidth(), GetDisplayHeight()));
         }
-        // ... otherwise, make sure we obscure all other windows
         else
-        {
             m_pModeOps->SetScaleFactor(0);
-        }
-
         WinDispBringToFront();
         RegainDisplay(m_pDisplayDevice);
     }
 
     return m_pModeOps;
-
-    END_DEBUG;
 }
 
 ///////////////////////////////////////
@@ -782,29 +764,46 @@ BOOL cDDProvider::DoGetDirectDraw(IDirectDraw4 ** ppDD)
 
 ///////////////////////////////////////
 
-#pragma off(unreferenced)
-BOOL cDDProvider::DoGetBitmapSurface(sGrBitmap * pBm, IDirectDrawSurface4 ** ppDDS)
+BOOL cDDProvider::DoGetBitmapSurface(sGrBitmap *, IDirectDrawSurface4 ** ppDDS)
 {
-// @Note (toml 05-23-97): hey, this implementation is wrong but will do the job for Kevin: MUST FIX, or decide a better api for doing this
-    IDirectDrawSurface4 *pPrimary = NULL, *pSecondary = NULL;
+    IDirectDrawSurface4 * pPrimary = NULL;
+    IDirectDrawSurface4 * pSecondary = NULL;
 
+    // the back surface when there is one, else the primary
     m_pModeOps->GetSurfaces(&pPrimary, &pSecondary);
-
-    if (pSecondary != NULL) 
+    if (pSecondary)
     {
-        DebugMsg("DoGetBitmapSurf(): returning back buffer.\n");
         *ppDDS = pSecondary;
-        SafeRelease(pPrimary);
-    } 
-    else
-    {
-        DebugMsg("DoGetBitmapSurf(): no back buffer. Returning primary surface.\n");
-        *ppDDS = pPrimary;
+        if (pPrimary)
+            pPrimary->Release();
     }
-
+    else
+        *ppDDS = pPrimary;
     return TRUE;
 }
-#pragma on(unreferenced)
+
+///////////////////////////////////////
+
+BOOL cDDProvider::DoIsPersistentMode()
+{
+    return m_bPersistentMode;
+}
+
+///////////////////////////////////////
+
+int cDDProvider::GetDisplayWidth()
+{
+    if (m_Flags & kDesktopRes)
+        return g_DesktopModeInfo.w;
+    return m_pModeOps->GetModeInfoEx().width;
+}
+
+int cDDProvider::GetDisplayHeight()
+{
+    if (m_Flags & kDesktopRes)
+        return g_DesktopModeInfo.h;
+    return m_pModeOps->GetModeInfoEx().height;
+}
 
 ///////////////////////////////////////
 
@@ -812,12 +811,9 @@ HRESULT cDDProvider::SetCooperativeLevel(DWORD flags)
 {
     HRESULT result;
 
-    // Set the cooperative level
     YieldDisplay(m_pDisplayDevice);
-
-    result = m_pDD->SetCooperativeLevel(GetMainWnd(), flags);
-
-    DebugMsgIfErr("SetCooperativeLevel", result);
+    g_D3DWindowMode = flags;
+    result = m_pDD->SetCooperativeLevel(GetMainWnd(), g_D3DWindowMode);
     RegainDisplay(m_pDisplayDevice);
 
     return result;

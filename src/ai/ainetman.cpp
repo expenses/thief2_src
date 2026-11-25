@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/ainetman.cpp,v 1.15 2000/02/28 11:30:06 toml Exp $
 //
@@ -35,6 +34,8 @@
 #include <ghostphy.h>   // Find valid pos
 #include <ghostmvr.h>   // IsRemoteGhost()
 #include <aiprcore.h>
+#include <aipatrol.h>
+#include <speech.h>
 
 // Must be last header
 #include <dbmem.h>
@@ -94,6 +95,9 @@ STDMETHODIMP_(BOOL) cAIManager::IsProxy(ObjID id)
 struct sTransferData
 {
    mxs_vector loc;
+   ObjID voice;
+   eAIMode mode;
+   ObjID patrolObj;
 };
 
 STDMETHODIMP cAIManager::GetAITransferInfo(ObjID id,
@@ -103,6 +107,9 @@ STDMETHODIMP cAIManager::GetAITransferInfo(ObjID id,
    sTransferData *pData = new sTransferData;
 
    pData->loc = ObjPosGet(id)->loc.vec;
+   pData->voice = SpeechGetVoiceLink(id);
+   pData->mode = AIGetMode(id);
+   pData->patrolObj = AIGetCurrentPatrolObj(id);
 
    (*ppTransfer)->size = sizeof(sTransferData);
    (*ppTransfer)->pData = (void *)pData;
@@ -166,36 +173,41 @@ STDMETHODIMP cAIManager::MakeProxyAI(ObjID id, ObjID targetPlayer)
 STDMETHODIMP cAIManager::MakeFullAI(ObjID id, const sAINetTransfer *pTransfer)
 {
    AssertMsg1(IsProxy(id), "Cannot make full AI: AI %d is not a proxy", id);
-   if (!IsProxy(id))
-      return E_FAIL;
-
-   Assert_(!(m_flags & kDeferDestroy));
-   DestroyAI(id);
-
-   // If we ever do anything with the transfer data, this is where
-   // to do it.
-
-   // Note that we now own the thing:
-   g_pAIIsProxyProperty->Set(id, FALSE);
-
-   sAIProp * pAIProp = AIGetProperty(g_pAIProperty, id, (sAIProp *) NULL);
-   Assert_(pAIProp);
-
-   CreateAI(id, pAIProp->szBehaviorSet);
-
-   AssertMsg1(pTransfer, "No tranfer data for MakeFullAI of %s!\n", ObjWarnName(id));
-   if (pTransfer)
+   if (IsProxy(id))
    {
-      mxs_vector *pSafeLoc = &((sTransferData *)pTransfer->pData)->loc;
-      mxs_vector trueLoc;
+      AssertMsg1(pTransfer, "No tranfer data for MakeFullAI of %s!\n", ObjWarnName(id));
+      if (pTransfer)
+      {
+         sTransferData *pData = (sTransferData *)pTransfer->pData;
 
-      PhysSetFlag(id, kPMF_FancyGhost, FALSE);
-      _GhostFindValidLoc(id, &ObjPosGet(id)->loc.vec, pSafeLoc, &trueLoc);
+         Assert_(!(m_flags & kDeferDestroy));
+         DestroyAI(id);
 
-      ObjTranslate(id, &trueLoc);
+         // Note that we now own the thing:
+         g_pAIIsProxyProperty->Set(id, FALSE);
+
+         sAIProp * pAIProp = AIGetProperty(g_pAIProperty, id, (sAIProp *) NULL);
+         Assert_(pAIProp);
+
+         CreateAIWithMode(id, pAIProp->szBehaviorSet,
+                          pData->mode == kAIM_Dead ? kAIM_Dead : kAIM_Normal);
+
+         mxs_vector *pSafeLoc = &pData->loc;
+         mxs_vector trueLoc;
+
+         PhysSetFlag(id, kPMF_FancyGhost, FALSE);
+         _GhostFindValidLoc(id, &ObjPosGet(id)->loc.vec, pSafeLoc, &trueLoc);
+
+         if (pData->voice)
+            SpeechSetVoiceLink(id, pData->voice);
+         AISetCurrentPatrolObj(id, pData->patrolObj);
+
+         ObjTranslate(id, &trueLoc);
+
+         return S_OK;
+      }
    }
-
-   return S_OK;
+   return E_FAIL;
 }
 
 //

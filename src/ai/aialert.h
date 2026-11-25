@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aialert.h,v 1.10 1999/11/29 12:27:14 BFarquha Exp $
 //
@@ -32,7 +31,8 @@ struct sAIFrustrated
 {
    sAIFrustrated()
     : nSourceId(0),
-      nDestId(0)
+      nDestId(0),
+      pPath(NULL)
    {
    }
 

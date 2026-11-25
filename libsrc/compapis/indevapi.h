@@ -63,6 +63,7 @@ DECLARE_INTERFACE_(IInputDevices, IUnknown)
     //
     STDMETHOD_(BOOL, GetMouseState)(THIS_ int * x, int * y, int * pButtons) PURE;
     STDMETHOD_(BOOL, SetMousePos)(THIS_ int x, int y) PURE;
+    STDMETHOD_(BOOL, GetMousePosF)(THIS_ float * x, float * y) PURE;
     };
 
 #define IInputDevices_QueryInterface(p, a, b)   COMQueryInterface(p, a, b)
@@ -72,6 +73,7 @@ DECLARE_INTERFACE_(IInputDevices, IUnknown)
 #define IInputDevices_Unadvise(p, a)            COMUnadvise(p, a)
 #define IInputDevices_GetMouseState(p, a, b, c) COMCall3(p, GetMouseState, a, b, c)
 #define IInputDevices_SetMousePos(p, a, b)      COMCall2(p, SetMousePos, a, b)
+#define IInputDevices_GetMousePosF(p, a, b)     COMCall2(p, GetMousePosF, a, b)
 
 ///////////////////////////////////////////////////////////////////////////////
 //

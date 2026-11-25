@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 //  $Header: r:/t2repos/thief2/src/portal/portbg.c,v 1.22 2000/02/19 13:18:49 toml Exp $
 //
 //  PORTAL
@@ -166,8 +165,11 @@ void setup_background_hack(void)
 
 void render_background_hack(void)
 {
-   // we always get called from within a block, so we need to end and start...
-   r3_end_block();
+   // we may get called from within a block, so we need to end and start...
+   int in_block = r3d_state.in_block;
+   BOOL wrap;
+   if (in_block)
+      r3_end_block();
    if (!background_setup)
       setup_background_hack();
    wr_cell[MAX_REGIONS - 1] = &background_cube;
@@ -175,18 +177,20 @@ void render_background_hack(void)
    // For the background hack we fudge the amount of fog so it we
    // can see the sky when the fog is minimal.
    if (g_lgd3d && portal_fog_dist)
-      //lgd3d_set_fog_density(fog_dist_modifier * .1 / portal_fog_dist);
       lgd3d_set_linear_fog_distance( portal_fog_dist );
+   if (g_lgd3d)
+      wrap = lgd3d_set_texture_wrapping(0, FALSE);
 
    draw_region(MAX_REGIONS - 1);
 
+   if (g_lgd3d)
+      lgd3d_set_texture_wrapping(0, wrap);
    if (g_lgd3d && portal_fog_dist)
-      //lgd3d_set_fog_density(fog_dist_modifier / portal_fog_dist);
       lgd3d_set_linear_fog_distance( portal_fog_dist );
 
-
    wr_cell[MAX_REGIONS - 1] = NULL;
-   r3_start_block();
+   if (in_block)
+      r3_start_block();
 }
 
 void background_hack_cleanup(void)
@@ -254,6 +258,7 @@ static double compute_dist(r3s_point *pt, r3s_point *e1, r3s_point *e2)
 }
 
 extern BOOL g_lgd3d;
+extern BOOL r3d_using_g2;
 static void compute_intersect(r3s_point *out, r3s_point *in1, r3s_point *in2,
                                               float d0, float d1)
 {
@@ -281,7 +286,7 @@ static void compute_intersect(r3s_point *out, r3s_point *in1, r3s_point *in2,
 
    out->grp.sx = in1->grp.sx + interp*(in2->grp.sx - in1->grp.sx);
    out->grp.sy = in1->grp.sy + interp*(in2->grp.sy - in1->grp.sy);
-   if (g_lgd3d) {
+   if (g_lgd3d || r3d_using_g2) {
       out->grp.w = in1->grp.w + (in2->grp.w - in1->grp.w) * interp;
       out->p.z = 1 / out->grp.w;
    }
@@ -368,7 +373,7 @@ int portbg_clip_sky(int n, r3s_phandle *vlist, r3s_phandle **result)
    vl1 = portal_clip_vlist;
    vl2 = portal_clip_vlist + 256;
 
-   if (g_lgd3d) {
+   if (g_lgd3d || r3d_using_g2) {
       double xs,ys,c;
       // compute w gradient to initialize vertices
       // of polygon

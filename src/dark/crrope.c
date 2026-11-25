@@ -74,6 +74,8 @@ static limb g_aDefLimbs[1] =
    { 0, 1, 8, {NODE_0, NODE_1, NODE_2, NODE_3, NODE_4, NODE_5, NODE_6, NODE_7, NODE_8}},
 };
 
+static char g_aJointUsesOrient[9];
+
 const sCreatureDesc sCrRopeDesc = \
 {
      kDATYPE_Rope, // actor type
@@ -93,6 +95,9 @@ const sCreatureDesc sCrRopeDesc = \
      0, // number of weapons
      NULL, // weapon physics model offsets
      FALSE,    // is player limb
+     FALSE,    // uses head tracking
+     FALSE,    // special physics
+     g_aJointUsesOrient, // per-joint orient flags
 };
 
 

@@ -203,7 +203,6 @@ static int mp_get_write_motlist_bufsize(mps_motion_list *list)
 
 static int mp_motlist_num_writeable_motions(mps_motion_list *list, mps_motion_node **ppnode)
 {
-	int found = 0;
 	mps_stack_node *node;
 
 	node = list->head;
@@ -211,17 +210,13 @@ static int mp_motlist_num_writeable_motions(mps_motion_list *list, mps_motion_no
 	{
 		if (node->type == MN_MOTION && MP_MOTNUM_FROM_NODE_HANDLE(((mps_motion_node *)node)->handle) != 0x3fffffff)
 		{
-			found = 1;
 			if (ppnode)
 				*ppnode = (mps_motion_node *)node;
-			break;
+			return 1;
 		}
 		node = node->next;
 	}
-
-
-
-	return found;
+	return 0;
 }
 
 void mp_write_multiped(multiped *mp, void *buf)
@@ -265,18 +260,18 @@ int mp_read_multiped(multiped *mp, void *buf, int (*swizzle_func)(int, motion_ca
 	int n;
 	mxs_vector v;
 
-	p = (uchar *)buf + sizeof(mxs_matrix);
 	mx_copy_mat(&mp->global_orient, (mxs_matrix *)buf);
-	n = *(int *)p;
-	p += 4;
-	if (n != mp->num_joints)
-		return MP_READ_BAD_CONFIG;
-	memcpy(mp->joint_map, p, mp->num_joints);
-	p += mp->num_joints;
-	mx_zero_vec(&v);
-	mp_apply_motion(mp, (quat *)p, &v, -1);
-	p += (mp->num_joints + 1) * sizeof(quat);
-	return mp_read_motlist(&mp->main_motion, p, swizzle_func);
+	n = *(int *)((uchar *)buf + sizeof(mxs_matrix));
+	p = (uchar *)buf + sizeof(mxs_matrix) + sizeof(int);
+	if (n == mp->num_joints)
+	{
+		memcpy(mp->joint_map, p, mp->num_joints);
+		p += mp->num_joints;
+		mx_zero_vec(&v);
+		mp_apply_motion(mp, (quat *)p, &v, -1);
+		return mp_read_motlist(&mp->main_motion, (quat *)p + (mp->num_joints + 1), swizzle_func);
+	}
+	return MP_READ_BAD_CONFIG;
 }
 
 static int mp_read_motlist(mps_motion_list *list, void *buf, int (*swizzle_func)(int, motion_callback *pcallback))
@@ -325,11 +320,9 @@ void mp_get_multiped_motions(multiped *mp, int *mots, int *max_mots)
 {
 	mps_motion_node *node;
 
+	*max_mots = mp_motlist_num_writeable_motions(&mp->main_motion, &node);
 	if (*max_mots > 0)
-	{
-		*max_mots = mp_motlist_num_writeable_motions(&mp->main_motion, &node);
 		*mots = MP_MOTNUM_FROM_NODE_HANDLE(node->handle);
-	}
 }
 
 
@@ -572,9 +565,10 @@ void mp_set_callback(int callback_num, motion_callback callback)
 void mp_default_capture_comp_xlat_func(multiped *mp, mps_motion_info *m, mps_comp_motion *cm, float frame, mxs_vector *data)
 {
    mxs_vector *vec;
+   int idx = (int)frame;
 
    vec = (mxs_vector *) RefLock((Ref)cm->handle);
-   mx_copy_vec(data, &vec[(int)frame]);
+   mx_copy_vec(data, &vec[idx]);
    RefUnlock((Ref)cm->handle);
 }
 

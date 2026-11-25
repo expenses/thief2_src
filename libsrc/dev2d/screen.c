@@ -10,6 +10,7 @@
  *
  */
 
+#include <string.h>
 #include <lg.h>
 #include <bitmap.h>
 #include <canvas.h>
@@ -56,6 +57,7 @@ grs_screen *gr_alloc_screen(int w, int h)
 
    if ((p = (uchar *)gr_malloc(sizeof(*s)+2*sizeof(*c))) == NULL)
       goto bailout2;
+   memset(p, 0, sizeof(*s)+2*sizeof(*c));
 // Point the screen at the first part of allocated memory and the
 // first canvas following that in memory.
    s = (grs_screen *)p;
@@ -119,6 +121,15 @@ void gr_free_screen(grs_screen *s)
 #ifndef WIN32
    vFree (&s->bm.bits);
 #endif
+
+   if (grd_screen == s)
+      grd_screen = NULL;
+   if (grd_visible_canvas == s->c + 1)
+      grd_visible_canvas = NULL;
+   if (grd_back_canvas == s->c)
+      grd_back_canvas = NULL;
+   if (grd_screen_canvas == s->c)
+      grd_screen_canvas = NULL;
 
    gr_free (s);
 }

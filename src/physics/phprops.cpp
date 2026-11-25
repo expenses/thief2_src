@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phprops.cpp,v 1.9 2000/01/09 18:09:24 adurant Exp $
 //
@@ -78,7 +77,7 @@ static sFieldDesc phys_attr_fields[] =
    { "COG Offset",      kFieldTypeVector, FieldLocation(cPhysAttrProp, cog_offset),      kFieldFlagNone },
 
    { "Climbable Sides", kFieldTypeBits,   FieldLocation(cPhysAttrProp, climbable_sides), kFieldFlagNone, 0, 6, 6, rest_bits },
-   { "Is Edge Trigger", kFieldTypeBool,   FieldLocation(cPhysAttrProp, edge_trigger), kFieldFlagNone },
+   { "Is Edge Trigger", kFieldTypeBool,   FieldLocation(cPhysAttrProp, flags), kFieldFlagNone },
 
    { "Rotation Axes", kFieldTypeBits,   FieldLocation(cPhysAttrProp, rot_axes),      kFieldFlagUnsigned, 0, 3, 3, rot_bits },
    { "Rest Axes",     kFieldTypeBits,   FieldLocation(cPhysAttrProp, rest_axes),     kFieldFlagUnsigned, 0, 6, 6, rest_bits },
@@ -95,7 +94,7 @@ static sFieldDesc phys_attr_fields_obb[] =
    { "COG Offset",      kFieldTypeVector, FieldLocation(cPhysAttrProp, cog_offset),      kFieldFlagNone },
 
    { "Climbable Sides", kFieldTypeBits,   FieldLocation(cPhysAttrProp, climbable_sides), kFieldFlagNone, 0, 6, 6, rest_bits },
-   { "Is Edge Trigger", kFieldTypeBool,   FieldLocation(cPhysAttrProp, edge_trigger), kFieldFlagNone },
+   { "Is Edge Trigger", kFieldTypeBool,   FieldLocation(cPhysAttrProp, flags), kFieldFlagNone },
    { "Pore Size", kFieldTypeFloat, FieldLocation(cPhysAttrProp, pore_size), kFieldFlagNone},
 };
 

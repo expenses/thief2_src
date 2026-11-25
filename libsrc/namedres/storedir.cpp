@@ -35,9 +35,9 @@ cDirectoryStorage::cDirectoryStorage(const char* pRawName)
 	{
 		char* pName;
 		GetNormalizedPath(pRawName, &pName);
-		m_pName = (char*)Malloc(strlen(pName) + 1);
+		m_pName = (char*)operator new(strlen(pName) + 1);
 		strcpy(m_pName, pName);
-		Free(pName);
+		operator delete(pName);
 	}
 	m_pSubstorageTable = new cStorageHashByName();
 	m_pStreamTable = new cStreamHashByName();
@@ -49,7 +49,7 @@ cDirectoryStorage::~cDirectoryStorage()
 {
 	if (m_pName)
 	{
-		Free(m_pName);
+		operator delete(m_pName);
 		m_pName = NULL;
 	}
 
@@ -60,10 +60,8 @@ cDirectoryStorage::~cDirectoryStorage()
 	}
 
 	if (m_pParent)
-	{
 		m_pParent->Release();
-		m_pParent = NULL;
-	}
+	m_pParent = NULL;
 
 	if (m_pSubstorageTable)
 	{
@@ -85,10 +83,8 @@ cDirectoryStorage::~cDirectoryStorage()
 	}
 
 	if (m_pStoreManager)
-	{
 		m_pStoreManager->Release();
-		m_pStoreManager = NULL;
-	}
+	m_pStoreManager = NULL;
 }
 
 ///////////////////////////////////////
@@ -214,6 +210,7 @@ IStore* cDirectoryStorage::GetSubstorage(const char* pSubPath, BOOL bCreate)
 	if (!pSubPath || !strlen(pSubPath))
 		return NULL;
 
+	cFilePath AnchoredSubpath;
 	char topPathLevel[32];
 	GetPathTop(pSubPath, topPathLevel, &pSubPath);
 
@@ -227,19 +224,18 @@ IStore* cDirectoryStorage::GetSubstorage(const char* pSubPath, BOOL bCreate)
 			return NULL;
 		pSubstorage->AddRef();
 	}
-	else if (!strcmp(topPathLevel, "..\\") && m_pParent)
+	else if (m_pParent && !strcmp(topPathLevel, "..\\"))
 	{
 		pSubstorage = m_pParent;
 		pSubstorage->AddRef();
 	}
-	else if (!strcmp(topPathLevel, ".\\") && m_pParent)
+	else if (m_pParent && !strcmp(topPathLevel, ".\\"))
 	{
 		pSubstorage = this;
 		AddRef();
 	}
 	else
 	{
-		cFilePath AnchoredSubpath;
 		bool isDriveLetter = false;
 		if (m_pFilePath)
 		{
@@ -304,12 +300,14 @@ fail:
 		}
 	}
 
-	if (!strlen(pSubPath))
-		return pSubstorage;
+	if (strlen(pSubPath))
+	{
+		IStore* result = pSubstorage->GetSubstorage(pSubPath, bCreate);
+		pSubstorage->Release();
+		return result;
+	}
 
-	IStore* result = pSubstorage->GetSubstorage(pSubPath, bCreate);
-	pSubstorage->Release();
-	return result;
+	return pSubstorage;
 }
 
 ///////////////////////////////////////
@@ -340,9 +338,12 @@ void cDirectoryStorage::Refresh(BOOL bRecurse)
 		if (bRecurse && pSubstorage->m_pStore)
 			pSubstorage->m_pStore->Refresh(bRecurse);
 
-		m_pSubstorageTable->Remove(pSubstorage);
-		if (pSubstorage)
-			delete pSubstorage;
+		if (bRecurse != 2)
+		{
+			m_pSubstorageTable->Remove(pSubstorage);
+			if (pSubstorage)
+				delete pSubstorage;
+		}
 	}
 
 	m_Exists = kExistenceUnchecked;
@@ -409,16 +410,15 @@ IStoreStream* cDirectoryStorage::OpenStream(const char* pName, uint)
 	if (!pName)
 		return NULL;
 
-	if (!StreamExists(pName))
-		return NULL;
-
-	cFileStream* fileStream = new cFileStream(this);
-	fileStream->SetName(pName);
-	if (!fileStream->Open())
-	{ fileStream->Release(); return NULL; }
-
-	return fileStream;
-
+	if (StreamExists(pName))
+	{
+		cFileStream* fileStream = new cFileStream(this);
+		fileStream->SetName(pName);
+		if (fileStream->Open())
+			return fileStream;
+		fileStream->Release();
+	}
+	return NULL;
 }
 
 ///////////////////////////////////////
@@ -449,7 +449,7 @@ void* cDirectoryStorage::BeginContents(const char* pPattern, uint fFlags)
 
 	if (pPattern)
 	{
-		pState->pPattern = static_cast<char*>(Malloc(strlen(pPattern) + 1));
+		pState->pPattern = static_cast<char*>(operator new(strlen(pPattern) + 1));
 		strcpy(pState->pPattern, pPattern);
 	} else pState->pPattern = NULL;
 
@@ -503,7 +503,7 @@ void cDirectoryStorage::EndContents(void* pCookie)
 {
 	sDirState* pState = ((sDirState*)(pCookie));
 	if (pState->pPattern)
-		Free(pState->pPattern);
+		operator delete(pState->pPattern);
 
 	delete pState;
 }

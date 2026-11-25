@@ -66,6 +66,20 @@ ulong uiGlobalEventMask = ALL_EVENTS;
 // HANDLER CHAIN IMPLEMENTATION
 // ----------------------------
 
+uiTrapSlot ui_trap_slot;
+
+errtype uiInstallTrapHandler(Region* r, ulong evmask, uiHandlerProc callback, void* state, int* id)
+{
+   if (callback == NULL || r == NULL) return ERR_NULL;
+   if (ui_trap_slot.proc != NULL) return ERR_NOEFFECT;
+   ui_trap_slot.region = r;
+   ui_trap_slot.evmask = evmask;
+   ui_trap_slot.proc = callback;
+   ui_trap_slot.state = state;
+   *id = 0;
+   return OK;
+}
+
 errtype uiInstallRegionHandler(Region* r, ulong evmask, uiHandlerProc callback, void* state, int* id)
 {
    handler_chain *ch;
@@ -158,7 +172,7 @@ errtype uiSetRegionHandlerMask(Region* r, int id, int evmask)
 // OPACITY
 // -------
 
-bool uiAllowOverlappingRegions = FALSE;
+BOOL uiAllowOverlappingRegions = FALSE;
 ulong uiDefaultRegionOpacity = 0;
 
 ulong uiGetRegionOpacity(Region* reg)
@@ -311,12 +325,15 @@ errtype uiReleaseFocus(Region* r, ulong evmask)
 uiEventRecordFunc ui_recording_func = NULL;
 ushort uiDoubleClickTime = DEFAULT_DBLCLICKTIME;
 ushort uiDoubleClickDelay = DEFAULT_DBLCLICKDELAY;
-bool   uiDoubleClicksOn[NUM_MOUSE_BTNS] = { FALSE, FALSE, FALSE } ;
-bool   uiAltDoubleClick = FALSE;
+BOOL   uiDoubleClicksOn[NUM_MOUSE_BTNS] = { FALSE, FALSE, FALSE } ;
+BOOL   uiAltDoubleClick = FALSE;
 ushort uiDoubleClickTolerance = 5;
 static bool   poll_mouse_motion = FALSE;
 static uiMouseEvent last_down_events[NUM_MOUSE_BTNS];
 static uiMouseEvent last_up_events[NUM_MOUSE_BTNS];
+#define UI_DISPATCH_DEPTH 64
+static int ui_dispatch_depth;
+static Region* ui_dispatch_regions[UI_DISPATCH_DEPTH];
 
 static struct _eventqueue
 {
@@ -384,6 +401,7 @@ bool event_dispatch_callback(Region* reg, Rect* r, void* v)
       return FALSE;
    }
 
+   ui_dispatch_regions[++ui_dispatch_depth] = reg;
    for (i = ch->front; i != CHAIN_END; i = next)
    {
       next = handlers[i].next;
@@ -391,9 +409,14 @@ bool event_dispatch_callback(Region* reg, Rect* r, void* v)
             && (handlers[i].proc)(ev,reg,handlers[i].state))
       {
          Spew(DSRC_UI_Dispatch,("Caught by handler %d\n",i));
+         ui_dispatch_depth--;
          return TRUE;
       }
+      if (!ui_dispatch_regions[ui_dispatch_depth] || !reg->handler
+            || (handlers = (uiEventHandler*)(ch->chain.vec)) == NULL)
+         break;
    }
+   ui_dispatch_depth--;
    Spew(DSRC_UI_Dispatch,("Event Rejected\n"));
    return FALSE;
 }
@@ -510,6 +533,13 @@ bool uiDispatchEvent(uiEvent* ev)
          return FALSE; // if the recording func "grabs" the event, don't process
                        // it as normal.
    if (!(ev->type & uiGlobalEventMask)) return FALSE;
+   if (ui_trap_slot.region != NULL && (ui_trap_slot.evmask & ev->type))
+   {
+      uiEvent nev = *ev;
+      ui_mouse_do_conversion(&(nev.pos.x),&(nev.pos.y),TRUE);
+      ui_trap_slot.proc(&nev,ui_trap_slot.region,ui_trap_slot.state);
+      return TRUE;
+   }
    for (i = CurFocus; i != CHAIN_END; i = FCHAIN[i].next)
    {
       Spew(DSRC_UI_Dispatch,("dispatch_event(): checking focus chain element %d\n",i));
@@ -728,6 +758,10 @@ Point ui_mousestate = { 0 , 0 }; // where do we think the mouse is?
 
 static uchar ui_joy_state = 0;
 
+float ui_mousestate_fx;
+float ui_mousestate_fy;
+ulong ui_float_mouse_tstamp = -1;
+
 
 errtype uiMakeMotionEvent(uiMouseEvent* ev)
 {
@@ -740,6 +774,8 @@ errtype uiMakeMotionEvent(uiMouseEvent* ev)
    ev->tstamp = mouse_get_time();
    ev->buttons = (ubyte)(ui_buttonstate|ui_joy_state);
    ev->wheel = 0;
+   if (mouse_get_xy_f(&ui_mousestate_fx, &ui_mousestate_fy) == OK)
+      ui_float_mouse_tstamp = ev->tstamp;
    return OK;
 }
 
@@ -934,6 +970,19 @@ errtype uiPoll(void)
             mout->wheel = mse.wheel;
             ui_dispatch_mouse_event(mout);
 //            uiDispatchEvent((uiEvent*)mout);
+            if (mse.pad[0] != 0)
+            {
+               uiMouseEvent extra;
+               extra.pos.x = mse.x;
+               extra.pos.y = mse.y;
+               extra.type = UI_EVENT_MOUSE_EXTRA;
+               extra.action = 0;
+               extra.tstamp = mse.timestamp;
+               extra.buttons = mse.pad[0];
+               extra.wheel = 0;
+               ui_flush_mouse_events(extra.tstamp,extra.pos);
+               uiDispatchEvent((uiEvent*)&extra);
+            }
          }
          else msdone = TRUE;
       }
@@ -1092,10 +1141,15 @@ errtype uiShutdownRegionHandlers(Region* r)
 {
    errtype err = OK;
    handler_chain *ch = (handler_chain*)(r->handler);
+   int i;
    if (ch == NULL) return ERR_NOEFFECT;
    err = array_destroy(&ch->chain);
    Free(ch);
-   return err;
+   r->handler = NULL;
+   for (i = 1; i <= ui_dispatch_depth; i++)
+      if (ui_dispatch_regions[i] == r)
+         ui_dispatch_regions[i] = NULL;
+   return OK;
 }
 
 errtype ui_init_focus_chain(uiSlab* slab)

@@ -50,19 +50,18 @@ IStore* cZipStorageFactory::CreateStore(IStore* pParent, const char* pName, cons
 	pDataStream->Release();
 
 	IStoreHierarchy* pParentHier;
-	if (FAILED(pParent->QueryInterface(IID_IStoreHierarchy, (void**)(&pParentHier))))
+	if (SUCCEEDED(pParent->QueryInterface(IID_IStoreHierarchy, (void**)(&pParentHier))))
 	{
-#line 77
-		CriticalMsg("Couldn't QI a StoreHierarchy!");
-		pStore->Release();
-
-		return NULL;
+		pParentHier->RegisterSubstorage(pStore, pStore->GetName());
+		pParentHier->Release();
+		return pStore;
 	}
 
-	pParentHier->RegisterSubstorage(pStore, pStore->GetName());
-	pParentHier->Release();
+#line 77
+	CriticalMsg("Couldn't QI a StoreHierarchy!");
+	pStore->Release();
 
-	return pStore;
+	return NULL;
 }
 
 ///////////////////////////////////////

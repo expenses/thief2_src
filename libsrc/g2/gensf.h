@@ -10,10 +10,17 @@
 
 #ifndef __GENSF_H
 #define __GENSF_H
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern void gen_flat8_uscale();
 extern void gen_flat8_scale();
 extern void gen_rsd8_uscale();
 extern void gen_rsd8_scale();
 extern void gen_flat16_uscale();
 extern void gen_flat16_scale();
+extern void gen_flat32_scale();
+#ifdef __cplusplus
+}
+#endif
 #endif

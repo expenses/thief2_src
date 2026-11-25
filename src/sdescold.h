@@ -19,7 +19,7 @@ EXTERN const sFieldDesc* StructDescFindField(const sStructDesc* desc, const char
 
 
 // converts a field in a struct to a string
-EXTERN BOOL StructFieldToString(const void *struc, const sStructDesc* desc, const sFieldDesc* field, char* dest);
+EXTERN BOOL StructFieldToString(const void *struc, const sStructDesc* desc, const sFieldDesc* field, char* dest, int len);
 
 // converts a string to a field in a struct
 EXTERN BOOL StructStringToField(void *struc, const sStructDesc* desc, const sFieldDesc* field, char* src);
@@ -51,7 +51,7 @@ EXTERN BOOL StructDescIsSimple(const sStructDesc* desc);
 
 // if the struct is simple, output it as a string, if not, output "..."
 // returns whether or not it is simple
-EXTERN BOOL StructToSimpleString(const void* struc, const sStructDesc* desc, char* out);
+EXTERN BOOL StructToSimpleString(const void* struc, const sStructDesc* desc, char* out, int len);
 
 // if the struct is simple, read in a string describing its value, if not, do nothing.
 // If the string is poorly formatted, mutates it to the nearest match

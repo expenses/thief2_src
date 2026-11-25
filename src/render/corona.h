@@ -25,7 +25,7 @@
 // overall app flow
 EXTERN void CoronaInit(void);
 EXTERN void CoronaTerm(void);
-EXTERN void CoronaFrame(const Position *pPos);
+EXTERN void CoronaFrame(ObjID CamObj, const Position *pPos);
 
 ///////////////////////////////////////////////
 

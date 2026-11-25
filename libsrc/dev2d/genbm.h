@@ -45,6 +45,7 @@ extern gdubm_func gen_rsd8_ubitmap;
 extern gdbm_func gen_mono_bitmap;
 extern gdbm_func gen_flat8_bitmap;
 extern gdbm_func gen_flat16_bitmap;
+extern gdbm_func gen_flat32_bitmap;
 extern gdbm_func gen_bank8_bitmap;
 extern gdbm_func gen_modex_bitmap;
 extern gdbm_func gen_rsd8_bitmap;

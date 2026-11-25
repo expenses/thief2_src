@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phutils.cpp,v 1.22 2000/02/19 12:32:25 toml Exp $
 //
@@ -198,7 +197,15 @@ BOOL PhysSolveLnPtDist(const mxs_vector * p1, const mxs_vector * v1,
    // Setup
    mx_scale_vec(&v1_true, (mxs_vector *)v1, dt);
    mx_sub_vec(&v12, (mxs_vector *)p2, (mxs_vector *)p1);
-   mx_norm_vec(&v1_norm, &v1_true);
+   if (mx_norm_vec_safe(&v1_norm, &v1_true) == 0)
+   {
+      mx_sub_vec(&v23, (mxs_vector *)p1, (mxs_vector *)p2);
+      if (mx_mag2_vec(&v23) > rad2)
+         return FALSE;
+
+      *t = 0;
+      return TRUE;
+   }
 
    // Find length of projection of v12 onto v1
    v12_proj = mx_dot_vec(&v12, &v1_norm);

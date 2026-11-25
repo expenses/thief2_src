@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phprop.h,v 1.23 2000/01/31 09:52:04 adurant Exp $
 //
@@ -112,7 +111,7 @@ public:
       rest_axes = XAxis | YAxis | ZAxis | NegXAxis | NegYAxis | NegZAxis;
 
       climbable_sides = 0;
-      edge_trigger = 0;
+      flags = 0;
       pore_size = 0.0;
    }
 };

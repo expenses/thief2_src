@@ -115,6 +115,7 @@
 #include <io.h>
 
 #include <lg.h>
+#include <lg_file.h>
 #ifndef __LZW_H
 #include <lzw.h>
 #endif
@@ -668,7 +669,7 @@ static unsigned int LzwInputCodeFileToMemory()
       else
       {
          //LZWTimerStop(0);
-         read(lzwFdSrc, lzwFdReadBuff, LZW_FD_TO_MEM_READ_BUFF_SIZE);
+         lg_read(lzwFdSrc, lzwFdReadBuff, LZW_FD_TO_MEM_READ_BUFF_SIZE);
          //LZWTimerStart();
          lzwReadBuffIndex = 0;
       }
@@ -1055,7 +1056,7 @@ uchar LzwFdSrcGet()
     if (lzwReadBuffIndex == LZW_FD_READ_BUFF_SIZE)
     {
         //LZWTimerStop(0);
-        read(lzwFdSrc, lzwFdReadBuff, LZW_FD_READ_BUFF_SIZE);
+        lg_read(lzwFdSrc, lzwFdReadBuff, LZW_FD_READ_BUFF_SIZE);
         //LZWTimerStart();
         lzwReadBuffIndex = 0;
     }
@@ -1125,7 +1126,7 @@ void LzwFdDestCtrl(long destLoc, LzwCtrl ctrl)
     else if (ctrl == END)
     {
         if (lzwWriteBuffIndex)
-            write(lzwFdDest, lzwFdWriteBuff, lzwWriteBuffIndex);
+            lg_write(lzwFdDest, lzwFdWriteBuff, lzwWriteBuffIndex);
     }
 }
 
@@ -1134,7 +1135,7 @@ void LzwFdDestPut(uchar b)
     lzwFdWriteBuff[lzwWriteBuffIndex++] = b;
     if (lzwWriteBuffIndex == LZW_FD_WRITE_BUFF_SIZE)
     {
-        write(lzwFdDest, lzwFdWriteBuff, LZW_FD_WRITE_BUFF_SIZE);
+        lg_write(lzwFdDest, lzwFdWriteBuff, LZW_FD_WRITE_BUFF_SIZE);
         lzwWriteBuffIndex = 0;
     }
 }

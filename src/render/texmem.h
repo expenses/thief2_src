@@ -13,7 +13,7 @@
 #include <g2.h>
 #include <resapi.h>
 
-#define TEXMEM_MAX           256    // actual maximum number of entries
+#define TEXMEM_MAX           1024   // actual maximum number of entries
 #define TEXMEM_NO_HND         -1    // no texture handle available
 #define TEXMEM_NO_ALIGN       -1    // align field not set...
 
@@ -43,6 +43,7 @@ EXTERN BOOL        texmem_find_align;
 #define WATERIN_IDX  247
 #define WATEROUT_IDX 248
 #define BACKHACK_IDX 249
+#define TEXMEM_EXT_FIRST_IDX 255
 
 // and callback info
 // set these "global" callback idxs when you need to get data in to RN callbacks 'n such
@@ -105,6 +106,10 @@ EXTERN IRes *texmemLoadSingleRes(char *dirname, char *fname, BOOL doMipmap);
 
 // loads all textures in dirname, returns the load_id for the set
 EXTERN int texmemLoadDir(char *dirname);
+EXTERN void texmem_anim_check_load(IRes *pRes, char *dirname, int txt_id);
+EXTERN BOOL (*texmem_callback_ignore)(const char *name, const char *path);
+EXTERN void (*texmem_callback_loading)(const char *name, const char *path);
+EXTERN int texmem_cur_loadid;
 
 // goes and frees the texture actually at handle
 EXTERN int texmemFreeSingle(int handle);

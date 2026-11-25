@@ -76,6 +76,8 @@ static int g_aArmJointParents[] =
 static torso g_DefTorso={BUTT,-1,1,{SHLDR}};
 static limb  g_DefLimb={0,0,3,{SHLDR,ELBOW,WRIST,FINGER}};
 
+static char g_aJointUsesOrient[5];
+
 const sCreatureDesc sCrPlayerArmDesc = \
 {
      kDATYPE_PlayerLimb, // actor type
@@ -96,4 +98,6 @@ const sCreatureDesc sCrPlayerArmDesc = \
      &g_WeaponPhysTable, // weapon physics model offsets
      FALSE,    // is always ballistic
      FALSE,    // uses head tracking
+     FALSE,    // special physics
+     g_aJointUsesOrient, // per-joint orient flags
 };

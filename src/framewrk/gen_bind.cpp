@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/framewrk/gen_bind.cpp,v 1.30 2000/03/09 22:58:23 adurant Exp $
 
 //general binds processing
@@ -13,6 +12,7 @@
 
 #include <event.h>
 #include <kbcntry.h>
+#include <kb.h>
 
 #include <camera.h>
 #include <cfgtool.h>
@@ -21,6 +21,7 @@
 #include <contexts.h>
 #include <gen_bind.h>
 #include <headmove.h>
+#include <dev2d.h>
 #include <phclimb.h>
 #include <physapi.h>
 #include <playtest.h>
@@ -32,12 +33,14 @@
 #include <drk_bind.h>
 #include <memall.h>
 #include <dbmem.h>   // must be last header! 
+#include <lg_file.h>
 
 IInputBinder *g_pInputBinder;
+EXTERN int kbd_modifier_state;
 void (*gInitGameIBVars)();
 
 Region *g_root;
-int g_cookie;
+int g_cookie = -1;
 
 // These are for player paralyzing and/or view locking
 EXTERN BOOL gNoMoveKeys, gNoLookAround; 
@@ -60,6 +63,25 @@ static BOOL grunpref = FALSE; //does gtoggleon currently override gcreepon?
 For installing and removing the binding handler
 -------------------------------------------------
 */
+void InputBinderOnActivate (BOOL fActive)
+{
+   if (g_pInputBinder && gInitGameIBVars)
+   {
+      if (!fActive)
+      {
+         g_pInputBinder->PollAllKeys();
+         return;
+      }
+      kbd_modifier_state &= ~KBM_LED_MASK;
+      if (GetKeyState(VK_NUMLOCK) & 1)
+         kbd_modifier_state |= KBM_NUM;
+      if (GetKeyState(VK_CAPITAL) & 1)
+         kbd_modifier_state |= KBM_CAPS;
+      if (GetKeyState(VK_SCROLL) & 1)
+         kbd_modifier_state |= KBM_SCROLL;
+   }
+}
+
 void InstallIBHandler (ulong context, ulong events, BOOL poll)
 {
    bool (*inpbnd_handler)(uiEvent *, Region *, void *);
@@ -69,7 +91,12 @@ void InstallIBHandler (ulong context, ulong events, BOOL poll)
    uiGetCurrentSlab(&slabptr);
    g_root = slabptr->creg;
    
-   uiInstallRegionHandler (g_root, events, inpbnd_handler, NULL, &g_cookie);
+   if (uiInstallRegionHandler (g_root, events, inpbnd_handler, NULL, &g_cookie) != OK)
+   {
+      g_root = NULL;
+      g_cookie = -1;
+      return;
+   }
    g_pInputBinder->SetContext (context,poll);
    // we need to poll here because SetContext can early exit with polling
    // this is to prevent stuck keys
@@ -80,6 +107,8 @@ void InstallIBHandler (ulong context, ulong events, BOOL poll)
 void RemoveIBHandler ()
 {
    uiRemoveRegionHandler (g_root, g_cookie);
+   g_root = NULL;
+   g_cookie = -1;
 }
 
 
@@ -100,6 +129,7 @@ static BOOL g_on_ground;
 static BOOL g_in_water;
 static BOOL g_climbing;
 static BOOL g_mantling;
+static BOOL g_bCrouchUnmount = TRUE;
 static BOOL g_freelookon;
 
 BOOL  g_joystickActive = FALSE;
@@ -406,7 +436,10 @@ static char *MTurnProc (char *, char *val, BOOL)
    {
       double dval = atof (val);
       double sens = atof (g_pInputBinder->ProcessCmd ("echo $mouse_sensitivity"));
-      headmoveSetRelPosX (dval * sens);
+      if (atof (g_pInputBinder->ProcessCmd ("echo $mouse_sensitivity_use_aspect")) != 0.0)
+         headmoveSetRelPosX (sens / gr_mode_aspect (grd_mode) * dval);
+      else
+         headmoveSetRelPosX (sens * dval);
    }
 
    return NULL;
@@ -425,6 +458,7 @@ static char *MLookProc (char *, char *val, BOOL)
    {
       double dval = atof (val);
       double sens = atof (g_pInputBinder->ProcessCmd ("echo $mouse_sensitivity"));
+      sens *= atof (g_pInputBinder->ProcessCmd ("echo $mouse_sensitivity_y_scale"));
 
       char *inverted = g_pInputBinder->ProcessCmd ("echo $mouse_invert");
       if (atof (inverted) == 0.0)
@@ -543,6 +577,12 @@ static char *TiltRightProc (char *, char *val, BOOL)
 }
 
 
+static BOOL PlayerCanLean ()
+{
+   int mode = GetPlayerMode ();
+   return (mode == kPM_Stand) || (mode == kPM_Crouch) || (mode == kPM_BodyCarry);
+}
+
 static char *LeanLeftProc (char *, char *val, BOOL)
 {
    double dval = atof (val);
@@ -557,8 +597,11 @@ static char *LeanLeftProc (char *, char *val, BOOL)
    GetStates ();
 
    if (dval == 1.0) {
-      if (g_on_ground && !g_in_water) {
+      if (!g_climbing && g_on_ground && !g_in_water) {
          switch (GetPlayerMode ()) {
+            case kPM_BodyCarry:
+               if (!PlayerCanLean ())
+                  break;
             case kPM_Stand:
                PlayerMotionActivate (kMoLeanLeft);
             break;
@@ -566,16 +609,17 @@ static char *LeanLeftProc (char *, char *val, BOOL)
                PlayerMotionActivate (kMoCrouchLeanLeft);
             break;
          }
-            
-         if ((GetPlayerMode () == kPM_Stand) || (GetPlayerMode () == kPM_Crouch))
+
+         if (PlayerCanLean ())
             SetLeaningState (TRUE);
       }
    }
    
    else {
       switch (GetPlayerMode ()) {
-         case kPM_Stand:  
+         case kPM_Stand:
          case kPM_Crouch:
+         case kPM_BodyCarry:
             PlayerMotionActivate (PlayerMotionGetRest ());
          break;
       }
@@ -599,8 +643,11 @@ static char *LeanRightProc (char *, char *val, BOOL)
    GetStates ();
 
    if (dval == 1.0) {
-      if (g_on_ground && !g_in_water) {
+      if (!g_climbing && g_on_ground && !g_in_water) {
          switch (GetPlayerMode ()) {
+            case kPM_BodyCarry:
+               if (!PlayerCanLean ())
+                  break;
             case kPM_Stand:
                PlayerMotionActivate (kMoLeanRight);
             break;
@@ -608,16 +655,17 @@ static char *LeanRightProc (char *, char *val, BOOL)
                PlayerMotionActivate (kMoCrouchLeanRight);
             break;
          }
-            
-         if ((GetPlayerMode () == kPM_Stand) || (GetPlayerMode () == kPM_Crouch))
+
+         if (PlayerCanLean ())
             SetLeaningState (TRUE);
       }
    }
    
    else {
       switch (GetPlayerMode ()) {
-         case kPM_Stand:  
+         case kPM_Stand:
          case kPM_Crouch:
+         case kPM_BodyCarry:
             PlayerMotionActivate (PlayerMotionGetRest ());
          break;
       }
@@ -642,8 +690,11 @@ static char *LeanForwardProc (char *, char *val, BOOL)
    GetStates ();
 
    if (dval == 1.0) {
-      if (g_on_ground && !g_in_water) {
+      if (!g_climbing && g_on_ground && !g_in_water) {
          switch (GetPlayerMode ()) {
+            case kPM_BodyCarry:
+               if (!PlayerCanLean ())
+                  break;
             case kPM_Stand:
                PlayerMotionActivate (kMoLeanForward);
             break;
@@ -651,16 +702,17 @@ static char *LeanForwardProc (char *, char *val, BOOL)
                PlayerMotionActivate (kMoCrouchLeanForward);
             break;
          }
-            
-         if ((GetPlayerMode () == kPM_Stand) || (GetPlayerMode () == kPM_Crouch))
+
+         if (PlayerCanLean ())
             SetLeaningState (TRUE);
       }
    }
    
    else {
       switch (GetPlayerMode ()) {
-         case kPM_Stand:  
+         case kPM_Stand:
          case kPM_Crouch:
+         case kPM_BodyCarry:
             PlayerMotionActivate (PlayerMotionGetRest ());
          break;
       }
@@ -689,7 +741,7 @@ static char *JumpProc (char *, char *val, BOOL)
    else {
       SetJumpState (FALSE);
       if (g_mantling)
-         BreakMantle (PlayerObject ());
+         BreakMantle (PlayerObject (), TRUE);
    }
    return NULL;
 }             
@@ -706,14 +758,23 @@ static char *CrouchProc (char *, char *val, BOOL)
       return NULL;
 
    GetStates ();
-   if (g_on_ground) {
-      if (GetPlayerMode () == kPM_Stand)
+   if (!g_climbing && g_on_ground) {
+      int mode = GetPlayerMode ();
+      if (mode == kPM_Stand || mode == kPM_BodyCarry)
          SetPlayerMode (kPM_Crouch);
-      else if (GetPlayerMode () == kPM_Crouch)
-            SetPlayerMode (kPM_Stand);
+      else if (mode == kPM_Crouch)
+         SetPlayerMode (kPM_Stand);
    }
+   if (g_climbing && g_bCrouchUnmount)
+      BreakClimb (PlayerObject (), FALSE, FALSE);
    return NULL;
-}             
+}
+
+static __declspec(noinline) BOOL PlayerCanCrouch ()
+{
+   int mode = GetPlayerMode ();
+   return (mode == kPM_Stand) || (mode == kPM_BodyCarry);
+}
 
 static char *CrouchHoldProc (char *, char *val, BOOL)
 {
@@ -729,14 +790,16 @@ static char *CrouchHoldProc (char *, char *val, BOOL)
    GetStates ();
    if (dval == 1.0)
    {
-      if (g_on_ground && GetPlayerMode () == kPM_Stand)
+      if (!g_climbing && g_on_ground && PlayerCanCrouch ())
          SetPlayerMode (kPM_Crouch);
    }
    else
    {
-      if (g_on_ground && GetPlayerMode () == kPM_Crouch)
+      if (!g_climbing && g_on_ground && GetPlayerMode () == kPM_Crouch)
          SetPlayerMode (kPM_Stand);
    }
+   if (g_climbing && g_bCrouchUnmount)
+      BreakClimb (PlayerObject (), FALSE, FALSE);
    return NULL;
 }
 
@@ -1049,7 +1112,7 @@ char *GenericBind (char *cmd, char *val, BOOL already_down)
 }
 
 
-static uchar GetCountryCode()
+static int GetCountryCode()
 {
    unsigned short WhichLang;
    WhichLang = PRIMARYLANGID(GetSystemDefaultLangID());
@@ -1075,10 +1138,72 @@ static uchar GetCountryCode()
    }
 }
 
-static void SetCountryKeyboard()
+static int LangIDToCountry(uint lang, int def)
 {
-   int lang = GetCountryCode();
-   config_get_int("kb_country",&lang);
+   switch (PRIMARYLANGID(lang))
+   {
+      case LANG_ENGLISH:
+         switch (SUBLANGID(lang))
+         {
+            case SUBLANG_ENGLISH_US:
+            case SUBLANG_ENGLISH_CAN:
+            case SUBLANG_ENGLISH_JAMAICA:
+            case SUBLANG_ENGLISH_CARIBBEAN:
+            case SUBLANG_ENGLISH_BELIZE:
+            case SUBLANG_ENGLISH_TRINIDAD:
+               return KBC_US;
+            default:
+               return KBC_UK;
+         }
+      case LANG_FRENCH:
+         return (SUBLANGID(lang) == SUBLANG_FRENCH_CANADIAN) ? KBC_CF : KBC_FR;
+      case LANG_GERMAN:
+         return KBC_GR;
+      case LANG_ITALIAN:
+         return KBC_IT;
+      case LANG_SPANISH:
+         return KBC_SP;
+   }
+   return def;
+}
+
+static int GetKeyboardCountry()
+{
+   HKL hkl = GetKeyboardLayout(0);
+   uint layout = HIWORD(hkl);
+   int country;
+
+   if ((country = LangIDToCountry(layout, -1)) >= 0)
+      return country;
+   if ((country = LangIDToCountry(LOWORD(hkl), -1)) >= 0)
+      return country;
+   if (kb_find_layout(layout))
+      return layout;
+   return LangIDToCountry(GetUserDefaultLangID(), KBC_US);
+}
+
+static BOOL GetConfigKeyboardLayout(int *pLayout)
+{
+   char buf[16];
+
+   if (config_get_raw("kb_country", buf, sizeof(buf)) && strlen(buf) == 8)
+   {
+      *pLayout = strtoul(buf, NULL, 16);
+      return TRUE;
+   }
+   return FALSE;
+}
+
+static __declspec(noinline) void SetCountryKeyboard()
+{
+   int lang;
+
+   if (config_is_defined("ext_kb_country_check"))
+      lang = GetKeyboardCountry();
+   else
+      lang = GetCountryCode();
+   if (!GetConfigKeyboardLayout(&lang))
+      config_get_int("kb_country",&lang);
    kb_set_country(lang);
 }
 
@@ -1120,10 +1245,10 @@ void InitIBVars ()
    g_pInputBinder->LoadBndFile ("user.bnd", HK_BRUSH_EDIT, "edit");
 #endif //EDITOR
    // if user.bnd exists, load it, else load the game specific bnd file
-   FILE *pFile = fopen( "user.bnd", "r" );
+   LGFILE *pFile = lg_fopen( "user.bnd", "r" );
    if ( pFile ) {
       //user's local version
-      fclose( pFile );
+      lg_fclose( pFile );
       g_pInputBinder->LoadBndFile ("user.bnd", HK_GAME_MODE, NULL);
       g_pInputBinder->LoadBndFile ("user2.bnd", HK_GAME2_MODE, NULL);
    } else {
@@ -1154,5 +1279,7 @@ void InitIBVars ()
    g_rudderSensitivity = atof (g_pInputBinder->ProcessCmd ("echo $rudder_sensitivity"));
    g_rudderDeadzone = atof (g_pInputBinder->ProcessCmd ("echo $rudder_deadzone"));
 
+
+   g_bCrouchUnmount = atoi (g_pInputBinder->ProcessCmd ("echo $crouch_unmount")) != 0;
 }
 

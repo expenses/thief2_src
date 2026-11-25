@@ -3,11 +3,13 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/framewrk/gamescrn.cpp,v 1.5 2000/02/19 13:16:17 toml Exp $
 #include <gamescrn.h>
 #include <scrnmode.h>
 #include <family.h>
+#include <dev2d.h>
+
+EXTERN grs_mode_info g_DesktopModeInfo;
 #include <memall.h>
 #include <dbmem.h>   // must be last header! 
 
@@ -32,10 +34,16 @@ static tScrnConstraintFunc constrain = NULL;
 
 const sScrnMode* SetGameScreenMode(const sScrnMode* mode)
 {
-   ScrnModeCopy(&gGameScrnMode,mode,mode->valid_fields); 
-   ScrnModeValidate(&gGameScrnMode); 
+   sScrnMode* target = ScrnModeCopy(&gGameScrnMode,mode,mode->valid_fields); 
+   ScrnModeValidate(target); 
    if (constrain)
-      constrain(&gGameScrnMode); 
+      constrain(target); 
+
+   gGameScrnMode.flags |= kScrnModePersistent;
+   g_DesktopModeInfo.w = gGameScrnMode.w;
+   g_DesktopModeInfo.h = gGameScrnMode.h;
+   g_DesktopModeInfo.bitDepth = gGameScrnMode.bitdepth;
+   g_DesktopModeInfo.flags = gGameScrnMode.flags;
 
    family_reload_water(); 
    return &gGameScrnMode; 

@@ -64,7 +64,7 @@ STDMETHODIMP_(void) cStdAlloc::Free(void * pv)
 
 STDMETHODIMP_(ULONG) cStdAlloc::GetSize(void * pv)
 {
-    return HeapSize(m_hHeap, 0, pv);
+    return pv ? HeapSize(m_hHeap, 0, pv) : 0;
 }
 
 ///////////////////////////////////////

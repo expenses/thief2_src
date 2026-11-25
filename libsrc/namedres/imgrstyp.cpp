@@ -11,13 +11,27 @@ struct sExtMap
 	eImgKind kind;
 };
 
-static sExtMap extMaps[] =
+sExtMap extMaps[] =
+{
+  { ".dds", kImgDDS },
+  { ".png", kImgPNG },
+  { ".tga", kImgTGA },
+  { ".bmp", kImgBMP },
+  { ".pcx", kImgPCX },
+  { ".gif", kImgGIF },
+  { ".cel", kImgCEL },
+  { NULL }
+};
+
+sExtMap extMapsLegacy[] =
 {
   { ".pcx", kImgPCX },
   { ".tga", kImgTGA },
   { ".cel", kImgCEL },
   { ".gif", kImgGIF },
   { ".bmp", kImgBMP },
+  { ".png", kImgPNG },
+  { ".dds", kImgDDS },
   { NULL }
 };
 
@@ -65,7 +79,7 @@ const char *STDMETHODCALLTYPE cImageResourceType::GetName()
 
 void STDMETHODCALLTYPE cImageResourceType::EnumerateExts(tResEnumExtsCallback callback, void *pClientData)
 {
-	for (sExtMap* p = extMaps; p->ext; ++p)
+	for (sExtMap* p = g_bImageTypePrio ? extMaps : extMapsLegacy; p->ext; ++p)
 		callback(p->ext, this, pClientData);
 }
 
@@ -80,15 +94,11 @@ BOOL STDMETHODCALLTYPE cImageResourceType::IsLegalExt(const char *pExt)
 
 IRes *STDMETHODCALLTYPE cImageResourceType::CreateRes(IStore *pStore, const char *pName, const char *pExt, IResMemOverride **ppResMem)
 {
-	eImgKind kind;
 	for (sExtMap* p = extMaps; p->ext; ++p)
 		if (stricmp(pExt, p->ext) == 0)
-		{
-			kind = p->kind;
-			break;
-		}
+			return new cImageResource(pStore, pName, this, p->kind);
 
-	return new cImageResource(pStore, pName, this, kind);
+	return NULL;
 }
 
 EXTERN IResType *MakeImageResourceType()

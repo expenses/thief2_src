@@ -3,8 +3,8 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkdebrf.cpp,v 1.22 2000/03/23 21:33:06 adurant Exp $
+#include <windows.h>
 #include <appagg.h>
 #include <drkdebrf.h>
 
@@ -20,6 +20,9 @@
 #include <resapi.h>
 #include <respaths.h>
 #include <fonrstyp.h>
+#include <palrstyp.h>
+#include <imgdds.h>
+#include <panlmode.h>
 
 #include <string.h>
 #include <str.h>
@@ -35,6 +38,8 @@
 #include <playrobj.h>
 #include <buttpanl.h>
 #include <guistyle.h>
+#include <keydefs.h>
+#include <metasnd.h>
 #include <uigame.h>
 #include <drkgoalr.h>
 #include <drkgoalt.h>
@@ -62,6 +67,9 @@
 #include <drksave.h>
 
 #include <btffact.h>
+#include <thrdtool.h>
+#include <appsfx.h>
+#include <drkldout.h>
 
 
 //
@@ -338,11 +346,14 @@ void cObjectivesBase::RedrawDisplay()
 
          // Now draw the icon 
          IImageSource* icon = GoalStatus(state); 
-         grs_bitmap* bm = (grs_bitmap*)icon->Lock(); 
-         int icon_h = bm->h + kTextIconAlign; 
-         gr_bitmap(bm,0,y+(gr_string_height("X") - icon_h)/2); 
+         if (icon)
+         {
+            grs_bitmap* bm = (grs_bitmap*)icon->Lock(); 
+            int icon_h = bm->h + kTextIconAlign; 
+            gr_bitmap(bm,0,y+(gr_string_height("X") - icon_h)/2); 
 
-         icon->Unlock(); 
+            icon->Unlock(); 
+         }
          SafeRelease(icon); 
 
          y += h; 
@@ -431,11 +442,11 @@ void cObjectivesBase::RedrawDisplay()
                   break;
                case 'c': have_cr=FALSE; break;
                case 'b':
-                  sprintf(buf,"%s",FetchUIString(panel_name,val?"true":"false"));
+                  sprintf(buf,"%s",(const char*)FetchUIString(panel_name,val?"true":"false"));
                   no_sprint=TRUE;
                   break;
                case 'q':
-                  sprintf(buf,"%s",FetchUIString(panel_name,val?"some":"none"));
+                  sprintf(buf,"%s",(const char*)FetchUIString(panel_name,val?"some":"none"));
                   no_sprint=TRUE;
                   break;
                case 't':
@@ -445,11 +456,11 @@ void cObjectivesBase::RedrawDisplay()
                      int h=m/60;
                      buf[0]='\0';
                      if (h)
-                        sprintf(buf+strlen(buf),"%d %s ",h,FetchUIString(panel_name,h!=1?"hours":"hour"));
+                        sprintf(buf+strlen(buf),"%d %s ",h,(const char*)FetchUIString(panel_name,h!=1?"hours":"hour"));
                      if (m)
-                        sprintf(buf+strlen(buf),"%d %s ",m%60,FetchUIString(panel_name,m!=1?"minutes":"minute"));
+                        sprintf(buf+strlen(buf),"%d %s ",m%60,(const char*)FetchUIString(panel_name,m!=1?"minutes":"minute"));
                      if (s)
-                        sprintf(buf+strlen(buf),"%d %s",s%60,FetchUIString(panel_name,s!=1?"seconds":"second"));
+                        sprintf(buf+strlen(buf),"%d %s",s%60,(const char*)FetchUIString(panel_name,s!=1?"seconds":"second"));
                      no_sprint=TRUE;
                   }
                   break;
@@ -743,6 +754,7 @@ public:
 
 protected:
    void OnButtonList(ushort action, int button);
+   BOOL OnKey(uiEvent* ev);
 
 
 };
@@ -765,6 +777,25 @@ sDarkPanelDesc cObjectives::vars =
    cObjectives::kNumButts, 
    objectives_button_names,
 }; 
+
+BOOL cObjectives::OnKey(uiEvent* ev)
+{
+   short code = ((uiCookedKeyEvent*)ev)->code; 
+   if (code & KB_FLAG_DOWN)
+   {
+      switch (code & ~KB_FLAG_DOWN)
+      {
+         case KEY_SPACE:
+            OnButtonList(BUTTONGADG_LCLICK, kQuit); 
+            return TRUE; 
+         case KEY_ENTER:
+            metaSndPlayGUICallback(StyleSoundSelect); 
+            OnButtonList(BUTTONGADG_LCLICK, kMap); 
+            return TRUE; 
+      }
+   }
+   return FALSE; 
+}
 
 void cObjectives::OnButtonList(ushort action, int button)
 {
@@ -812,6 +843,45 @@ const sLoopInstantiator* DescribeObjectivesMode(void)
 //
 
 class cLoading;
+
+class cLoadingRefreshTimer : public cWorkerThread
+{
+public:
+   cLoadingRefreshTimer()
+    : m_bRefresh(TRUE), m_bQuit(FALSE)
+   {
+      m_bThreadedMixer = config_is_defined("load_with_threaded_mixer");
+      if (m_bThreadedMixer)
+         SFX_SetLoadingMixerTimeout(TRUE);
+   }
+
+   DWORD ThreadProc()
+   {
+      while (!m_bQuit)
+      {
+         Sleep(33);
+         if (m_bQuit)
+            break;
+         m_bRefresh = TRUE;
+         do
+            Sleep(5);
+         while (m_bRefresh);
+      }
+      return 0;
+   }
+
+   void Finish()
+   {
+      m_bRefresh = FALSE;
+      m_bQuit = TRUE;
+      if (m_bThreadedMixer)
+         SFX_SetLoadingMixerTimeout(FALSE);
+   }
+
+   volatile BOOL m_bRefresh;
+   volatile BOOL m_bQuit;
+   BOOL m_bThreadedMixer;
+};
 static cLoading* gpLoading = NULL; 
 
 class cLoading : public cObjectivesBase
@@ -920,8 +990,8 @@ public:
 
       // update coarse dial 
       {
-         int frame = mFileCur*kFineDialFrames/mFileTotal; 
-         int oldframe = old*kFineDialFrames/mFileTotal;
+         int frame = (int)((unsigned __int64)(unsigned)mFileCur*kFineDialFrames/(unsigned)mFileTotal); 
+         int oldframe = (int)((unsigned __int64)(unsigned)old*kFineDialFrames/(unsigned)mFileTotal);
          if (frame != oldframe)
          {
             DrawDialImage(kCoarseDial,frame); 
@@ -930,6 +1000,17 @@ public:
 
       // pump events
       pGameShell->PumpEvents(kPumpAll);             
+   }
+
+   void QueueDialUpdate(int bytes)
+   {
+      mPendingBytes += bytes;
+      if (mPendingBytes >= mDialRate && mpRefreshTimer->m_bRefresh)
+      {
+         UpdateDials(mPendingBytes);
+         mPendingBytes = 0;
+         mpRefreshTimer->m_bRefresh = FALSE;
+      }
    }
 
 
@@ -949,13 +1030,13 @@ public:
 
       STDMETHOD_(long,Read)(char* buf, int buflen)
       {
-         mpUs->UpdateDials(buflen); 
+         mpUs->QueueDialUpdate(buflen); 
          return cTagFileProxy::Read(buf,buflen); 
       }
 
       STDMETHOD_(long,Move)(char* buf, int buflen)
       {
-         mpUs->UpdateDials(buflen); 
+         mpUs->QueueDialUpdate(buflen); 
          return cTagFileProxy::Move(buf,buflen); 
       }
 
@@ -1000,10 +1081,27 @@ protected:
    BOOL mStateLocked; //sigh.  If TRUE, kGoOn cannot use NextState. 
                       //set false on every frame.  Prevents kGoOn button
                       //from changing state while frame locked.
+   int mPendingBytes;
+   cLoadingRefreshTimer *mpRefreshTimer;
 
    void InitUI()
    {
       cObjectivesBase::InitUI(); 
+
+      AutoAppIPtr(ResMan);
+
+      const char* pal = NULL;
+      if (g_bForce32BitTextures && mpPanelMode && mpPanelMode->Describe())
+         pal = mpPanelMode->Describe()->pal;
+
+      uchar* pSavedPal = g_pResImagePal;
+      IRes* pPalRes = NULL;
+      if (pal && *pal)
+      {
+         pPalRes = pResMan->Bind(pal,RESTYPE_PALETTE,NULL,NULL);
+         if (pPalRes)
+            g_pResImagePal = (uchar*)pPalRes->Lock();
+      }
 
        for (int i = 0; i < kNumDials; i++)
          for(int j = 0; j < kNumDialImages; j++)
@@ -1012,12 +1110,24 @@ protected:
             sprintf(buf,"load%c_%d",'A'+i,j+1);
             ConfigSpew("dial_spew",("Binding %s\n",buf)); 
             mpDialImages[i][j] = FetchUIImage(buf,mResPath+"\\Dials"); 
+            if (g_bForce32BitTextures && g_pResImagePal && mpDialImages[i][j])
+            {
+               mpDialImages[i][j]->Lock();
+               mpDialImages[i][j]->Unlock();
+            }
          }
        if (mFileTotal <= 0)
           mFileTotal = 1;  // make sure this is not zero 
 
        mDialRate = kFineDialRate; 
        config_get_int("progress_dial_rate",&mDialRate); 
+
+      g_pResImagePal = pSavedPal;
+      if (pPalRes)
+      {
+         pPalRes->Unlock();
+         pPalRes->Release();
+      }
    }
 
    void TermUI()
@@ -1035,7 +1145,7 @@ protected:
    {
       GUIcompose c; 
 
-      if (image >= kNumDialImages)
+      if ((unsigned)image >= kNumDialImages)
          image = kNumDialImages - 1; 
       Rect& area = mRects[dial]; 
       IDataSource* img = mpDialImages[dial-kFirstDial][image]; 
@@ -1147,6 +1257,10 @@ protected:
                   // Load the mission, then go to next state
                   mFileCur = 1; // reset dial state 
                   mFileTotal = 1; // no dividing by zero 
+                  mPendingBytes = 0;
+
+                  mpRefreshTimer = new cLoadingRefreshTimer;
+                  mpRefreshTimer->Create();
 
                   // Set up the file factory 
                   cLoadingFileFactory fact(this); 
@@ -1155,7 +1269,13 @@ protected:
                   // load the file 
                   cLoadingFile* file = new cLoadingFile(mpMissionFile,this); 
                   DoFileLoad(file); 
+
+                  mpRefreshTimer->Finish();
+
                   DrawDialImage(kCoarseDial,kNumDialImages-1); 
+
+                  mpRefreshTimer->WaitForClose();
+                  delete mpRefreshTimer;
 
                   uiShowMouse(NULL); 
                   dbSetFileFactory(NULL); 
@@ -1247,6 +1367,7 @@ class cLoadingSaveGame: public cLoading
 
    void DoFileLoad(ITagFile* file)
    {
+      LoadoutDestroySuspendedContainers();
       HRESULT retval = DarkLoadGame(file); 
       if (FAILED(retval))  
       {

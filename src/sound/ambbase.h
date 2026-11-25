@@ -15,7 +15,7 @@
 
 ///////////////
 // constants and flags
-#define MAX_AMB_OBJS          (256)
+#define MAX_AMB_OBJS          (1024)
 
 // static flags
 #define AMBFLG_S_ENVIRON      (1<<0)  // this is environmental

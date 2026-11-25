@@ -107,3 +107,87 @@ ocloop_start:
    } while (--h);
 }
 
+
+void flat16_flat32_opaque_ubitmap (grs_bitmap *bm, int x, int y)
+{
+   int w, h, srow, drow, i;
+   uint *src, *s;
+   ushort *dst, *d;
+
+   w = bm->w;
+   h = bm->h;
+   if ((w<=0)||(h<=0)) {
+      Warning(("flat16_flat32_opaque_ubitmap() bitmap has w<=0 or h<=0!\n"));
+      return;
+   }
+
+   srow = bm->row;
+   src = (uint *)bm->bits;
+   drow = grd_bm.row;
+   dst = (ushort *)(grd_bm.bits + drow*y + 2*x);
+
+   do {
+      s = src;
+      d = dst;
+      i = w;
+      do {
+         uint c = *s++;
+         *d++ = GR_8888_TO_565(c);
+      } while (--i);
+      src = (uint *)(((uchar *)src)+srow);
+      dst = (ushort *)(((uchar *)dst)+drow);
+   } while (--h);
+}
+
+void flat16_flat32_trans_ubitmap (grs_bitmap *bm, int x, int y)
+{
+   int w, h, srow, drow, i;
+   ushort fmt;
+   uint *src, *s;
+   ushort *dst, *d;
+
+   w = bm->w;
+   h = bm->h;
+   if ((w<=0)||(h<=0)) {
+      Warning(("flat16_flat32_trans_ubitmap() bitmap has w<=0 or h<=0!\n"));
+      return;
+   }
+
+   srow = bm->row;
+   src = (uint *)bm->bits;
+   drow = grd_bm.row;
+   dst = (ushort *)(grd_bm.bits + drow*y + 2*x);
+   fmt = bm->flags & BMF_RGB_MASK;
+
+   if ((fmt != BMF_RGB_8888) && (fmt != BMF_RGB_INDEX)) {
+      do {
+         s = src;
+         d = dst;
+         i = w;
+         do {
+            ushort c = GR_8888_TO_565(*s);
+            s++;
+            if (grd_chroma_key != c)
+               *d = c;
+            d++;
+         } while (--i);
+         src = (uint *)(((uchar *)src)+srow);
+         dst = (ushort *)(((uchar *)dst)+drow);
+      } while (--h);
+   } else {
+      do {
+         s = src;
+         d = dst;
+         i = w;
+         do {
+            uint c = *s;
+            s++;
+            if (c & GR_8888_ALPHA_MASK)
+               *d = GR_8888_TO_565(c);
+            d++;
+         } while (--i);
+         src = (uint *)(((uchar *)src)+srow);
+         dst = (ushort *)(((uchar *)dst)+drow);
+      } while (--h);
+   }
+}

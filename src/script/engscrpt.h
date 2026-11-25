@@ -67,6 +67,52 @@ DECLARE_SCRIPT_SERVICE(Debug, 0xd7)
                        const string ref = NULL_STRING) PURE;
 
    STDMETHOD (Break)() PURE;
+
+   STDMETHOD (Log)(const string ref,
+                   const string ref = NULL_STRING,
+                   const string ref = NULL_STRING,
+                   const string ref = NULL_STRING,
+                   const string ref = NULL_STRING,
+                   const string ref = NULL_STRING,
+                   const string ref = NULL_STRING,
+                   const string ref = NULL_STRING) PURE;
+};
+
+///////////////////////////////////////
+//
+// Engine configuration, display, fog, weather and raycasts
+//
+
+DECLARE_SCRIPT_SERVICE(Engine, 0x229)
+{
+   STDMETHOD_(BOOL, ConfigIsDefined)(const char *name) PURE;
+   STDMETHOD_(BOOL, ConfigGetInt)(const char *name, int ref value) PURE;
+   STDMETHOD_(BOOL, ConfigGetFloat)(const char *name, float ref value) PURE;
+   STDMETHOD_(BOOL, ConfigGetRaw)(const char *name, string ref value) PURE;
+   STDMETHOD_(float, BindingGetFloat)(const char *name) PURE;
+   STDMETHOD_(BOOL, FindFileInPath)(const char *path_config_var, const char *filename, string ref fullname) PURE;
+   STDMETHOD_(BOOL, IsRunningDX6)() PURE;
+   STDMETHOD_(void, GetCanvasSize)(int ref width, int ref height) PURE;
+   STDMETHOD_(float, GetAspectRatio)() PURE;
+   STDMETHOD_(void, GetFog)(int ref r, int ref g, int ref b, float ref dist) PURE;
+   STDMETHOD_(void, SetFog)(int r, int g, int b, float dist) PURE;
+   STDMETHOD_(void, GetFogZone)(int iZone, int ref r, int ref g, int ref b, float ref dist) PURE;
+   STDMETHOD_(void, SetFogZone)(int iZone, int r, int g, int b, float dist) PURE;
+   STDMETHOD_(void, GetWeather)(int ref precip_type, float ref precip_freq, float ref precip_speed,
+                                float ref vis_dist, float ref rend_radius, float ref alpha, float ref brightness,
+                                float ref snow_jitter, float ref rain_len, float ref splash_freq,
+                                float ref splash_radius, float ref splash_height, float ref splash_duration,
+                                string ref texture, vector ref wind) PURE;
+   STDMETHOD_(void, SetWeather)(int precip_type, float precip_freq, float precip_speed,
+                                float vis_dist, float rend_radius, float alpha, float brightness,
+                                float snow_jitter, float rain_len, float splash_freq,
+                                float splash_radius, float splash_height, float splash_duration,
+                                const char *texture, const vector ref wind) PURE;
+   STDMETHOD_(BOOL, PortalRaycast)(const vector ref from, const vector ref to, vector ref hit_location) PURE;
+   STDMETHOD_(int, ObjRaycast)(const vector ref from, const vector ref to, vector ref hit_location,
+                               object ref hit_object, int ShortestOnly, int flags,
+                               object ignore1, object ignore2) PURE;
+   STDMETHOD_(void, SetEnvMapZone)(int iZone, const char *texname) PURE;
 };
 
 ///////////////////////////////////////////////////////////////////////////////

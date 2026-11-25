@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aibassns.cpp,v 1.95 2000/02/28 11:30:48 toml Exp $
 //
@@ -35,6 +34,9 @@
 #include <psndinfo.h>
 #include <relation.h>
 #include <rendprop.h>
+#include <lbalpha.h>
+#include <prcniter.h>
+#include <simtime.h>
 #include <sdesbase.h>
 #include <sdesc.h>
 #include <objedit.h>
@@ -73,6 +75,9 @@
 #include <objslit.h>
 
 // Must be last header
+#include <objremap.h>
+#include <ghosttyp.h>
+#include <ghostlst.h>
 #include <dbmem.h>
 
 #define ClearVision(pAwareness) { pSense->flags &= ~(kAIAF_Seen | kAIAF_HaveLOS);  }
@@ -707,6 +712,11 @@ STDMETHODIMP_(BOOL) cAISenses::Load(ITagFile * pTagFile)
       {
          pSound = new sAIQueuedSound;
          AITagMove(pTagFile, pSound);
+         if (pSound->info.SrcObject != -1)
+            pSound->info.SrcObject = ObjRemapOnLoad(pSound->info.SrcObject);
+         pSound->info.Object = ObjRemapOnLoad(pSound->info.Object);
+         pSound->info.ActiveObject = ObjRemapOnLoad(pSound->info.ActiveObject);
+         pSound->info.SchemaID = ObjRemapOnLoad(pSound->info.SchemaID);
          m_pObjectSounds->Insert(pSound);
       }
 
@@ -1425,13 +1435,20 @@ int cAISenses::GetVisibility(const sVisionArgs & args, const sAIVisionCone * pCo
       visibilityToViewer = visibilityToViewer * ((float)pCone->acuity / 100.0);
 
       // Attempt to factor in sneaky corner leaning
-      if (args.obj == PlayerObject() && IsLeaning())  //! @TODO: multiplayer
+      if (IsAPlayer(args.obj))
       {
-         // If we can see the players head, but not body, the player gets the bonus
-         if (!AISightCast((Location *)&args.fromLoc, (Location *)args.pTargetLoc))
+         sGhostRemote *pRemote = NULL;
+         if (args.obj != PlayerObject())
+            pRemote = GhostGetRemote(args.obj);
+         if ((args.obj == PlayerObject() && IsLeaning())
+             || (pRemote && (pRemote->info.last.pos.mode == kGhostModeLeanLeft || pRemote->info.last.pos.mode == kGhostModeLeanRight)))
          {
-            visibilityToViewer = visibilityToViewer * pVisCtrl->cornerLeanMod;
-            AIWatchRaw(Sight,GetID()," [corner bonus] ");
+            // If we can see the players head, but not body, the player gets the bonus
+            if (!AISightCast((Location *)&args.fromLoc, (Location *)args.pTargetLoc))
+            {
+               visibilityToViewer = visibilityToViewer * pVisCtrl->cornerLeanMod;
+               AIWatchRaw(Sight,GetID()," [corner bonus] ");
+            }
          }
       }
 
@@ -2312,6 +2329,11 @@ void AIUpdateVisibility(ObjID objId)
          visibility.lighting += selflitval;
       }
 
+      if (pVisibility)
+         visibility.lightingHistory = pVisibility->lightingHistory;
+      else
+         visibility.lightingHistory = (visibility.lighting << 16) | 1;
+
       //
       // Calculate movement rating
       //
@@ -2341,15 +2363,24 @@ void AIUpdateVisibility(ObjID objId)
          visibility.exposure = 0;
 
       //!@TODO: multiplayer: maintain crouch state for networked players (mtr).
-      if (objId==PlayerObject())
+      if (IsAPlayer(objId))
       {
-         switch (PlayerMotionGetActive())
+         if (objId==PlayerObject())
          {
-            case kMoCrouch:
-            case kMoCrawlLeft:
-            case kMoCrawlRight:
+            switch (PlayerMotionGetActive())
+            {
+               case kMoCrouch:
+               case kMoCrawlLeft:
+               case kMoCrawlRight:
+                  visibility.exposure += pVisCtrl->crouchMod;
+                  break;
+            }
+         }
+         else
+         {
+            sGhostRemote *pGhost = GhostGetRemote(objId);
+            if (pGhost && pGhost->info.last.pos.mode == kGhostModeCrouch)
                visibility.exposure += pVisCtrl->crouchMod;
-               break;
          }
       }
 
@@ -2370,6 +2401,93 @@ void AIUpdateVisibility(ObjID objId)
 
       g_pAIVisibilityProperty->Set(objId, &visibility);
    }
+}
+
+///////////////////////////////////////
+
+void AIUpdateLightBasedAlpha()
+{
+   ulong time = AIGetTime();
+   int step = (int)(((__int64)(GetSimFrameTime() * 100) << 16) / 1000);
+   if (!step)
+      step = 1;
+
+   cConcreteIter iter(g_pLightBasedAlphaProp);
+   ObjID obj;
+
+   iter.Start();
+   while (iter.Next(&obj))
+   {
+      cLightBasedAlpha * pLBA;
+      g_pLightBasedAlphaProp->Get(obj, &pLBA);
+      if (pLBA->active != TRUE)
+         continue;
+
+      int range = pLBA->maxLight - pLBA->minLight;
+      if (range <= 0)
+         continue;
+
+      sAIVisibilityControl * pVisCtrl = AIGetVisCtrl(obj);
+      if (!pVisCtrl)
+         continue;
+
+      BOOL bPlayer = IsAPlayer(obj);
+      sAIVisibility * pVisibility = NULL;
+      if (!bPlayer)
+      {
+         g_pAIVisibilityProperty->Get(obj, &pVisibility);
+         if (pVisibility)
+         {
+            if ((int)(time - pVisibility->updateTime) > kVisibilityUpdateRate)
+            {
+               pVisibility->lighting = cAISenses::CalculateLightRating(obj, pVisCtrl);
+               pVisibility->updateTime = time;
+            }
+         }
+         else
+         {
+            sAIVisibility visibility;
+            memset(&visibility, 0, sizeof(visibility));
+            pVisibility = &visibility;
+            pVisibility->lighting = cAISenses::CalculateLightRating(obj, pVisCtrl);
+            pVisibility->lightingHistory = (pVisibility->lighting << 16) | 1;
+            pVisibility->updateTime = time;
+            // stagger the refresh of objects seen for the first time
+            pVisibility->updateTime += (obj * 15) % kVisibilityUpdateRate;
+         }
+      }
+      else
+      {
+         AIUpdateVisibility(obj);
+         g_pAIVisibilityProperty->Get(obj, &pVisibility);
+      }
+
+      int target = pVisibility->lighting << 16;
+      if (pVisibility->lightingHistory == target)
+         continue;
+      if (pVisibility->lightingHistory < target)
+      {
+         pVisibility->lightingHistory += step;
+         if (pVisibility->lightingHistory > target)
+            pVisibility->lightingHistory = target;
+      }
+      else
+      {
+         pVisibility->lightingHistory -= step;
+         if (pVisibility->lightingHistory < target)
+            pVisibility->lightingHistory = target;
+      }
+
+      int light = (short)(pVisibility->lightingHistory >> 16);
+      if (light < pLBA->minLight)
+         light = pLBA->minLight;
+      else if (light > pLBA->maxLight)
+         light = pLBA->maxLight;
+      float t = (float)(light - pLBA->minLight) / range;
+      gAlphaRenderProp->Set(obj, t * (pLBA->maxAlpha - pLBA->minAlpha) + pLBA->minAlpha);
+      g_pAIVisibilityProperty->Set(obj, pVisibility);
+   }
+   iter.Stop();
 }
 
 ///////////////////////////////////////////////////////////////////////////////

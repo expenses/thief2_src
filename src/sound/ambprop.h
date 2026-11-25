@@ -26,5 +26,6 @@ DECLARE_PROPERTY_INTERFACE(IAmbientSoundProperty)
 #define PROP_AMBIENTSOUND_NAME "AmbientHacked"
 
 EXTERN BOOL AmbSoundPropInit(void);
+EXTERN void AmbSoundPropClearDark1Music(void);
 
 #endif  // __AMBPROP_H

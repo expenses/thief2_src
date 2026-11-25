@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aicnvman.cpp,v 1.7 1998/11/18 10:41:43 JON Exp $
 //
@@ -26,6 +25,7 @@
 #include <aiprconv.h>
 #include <aitagtyp.h>
 
+#include <objremap.h>
 #include <dbmem.h>
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -211,7 +211,7 @@ STDMETHODIMP_(void) cAIConversationManager::NotifyConversationEnd(ObjID conversa
    cConversationListenerNode *pListenerNode;
 
    pConversationNode = m_convList.GetFirst();
-   while ((pConversationNode != NULL) && !found)
+   while (pConversationNode != NULL)
    {
       if (conversationID == pConversationNode->item->GetConversationID())
       {
@@ -219,6 +219,7 @@ STDMETHODIMP_(void) cAIConversationManager::NotifyConversationEnd(ObjID conversa
          SafeRelease(pConversationNode->item);
          delete pConversationNode;
          found = TRUE;
+         break;
       }
       pConversationNode = pConversationNode->GetNext();
    }
@@ -333,6 +334,7 @@ STDMETHODIMP_(void) cAIConversationManager::Load(ITagFile *pTagFile)
    for (int i = 0; i < nConversations; i++)
    {
       AITagMove(pTagFile, &convObj);
+      convObj = ObjRemapOnLoad(convObj);
       // If this conversation object does not already have a conversation going,
       // start one.  (Note that the save file may include the same conversation obj
       // multiple times).

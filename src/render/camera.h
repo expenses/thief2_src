@@ -33,6 +33,7 @@ typedef struct Camera
    mxs_angvec  ang;
    mxs_angvec  ang_off;    // head offset from ang
    ObjID       objid;      // 0 for using vector/angle, not 0 for following object
+   float       unknown0;
 } Camera;
 
 EXTERN Camera* CameraInit(mxs_vector *pos, mxs_angvec *ang, ObjID objid);

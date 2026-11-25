@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/motion/puppet.cpp,v 1.12 1998/07/27 13:12:21 CCAROLLO Exp $
 
 #include <puppet.h>
@@ -81,6 +80,18 @@ cPuppet::cPuppet(const cPuppet& )
    m_pMCoord = MotSysCreateMotionCoordinator();
    m_pMnvrRequest=NULL;
    SetOwner(OBJ_NULL);
+}
+
+cPuppet& cPuppet::operator=(const cPuppet& )
+{
+   if(m_pMCoord)
+      delete m_pMCoord;
+   if(m_pMnvrRequest)
+      delete m_pMnvrRequest;
+   m_pMCoord = MotSysCreateMotionCoordinator();
+   m_pMnvrRequest=NULL;
+   ResetMotor();
+   return *this;
 }
 
 cPuppet::~cPuppet()

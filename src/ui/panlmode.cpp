@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/ui/panlmode.cpp,v 1.23 1998/11/10 23:53:36 mahk Exp $
 
 #include <loopapi.h>
@@ -142,6 +141,9 @@ void cPanelLoopClient::DrawImage(ePanelModeImage which, BOOL center)
       int x = 0, y = 0;
       grs_bitmap* bm = (grs_bitmap*)image->Lock(); 
 
+      if (which == kPanelBG && bm && (bm->flags & BMF_TRANS))
+         bm->flags &= ~BMF_TRANS;
+
       if (center)
       {
          x = (grd_canvas->bm.w - bm->w)/2;
@@ -213,13 +215,20 @@ STDMETHODIMP_(eLoopMessageResult) cPanelLoopClient::ReceiveMessage(eLoopMessage 
 
          
        
+         BOOL inFrame = _in_frame;
+         if (!inFrame)
+            ScrnStartFrame();
+         ScrnLockDrawCanvas();
 #ifdef GRABBG_WORKS_IN_HARDWARE  
          if (desc->flags & kPanelClearScreen)
 #endif 
-            gr_clear(0); 
+            gd_clear_alpha(0, 255); 
 
          DrawImage(kPanelBG, desc->flags & kPanelCenterBG);
          DrawImage(kPanelFG, desc->flags & kPanelCenterFG);
+         ScrnUnlockDrawCanvas();
+         if (!inFrame)
+            ScrnEndFrame();
       }
       break; 
 
@@ -404,7 +413,7 @@ cPanelMode::~cPanelMode()
    CleanupLoopMode(); 
    for (int i = 0; i < kNumPanelImages; i++)
       SafeRelease(mImages[i]); 
-   delete mInst.init; 
+   delete [] mInst.init; 
 }
 
 STDMETHODIMP cPanelMode::SetImage(ePanelModeImage which, IImageSource* image)
@@ -465,7 +474,7 @@ STDMETHODIMP cPanelMode::SetParams(sLoopModeInitParmList parms)
          }
    }
 
-   delete mInst.init; 
+   delete [] mInst.init; 
 
    // Now build the actual parameter list 
    sLoopModeInitParm* init = new sLoopModeInitParm[nparms+ndefaults+1]; 
@@ -583,7 +592,7 @@ static void panel_gui_clear(GUIcompose* c, Rect* r)
       SafeRelease(img); 
    }
    else
-      gr_clear(0);
+      gd_clear_alpha(0, 255);
    grd_gc.clip = _clip;
 }
 

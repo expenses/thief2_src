@@ -28,6 +28,8 @@ public:
         m_pSecondarySurface(0),
         m_pPalette(pPalette),
         m_Flags(0),
+        m_bFlip(FALSE),
+        m_nBackBuffers(0),
         cWinDisplayModeOperations(pDisplayDevice)
 
     {
@@ -68,7 +70,7 @@ public:
                      IDirectDrawSurface4 ** ppSecondarySurface);
 
     ///////////////////////////////
-    void RestoreSurfaces()
+    virtual void RestoreSurfaces()
     {
         if (m_pPrimarySurface->IsLost())
             m_pPrimarySurface->Restore();
@@ -134,6 +136,7 @@ protected:
     DDSURFACEDESC2       m_SecondaryDesc;
     int                 m_Flags;
     BOOL                m_bFlip;
+    int                 m_nBackBuffers;
 
     enum eFlags
     {
@@ -164,6 +167,7 @@ public:
     virtual BOOL StartMode(const sGrModeInfo &, int flags, sGrModeCap * pReturnModeInfo);
     virtual BOOL OnTaskSwitch(BOOL bActive);
     virtual BOOL DoStatVTrace();
+    virtual BOOL DoStatHTrace();
     virtual BOOL DoPageFlip();
     virtual BOOL DoLock(sGrModeCap *);
     virtual BOOL DoUnlock();
@@ -213,8 +217,11 @@ class cOffVideoDDModeOps : public cDDModeOpsBase
 {
 public:
     cOffVideoDDModeOps(cWinDisplayDevice * pDisplayDevice, cDDProvider * pOuter, LPDIRECTDRAWPALETTE pPalette)
-      : cDDModeOpsBase(pDisplayDevice, pOuter, pPalette)
+      : cDDModeOpsBase(pDisplayDevice, pOuter, pPalette),
+        m_bFlipOnFlush(FALSE),
+        m_bLocked(FALSE)
     {
+        m_nBackBuffers = 1;
     }
 
     virtual BOOL StartMode(const sGrModeInfo &, int flags, sGrModeCap * pReturnModeInfo);
@@ -222,8 +229,101 @@ public:
     virtual void DoFlushRect(int x0, int y0, int x1, int y1);
     virtual BOOL DoLock(sGrModeCap *);
     virtual BOOL DoUnlock();
+    virtual BOOL DoSetFlip(int bFlip);
+
+private:
+    BOOL                m_bFlipOnFlush;
+    BOOL                m_bLocked;
 };
 
 ///////////////////////////////////////////////////////////////////////////////
+
+///////////////////////////////////////////////////////////////////////////////
+//
+// CLASS: cFixedDDModeOps
+//
+
+struct IDirect3D3;
+struct IDirect3DDevice3;
+struct IDirect3DViewport3;
+struct IDirect3DTexture2;
+F_DECLARE_INTERFACE(IGameShell);
+
+class cFixedDDModeOps : public cDDModeOpsBase
+{
+public:
+    cFixedDDModeOps(cWinDisplayDevice * pDisplayDevice, cDDProvider * pOuter, LPDIRECTDRAWPALETTE pPalette,
+                    const sGrModeInfo & desktopMode, int nScaleMode, BOOL bPersistent)
+      : cDDModeOpsBase(pDisplayDevice, pOuter, pPalette),
+        m_pScaleSurface(NULL),
+        m_pOverlaySurface(NULL),
+        m_bOwnSecondary(FALSE),
+        m_bLockBack(FALSE),
+        m_DesktopMode(desktopMode),
+        m_nScaleMode(nScaleMode),
+        m_bPersistent(bPersistent),
+        m_nFrameCapUs(0),
+        m_LastFrameUs(0),
+        m_pGameShell(NULL),
+        m_pBackBuffer(NULL),
+        m_pD3D(NULL),
+        m_pD3DDevice(NULL),
+        m_pViewport(NULL),
+        m_pTexSurface(NULL),
+        m_pTexture(NULL),
+        m_pRenderTarget(NULL),
+        m_fTexelAdjustX(0.5f),
+        m_fTexelAdjustY(0.5f)
+    {
+    }
+    virtual ~cFixedDDModeOps();
+    virtual BOOL StartMode(const sGrModeInfo &, int flags, sGrModeCap * pReturnModeInfo);
+    virtual BOOL OnTaskSwitch(BOOL bActive);
+    virtual BOOL DoStatHTrace();
+    virtual BOOL DoPageFlip();
+    virtual BOOL DoLock(sGrModeCap *);
+    virtual BOOL DoUnlock();
+    virtual void DoFlush();
+    virtual BOOL DoSetFlip(int bFlip);
+    virtual void RestoreSurfaces();
+
+    __forceinline BOOL IsDesktopMode(const sGrModeInfo & mode)
+    {
+        const sGrModeInfo * pDesktop = &m_DesktopMode;
+        if (pDesktop->w != mode.w || pDesktop->h != mode.h || pDesktop->bitDepth != mode.bitDepth)
+            return FALSE;
+        if ((pDesktop->flags ^ mode.flags) & kGrModeIsNative)
+            return FALSE;
+        return TRUE;
+    }
+
+private:
+    void ThrottleFrame();
+    BOOL InitFilteredBlit();
+    void FilteredBlit(RECT * pDest, RECT * pSrc);
+    void ReleaseFilteredBlit();
+
+    LPDIRECTDRAWSURFACE4    m_pScaleSurface;
+    LPDIRECTDRAWSURFACE4    m_pOverlaySurface;
+    BOOL                    m_bOwnSecondary;
+    DDSURFACEDESC2          m_ScaleDesc;
+    BOOL                    m_bLockBack;
+    sGrModeInfo             m_DesktopMode;
+    int                     m_nScaleMode;
+    BOOL                    m_bPersistent;
+    DWORD                   m_nFrameCapUs;
+    unsigned __int64        m_LastFrameUs;
+    IGameShell *            m_pGameShell;
+    LPDIRECTDRAWSURFACE4    m_pBackBuffer;
+    IDirect3D3 *            m_pD3D;
+    IDirect3DDevice3 *      m_pD3DDevice;
+    IDirect3DViewport3 *    m_pViewport;
+    LPDIRECTDRAWSURFACE4    m_pTexSurface;
+    IDirect3DTexture2 *     m_pTexture;
+    LPDIRECTDRAWSURFACE4    m_pRenderTarget;
+    float                   m_fTexelAdjustX;
+    float                   m_fTexelAdjustY;
+};
+
 
 #endif /* !__WDDMODE_H */

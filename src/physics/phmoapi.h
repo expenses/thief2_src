@@ -53,6 +53,7 @@ typedef enum ePlayerMotion ePlayerMotion;
 ////////////////////////////////////////////////////////////////////////////////
 
 EXTERN void PhysAdjustPlayerHead(mxs_vector *pos, mxs_angvec *ang);
+EXTERN float gEyeLoc;
 
 EXTERN void InitPlayerMotion();
 EXTERN void TermPlayerMotion();

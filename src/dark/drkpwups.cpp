@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkpwups.cpp,v 1.21 1999/12/21 10:52:44 adurant Exp $
 // Dark Specific Powerup Code and Script Services
 
@@ -57,6 +56,12 @@
 // for ai interactions
 #include <aiapi.h>
 #include <aistnapi.h>
+#include <creature.h>
+#include <crjoint.h>
+#include <creatapi.h>
+#include <creatur_.h>
+#include <camera.h>
+#include <phmoapi.h>
 
 // Must be last header
 #include <dbmem.h>
@@ -86,10 +91,11 @@ static IBoolProperty *pInvulnFlashProp=NULL;
 
 // power is basically feet of full effect
 // return is 0.0 for no effect, 1.0 for full effect (multiplier to time disabled)
-static float check_flash_effect(ObjID flash, ObjPos *flash_pos, ObjID target, float power)
+static float check_flash_effect(ObjPos *flash_pos, ObjID target, float power, BOOL is_ai)
 {
    ObjPos *target_pos=ObjPosGet(target);
    mxs_vector pos_diff;
+   Location hit;
    
    mx_sub_vec(&pos_diff,&flash_pos->loc.vec,&target_pos->loc.vec);
    if (mx_mag2_vec(&pos_diff)<power*power*4*4)  // up to 4 times distance can be affected
@@ -98,18 +104,47 @@ static float check_flash_effect(ObjID flash, ObjPos *flash_pos, ObjID target, fl
       mxs_vector pos_vec;
       mxs_angvec player_pitch;
       mxs_angvec player_view;
+      Location eye_loc;
+      Location *target_loc=&target_pos->loc;
       float dot_res;
       
-      if (target == PlayerObject())
-	{
-	  PhysGetSubModRotation(target,PLAYER_HEAD,&player_pitch);
-	  player_view.ty=player_pitch.ty;
-	  player_view.tz=target_pos->fac.tz;
-	  player_view.tx=0;
-	  mx_ang2mat(&target_mat,&player_view);
-	}
+      if (is_ai)
+      {
+         mx_ang2mat(&target_mat,&target_pos->fac);
+         cCreature *pCreature=(cCreature *)CreatureGetMotorInterface(target);
+         if (pCreature)
+         {
+            const sCreatureDesc *pCDesc=pCreature->GetCreatureDesc();
+            int joint;
+            if (((joint=pCDesc->pJointMap[kCJ_Neck])!=-1) || ((joint=pCDesc->pJointMap[kCJ_Head])!=-1))
+            {
+               eye_loc.vec=pCreature->GetJoint(joint);
+               eye_loc.cell=CELL_INVALID;
+               eye_loc.hint=target_pos->loc.hint;
+               target_loc=&eye_loc;
+            }
+         }
+      }
+      else if (target == PlayerObject())
+      {
+         PhysGetSubModRotation(target,PLAYER_HEAD,&player_pitch);
+         player_view.ty=player_pitch.ty;
+         player_view.tz=target_pos->fac.tz;
+         player_view.tx=0;
+         mx_ang2mat(&target_mat,&player_view);
+         if (gPlayerCam->mode == FIRST_PERSON)
+         {
+            PhysGetSubModLocation(target,PLAYER_HEAD,&eye_loc.vec);
+            eye_loc.vec.x+=0;
+            eye_loc.vec.y+=0;
+            eye_loc.vec.z+=gEyeLoc;
+            eye_loc.cell=CELL_INVALID;
+            eye_loc.hint=target_pos->loc.hint;
+            target_loc=&eye_loc;
+         }
+      }
       else
-	mx_ang2mat(&target_mat,&target_pos->fac);
+         mx_ang2mat(&target_mat,&target_pos->fac);
       mx_norm_vec(&pos_vec,&pos_diff);
       dot_res=mx_dot_vec(&pos_vec,&target_mat.vec[0]);
 #ifdef TEST_TALK
@@ -121,8 +156,7 @@ static float check_flash_effect(ObjID flash, ObjPos *flash_pos, ObjID target, fl
 #endif      
       if (dot_res>0)
       {
-         Location hit;
-         if (PortalRaycast(&flash_pos->loc,&target_pos->loc,&hit,0))
+         if (PortalRaycast(&flash_pos->loc,target_loc,&hit,0))
          {
             float dist=mx_mag_vec(&pos_diff), effect;
             effect=(4.0-(dist/power))*dot_res;  // 4 means great, 0 means sadness
@@ -201,7 +235,7 @@ void DrkTriggerWorldFlash(ObjID obj)
       pInvulnFlashProp->Get(us,&is_invuln);
       if (!is_invuln)
       {
-         float flash=check_flash_effect(obj,FlashPos,us,12.0);
+         float flash=check_flash_effect(FlashPos,us,12.0,TRUE);
          if (flash>0.2)   // for now, no time
          {
             int time;
@@ -217,7 +251,7 @@ void DrkTriggerWorldFlash(ObjID obj)
    }
    pAIManager->GetDone(&iAIIter);
 
-   float flash = check_flash_effect(obj,FlashPos,PlayerObject(),15.0);
+   float flash = check_flash_effect(FlashPos,PlayerObject(),15.0,FALSE);
    if (flash > 0.1)
    {
       // mprintf("Flash Hit the player\n");

@@ -31,4 +31,8 @@ extern gdulin_func flat16_clut_uhline;
 extern gdulin_func flat16_solid_uhline;
 extern gdulin_func flat16_xor_uhline;
 extern gdulin_func flat16_tluc_uhline;
+
+#ifdef __cplusplus
+};
+#endif
 #endif

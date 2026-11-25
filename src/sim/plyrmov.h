@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ////////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/sim/plyrmov.h,v 1.5 2000/01/31 10:00:25 adurant Exp $
 //
@@ -47,6 +46,7 @@ public:
    ObjID GetGroundObj() const;
 
    void SetLastFoot(const mxs_vector &last_foot_loc, mxs_real foot_time);
+   void SetLeaveGroundZ(float z);
 
    // only 0 or 1 supported currently
    void SetVolume(float volume);
@@ -72,6 +72,11 @@ private:
    int m_SteppingMaxMs;
 
    float m_volume;
+
+   float m_LeaveGroundZ;
+   float m_MaxAirZ;
+public:
+   ulong m_LastMantleTime;
 };
 
 ////////////////////////////////////////
@@ -90,6 +95,11 @@ inline void cPlayerMovement::SetLastFoot(const mxs_vector &last_foot_loc, mxs_re
 {
    m_LastFootLoc = last_foot_loc;
    m_LastFootTime = foot_time;
+}
+
+inline void cPlayerMovement::SetLeaveGroundZ(float z)
+{
+   m_LeaveGroundZ = m_MaxAirZ = z;
 }
 
 inline void cPlayerMovement::SetVolume(float volume)

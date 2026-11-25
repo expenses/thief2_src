@@ -22,6 +22,8 @@
 
 extern void ScriptStateSave(ITagFile *pFile);
 extern void ScriptStateLoad(ITagFile *pFile);
+extern void ScriptStateSaveAlt(ITagFile *pFile);
+extern void ScriptStateLoadAlt(ITagFile *pFile);
 
 #endif // ~_SCRPTST_H_
 

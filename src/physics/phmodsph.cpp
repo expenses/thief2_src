@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phmodsph.cpp,v 1.96 1999/08/17 17:31:38 ccarollo Exp $
 //
@@ -175,9 +174,6 @@ BOOL cPhysSphereModel::CheckTerrainCollision(tPhysSubModId i, mxs_real t0, mxs_r
    if ((GetType(i) == kPMT_Point) || IsPointVsTerrain())
    {
       Location   hit;
-      mxs_vector total_segment;
-      mxs_vector inside_segment;
-      mxs_real   mag2_total, mag2_inside;
       mxs_real   coll_time;
 
       #ifndef SHIP
@@ -211,15 +207,12 @@ BOOL cPhysSphereModel::CheckTerrainCollision(tPhysSubModId i, mxs_real t0, mxs_r
          }
          #endif
 
-         // Calculate time by distance along segment
-         mx_sub_vec(&total_segment, &end_loc.vec, (mxs_vector *) &GetLocation(i).vec);
-         mx_sub_vec(&inside_segment, &hit.vec, (mxs_vector *) &GetLocation(i).vec);
-         mag2_total = mx_mag2_vec(&total_segment);
-         mag2_inside = mx_mag2_vec(&inside_segment);
-         if (fabs(mag2_total) > 0)
-            coll_time = dt * (sqrt(mag2_inside / mag2_total));
-         else
+         coll_time = PortalRaycastTime * dt;
+         if (coll_time < 1e-6)
+         {
             coll_time = 0;
+            hit.vec = start_loc.vec;
+         }
 
          // Make sure raycast is okay
          if ((PortalRaycastCell == -1) || (PortalRaycastFindPolygon() == -1))
@@ -370,7 +363,7 @@ BOOL cPhysSphereModel::CheckTerrainCollision(tPhysSubModId i, mxs_real t0, mxs_r
 
    mx_sub_vec(&move_vec, &pContact->point_on_ray, (mxs_vector *) &GetLocationVec(i));
 
-   move_len = mx_norm_vec(&move_backup, &move_vec);
+   move_len = mx_norm_vec_safe(&move_backup, &move_vec);
 
    if (move_len > 0.0)
    {
@@ -492,7 +485,7 @@ BOOL cPhysSphereModel::ApplyForces(tPhysSubModId subModId, sPhysForce *flist, in
    cPhysDynData   *pDynamics = GetDynamics(subModId);
    cPhysClsn  *pClsn;
    eForceListResult forcelist_result = kFLR_Success;;
-   ePhysClsnResult result;
+   ePhysClsnResult result = kPCR_Nothing;
    Position    pos;
    mxs_vector  accel;
    mxs_vector  velocity;

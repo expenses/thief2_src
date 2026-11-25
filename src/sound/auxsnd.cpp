@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sound/auxsnd.cpp,v 1.8 1999/06/28 21:28:12 mwhite Exp $
 // memory sound source stuff from Pat
 
@@ -89,7 +88,7 @@ CreateMemSoundSource( ISndMixer        *pMixer,          // your mixer
       // cracked the header successfully, if ADPCM, change the
       //  sound attributes to those of the decompressed data
       //
-      if ( attribs.dataType == kSndDataIMAADPCM ) {
+      if ( attribs.dataType >= kSndDataIMAADPCM ) {
          attribs.dataType = kSndDataPCM;
          attribs.bitsPerSample = 16;
          finalDataLen = ( attribs.numSamples << 1 ) * attribs.nChannels;
@@ -226,7 +225,7 @@ CreateMemSoundSourceLooped( ISndMixer           *pMixer,          // your mixer
       // cracked the header successfully, if ADPCM, change the
       //  sound attributes to those of the decompressed data
       //
-      if ( attribs.dataType == kSndDataIMAADPCM ) {
+      if ( attribs.dataType >= kSndDataIMAADPCM ) {
          attribs.dataType = kSndDataPCM;
          attribs.bitsPerSample = 16;
          finalDataLen = ( attribs.numSamples << 1 ) * attribs.nChannels;
@@ -433,7 +432,7 @@ CreateNRezStreamedSoundSource( ISndMixer           *pMixer,          // your mix
       // cracked the header successfully, if ADPCM, change the
       //  sound attributes to those of the decompressed data
       //
-      if ( attribs.dataType == kSndDataIMAADPCM )
+      if ( attribs.dataType >= kSndDataIMAADPCM )
       {
          attribs.dataType = kSndDataPCM;
          attribs.bitsPerSample = 16;
@@ -556,6 +555,8 @@ CreateSongSoundSource ( ISndMixer           *pMixer,
    // raw memory .wav processing with IStream stuff so that memory/file/nres stuff is all
    // handled through a common interface (and so looping info, which usually resides after
    // sample data, can be easily extracted without reading in a whole file).
+   if ( pResArray[0] == NULL )
+      return NULL;
    int len = pResArray[0]->GetSize();
    char tmpBuff[256];
    int bytesToRead = ( len < sizeof(tmpBuff) ) ? len : sizeof(tmpBuff);
@@ -567,18 +568,11 @@ CreateSongSoundSource ( ISndMixer           *pMixer,
    {
       Warning(("error cracking header\n"));
       return NULL;
-   } 
-   else
+   }
+   if ( attribs.dataType >= kSndDataIMAADPCM )
    {
-      //
-      // cracked the header successfully, if ADPCM, change the
-      //  sound attributes to those of the decompressed data
-      //
-      if ( attribs.dataType == kSndDataIMAADPCM )
-      {
-         attribs.dataType = kSndDataPCM;
-         attribs.bitsPerSample = 16;
-      }
+      attribs.dataType = kSndDataPCM;
+      attribs.bitsPerSample = 16;
    }
 
    // Create the sound source.  The "<<1" is because each segment has 2 gates:

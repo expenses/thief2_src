@@ -6,6 +6,7 @@
 
 #include <windows.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <zipstrm.h>
 #include <zlib.h>
 #include <dynfunc.h>
@@ -150,7 +151,7 @@ long PkExplodeStreamToMem(IStoreStream * pSourceStream, void * pDest,
 
     if (!pPkBuffer)
 #line 99
-        pPkBuffer = (char *) Malloc(EXP_BUFFER_SIZE + kReadBufSize);
+        pPkBuffer = (char *) operator new(EXP_BUFFER_SIZE + kReadBufSize);
 
     char *          pWorkBuf = (char *) pPkBuffer;
     sPkExplodeInfo  explodeInfo;
@@ -189,14 +190,14 @@ long PkExplodeStreamToMem(IStoreStream * pSourceStream, void * pDest,
 void* ZAllocInterface(void*, unsigned int items, unsigned int size)
 {
 #line 239
-	return Malloc(size * items);
+	return operator new(size * items);
 }
 
 ///////////////////////////////////////
 
 void ZFreeInterface(void*, void* addr)
 {
-	Free(addr);
+	operator delete(addr);
 }
 
 ///////////////////////////////////////
@@ -207,17 +208,17 @@ int ZInflateStreamToMem(IStoreStream* pStream, int nStreamSize, void* pData, int
 	if (!nStreamSize)
 		return 0;
 
-	char* inputBuffer = ((char*)(Malloc(BufferSize)));
+	char* inputBuffer = ((char*)(operator new(BufferSize)));
 	int fFlush = Z_NO_FLUSH;
 
-	long actualReadSize = pStream->Read((nStreamSize < BufferSize ? nStreamSize : BufferSize), inputBuffer);
+	long actualReadSize = pStream->Read((nStreamSize >= BufferSize ? BufferSize : nStreamSize), inputBuffer);
 	if (!actualReadSize)
 	{
 #ifndef SHIP
 #line 324
 		CriticalMsg("Inflating empty file!");
 #endif
-		Free(inputBuffer);
+		operator delete(inputBuffer);
 		return 0;
 	}
 
@@ -225,7 +226,7 @@ int ZInflateStreamToMem(IStoreStream* pStream, int nStreamSize, void* pData, int
 	if (actualReadSize == nStreamSize)
 		fFlush = Z_FINISH;
 
-	z_stream_s zBlock;
+	z_stream_s zBlock = { 0 };
 	zBlock.avail_in = actualReadSize;
 	zBlock.next_in = ((Bytef*)(inputBuffer));
 	zBlock.next_out = ((Bytef*)(pData));
@@ -256,7 +257,7 @@ int ZInflateStreamToMem(IStoreStream* pStream, int nStreamSize, void* pData, int
 
 
 
-			Free(inputBuffer);
+			operator delete(inputBuffer);
 			return actualRead;
 		}
 		if (ret == Z_OK)
@@ -269,7 +270,7 @@ int ZInflateStreamToMem(IStoreStream* pStream, int nStreamSize, void* pData, int
 #line 372
 			CriticalMsg1("zlib inflate returned %d!\n", ret);
 #line 312
-			Free(inputBuffer);
+			operator delete(inputBuffer);
 			return -1;
 		}
 	} while (1);
@@ -306,11 +307,13 @@ cZipStream::~cZipStream()
 {
 	if (m_nOpenCount > 0)
 	{
+#ifndef SHIP
 		char* pName;
 		GetName(&pName);
 		Warning(("cZipStream: %s deleted without being fully Closed!\n", pName));
-		Free(pName);
-		Free(m_pData);
+		operator delete(pName);
+#endif
+		operator delete(m_pData);
 		m_nOpenCount = 0;
 		m_pData = NULL;
 	}
@@ -336,25 +339,20 @@ cZipStream::~cZipStream()
 ///////////////////////////////////////
 void cZipStream::SetName(const char* pName)
 {
-
-#line 446
-	AssertMsg(pName, "Setting Zip stream name to null");
-
-
 	if (m_pFileSpec)
 	{
 		delete m_pFileSpec;
 		m_pFileSpec = NULL;
 	}
 
-	if (!m_pStorage)
-	{
-		m_pFileSpec = new cFileSpec(pName);
-	}
-	else
+	if (m_pStorage)
 	{
 		cFilePath storePath(m_pStorage->GetFullPathName());
 		m_pFileSpec = new cFileSpec(storePath, pName);
+	}
+	else
+	{
+		m_pFileSpec = new cFileSpec(pName);
 	}
 }
 
@@ -362,63 +360,44 @@ void cZipStream::SetName(const char* pName)
 
 BOOL cZipStream::Open()
 {
-	if (m_pInfo->m_nCompressionMethod == ZIP_STORED)
+	if (m_pInfo->m_nCompressionMethod != ZIP_STORED)
+	{
+		if (!m_pData)
+		{
+			m_pData = ((char*)(operator new(m_pInfo->m_nUncompressedSize)));
+			if (!m_pData)
+				return FALSE;
+
+			IStoreStream* pRealStream = m_pMaster->ReadyStreamAt(m_pInfo->m_nHeaderOffset);
+
+#line 507
+			AssertMsg(pRealStream, "Opening zip stream with no real stream!");
+
+			if (m_pInfo->m_nCompressionMethod == Z_DEFLATED)
+				ZInflateStreamToMem(
+					pRealStream,
+					m_pInfo->m_nCompressedSize,
+					m_pData,
+					m_pInfo->m_nUncompressedSize);
+
+			pRealStream->Release();
+			++m_nOpenCount;
+			m_nLastPos = 0;
+			return TRUE;
+		}
+	}
+	else
 	{
 		if (m_nOpenCount > 0)
 		{
 			++m_nOpenCount;
 			return TRUE;
 		}
-
+		IStoreStream* pRealStream = m_pMaster->ReadyStreamAt(m_pInfo->m_nHeaderOffset);
+		pRealStream->Release();
 		m_nLastPos = 0;
-		++m_nOpenCount;
-		return TRUE;
 	}
 
-	if (m_pData)
-	{
-		++m_nOpenCount;
-		return TRUE;
-	}
-
-	m_pData = ((char*)(Malloc(m_pInfo->m_nUncompressedSize)));
-	if (!m_pData)
-		return FALSE;
-
-	IStoreStream* pRealStream = m_pMaster->ReadyStreamAt(m_pInfo->m_nHeaderOffset);
-
-#line 507
-	AssertMsg(pRealStream, "Opening zip stream with no real stream!");
-
-
-#ifndef SHIP
-	long nRealSize;
-#endif
-	if (m_pInfo->m_nCompressionMethod == Z_DEFLATED)
-	{
-#ifndef SHIP
-		nRealSize =
-#endif
-		ZInflateStreamToMem(
-			pRealStream,
-			m_pInfo->m_nCompressedSize,
-			m_pData,
-			m_pInfo->m_nUncompressedSize);
-	}
-	else if (m_pInfo->m_nCompressionMethod == ZIP_DCL_IMPLODED)
-	{
-#ifndef SHIP
-		nRealSize =
-#endif
-		PkExplodeStreamToMem(pRealStream, m_pData, 0, m_pInfo->m_nUncompressedSize);
-	}
-
-
-#line 527
-	AssertMsg2(nRealSize == m_pInfo->m_nUncompressedSize, "Zip stream: expected size of %ld, got %ld", m_pInfo->m_nUncompressedSize, nRealSize);
-
-	pRealStream->Release();
-	m_nLastPos = 0;
 	++m_nOpenCount;
 	return TRUE;
 }
@@ -429,18 +408,18 @@ void cZipStream::Close()
 	AssertMsg(m_nOpenCount, "cZipStream closed more than opened");
 
 
-	if (!m_pInfo->m_nCompressionMethod)
-	{
-		--m_nOpenCount;
-	}
-	else
+	if (m_pInfo->m_nCompressionMethod)
 	{
 		--m_nOpenCount;
 		if (!m_nOpenCount)
 		{
-			Free(m_pData);
+			operator delete(m_pData);
 			m_pData = NULL;
 		}
+	}
+	else
+	{
+		--m_nOpenCount;
 	}
 }
 
@@ -457,7 +436,9 @@ void cZipStream::GetName(char** ppName)
 
 BOOL cZipStream::SetPos(long nPos)
 {
-	if (!m_nOpenCount || nPos >= m_pInfo->m_nUncompressedSize)
+	if (!m_nOpenCount)
+		return FALSE;
+	if (nPos >= m_pInfo->m_nUncompressedSize)
 		return FALSE;
 
 	m_nLastPos = nPos;
@@ -468,23 +449,19 @@ BOOL cZipStream::SetPos(long nPos)
 
 long cZipStream::GetPos()
 {
-	if (!m_nOpenCount)
-		return -1;
+	if (m_nOpenCount)
+		return m_nLastPos;
 
-	return m_nLastPos;
+	return -1;
 }
 
 ///////////////////////////////////////
 
 long cZipStream::ReadAbs(long nStartPos, long nEndPos, char* pBuf)
 {
-	if (!m_nOpenCount)
-		return -1;
-
-	if (!SetPos(nStartPos))
-		return -1;
-
-	return Read(nEndPos - nStartPos, pBuf);
+	if (m_nOpenCount && SetPos(nStartPos))
+		return Read(nEndPos - nStartPos + 1, pBuf);
+	return -1;
 }
 
 ///////////////////////////////////////
@@ -498,57 +475,56 @@ long cZipStream::GetSize()
 
 long cZipStream::Read(long nNumBytes, char* pBuf)
 {
-	if (!m_nOpenCount)
-		return -1;
-
-	if (nNumBytes < 1)
-		return -1;
-
-	long nBytesLeft = m_pInfo->m_nUncompressedSize - m_nLastPos;
-	if (nBytesLeft <= 0)
-		return -1;
-
-	if (nNumBytes > nBytesLeft)
-		nNumBytes = m_pInfo->m_nUncompressedSize - m_nLastPos;
-
-	if (!m_pInfo->m_nCompressionMethod)
+	if (m_nOpenCount && nNumBytes >= 1)
 	{
-		IStoreStream* pRealStream = m_pMaster->ReadyStreamAt(m_pInfo->m_nHeaderOffset);
+		long nBytesLeft = m_pInfo->m_nUncompressedSize - m_nLastPos;
+		if (nBytesLeft > 0)
+		{
+			if (nNumBytes > nBytesLeft)
+				nNumBytes = nBytesLeft;
 
-		AssertMsg(pRealStream, "Opening zip stream with no real stream!");
+			if (m_pInfo->m_nCompressionMethod)
+			{
+				if (m_pData)
+				{
+					memmove(pBuf, &m_pData[m_nLastPos], nNumBytes);
+					m_nLastPos += nNumBytes;
+					return nNumBytes;
+				}
+			}
+			else
+			{
+				IStoreStream* pRealStream = m_pMaster->ReadyStreamAt(m_pInfo->m_nHeaderOffset);
 
-		pRealStream->SetPos(m_nLastPos + pRealStream->GetPos());
-		long size = pRealStream->Read(nNumBytes, pBuf);
-		pRealStream->Release();
+				AssertMsg(pRealStream, "Opening zip stream with no real stream!");
+
+				pRealStream->SetPos(pRealStream->GetPos() + m_nLastPos);
+				long size = pRealStream->Read(nNumBytes, pBuf);
+				pRealStream->Release();
 #line 631
-		AssertMsg(size == nNumBytes, "Read failed to get the right number of bytes.");
+				AssertMsg(size == nNumBytes, "Read failed to get the right number of bytes.");
+				m_nLastPos += nNumBytes;
+				return nNumBytes;
+			}
+		}
 	}
-	else
-	{
-		if (!m_pData)
-			return -1;
-
-		memmove(pBuf, &m_pData[m_nLastPos], nNumBytes);
-	}
-
-	m_nLastPos += nNumBytes;
-	return nNumBytes;
+	return -1;
 }
 
 ///////////////////////////////////////
 
 short cZipStream::Getc()
 {
-	if (!m_pInfo->m_nCompressionMethod)
+	if (m_pInfo->m_nCompressionMethod)
+	{
+		if (m_pData && m_nOpenCount && m_nLastPos < m_pInfo->m_nUncompressedSize)
+			return (unsigned char) m_pData[m_nLastPos++];
+	}
+	else
 	{
 		unsigned char c;
 		if (m_nOpenCount && Read(1, (char *)&c) == 1)
 			return c;
-	}
-	else if (m_pData && m_nOpenCount && m_nLastPos < m_pInfo->m_nUncompressedSize)
-	{
-		unsigned char c = m_pData[m_nLastPos++];
-		return c;
 	}
 
 	return -1;
@@ -563,12 +539,12 @@ void cZipStream::ReadBlocks(void* pBuf, long nSize, tStoreStreamBlockCallback ca
 	CriticalMsg("cZipStream::ReadBlocks Not implemented.");
 #endif
 
+	if (!m_pData || !m_nOpenCount || !callback)
+		return;
+
 	int nBlockIx = 0;
 	char* p = &m_pData[m_nLastPos];
 	char* pEnd = &m_pData[m_pInfo->m_nUncompressedSize];
-
-	if (!m_pData || !m_nOpenCount || !callback)
-		return;
 
 	while (p < pEnd)
 	{
@@ -580,8 +556,8 @@ void cZipStream::ReadBlocks(void* pBuf, long nSize, tStoreStreamBlockCallback ca
 		memmove(pBuf, p, nRead);
 		p += nRead;
 
-		nSize = callback(pBuf, nRead, nBlockIx, pCallbackData);
-		if (nSize < 1)
+		long nResult = callback(pBuf, nRead, nBlockIx, pCallbackData);
+		if (nResult < 1)
 			break;
 
 		++nBlockIx;

@@ -63,6 +63,7 @@ enum eAISensesGetHighFlags
 //
 
 void AIUpdateVisibility(ObjID objId);
+void AIUpdateLightBasedAlpha();
 
 ///////////////////////////////////////////////////////////////////////////////
 //

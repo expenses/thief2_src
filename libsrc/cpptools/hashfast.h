@@ -110,7 +110,7 @@ public:
       for (i=0;i<SIZE;++i) {
          pCur = m_pEntries[i];
          while (pCur) {
-            pNext = pCur->pNext;
+            pNext = (NODE *)pCur->pNext;
             delete pCur;
             pCur = pNext;
          }

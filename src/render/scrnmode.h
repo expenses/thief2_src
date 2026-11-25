@@ -32,7 +32,12 @@ enum eScrnModeFlags
    kScrnModeWindowed          = 1 << 1,   // windowed mode
    kScrnMode3dDriver          = 1 << 2,   // Use 3d driver
    kScrnMode2dDriver          = 1 << 3,   // Use 2d driver (DDraw)
-}; 
+   kScrnModeEditor            = 1 << 4,
+   kScrnModePersistent        = 1 << 5,
+   kScrnModeNoCheck           = 1 << 6,
+};
+
+enum { kScrnNoCheckToSetModeShift = 6 };
 
 
 typedef struct sScrnMode sScrnMode; 
@@ -63,7 +68,7 @@ EXTERN void ScrnModeGet(sScrnMode* current);
 //
 // Copy the specified fields from src to targ, leave others unchanged 
 //
-EXTERN void ScrnModeCopy(sScrnMode* targ, const sScrnMode* src, int fields); 
+EXTERN sScrnMode* ScrnModeCopy(sScrnMode* targ, const sScrnMode* src, int fields); 
 
 //
 // Set the default screen mode, whose parameters are used to fill 

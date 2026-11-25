@@ -15,7 +15,7 @@
 #include <_lg.h>
 
 /* arbitrary size for buffer.  used if a buffer isn't explicitly set. */
-#define TEMP_BUF_SIZE 3*16384
+#define TEMP_BUF_SIZE 16*16384
 
 /* memstack to use for temporary memory requests. */
 static MemStack *temp_mem_stack=NULL;
@@ -73,10 +73,15 @@ int temp_mem_uninit(void)
 /* allocate a temporary buffer of size n from temp_mem_stack. */
 void *temp_malloc(long n)
 {
+   void *p;
+
    if (temp_mem_stack==NULL)
       if (temp_mem_init(NULL)!=0)
          return NULL;
-   return MemStackAlloc(temp_mem_stack,n);
+   p=MemStackAlloc(temp_mem_stack,n);
+   if (p==NULL && n!=0)
+      p=Malloc(n);
+   return p;
 }
 
 /* resize temporary buffer pointed to by p to be new size n. */
@@ -88,7 +93,11 @@ void *temp_realloc(void *p,long n)
 /* free temporary buffer pointed to by p. */
 int temp_free(void *p)
 {
-   return MemStackFree(temp_mem_stack,p)==FALSE;
+   if ((uchar *)p >= (uchar *)temp_mem_stack->baseptr
+    && (uchar *)p < (uchar *)temp_mem_stack->baseptr + temp_mem_stack->sz)
+      return MemStackFree(temp_mem_stack,p)==FALSE;
+   Free(p);
+   return TRUE;
 }
 
 #ifdef DBG_ON

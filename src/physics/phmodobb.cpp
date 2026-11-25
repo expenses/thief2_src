@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phmodobb.cpp,v 1.26 2000/01/09 18:10:00 adurant Exp $
 //
@@ -290,45 +289,66 @@ void cPhysOBBModel::UpdateRefs(void)
 void cPhysOBBModel::GetNormals(mxs_vector *start_list, mxs_vector *end_list)
 {
    mxs_matrix mat, end_mat;
-   BOOL same;
 
-   mx_ang2mat(&mat, &GetRotation());
+   const mxs_angvec &rot = GetRotation();
+   mx_ang2mat(&mat, &rot);
 
-   same = (GetRotation().tx == GetEndRotationVec().tx) && 
-          (GetRotation().ty == GetEndRotationVec().ty) &&
-          (GetRotation().tz == GetEndRotationVec().tz);
-
-   if (end_list && !same)
-      mx_ang2mat(&end_mat, &GetEndRotationVec());
-
-   int i;
-
-   for (i=0; i<3; i++)
+   if (end_list)
    {
-      mx_copy_vec(&start_list[i], &mat.vec[i]);
-      if (end_list)
+      if ((rot.tx == GetEndRotationVec().tx) &&
+          (rot.ty == GetEndRotationVec().ty) &&
+          (rot.tz == GetEndRotationVec().tz))
       {
-         if (same)
-            mx_copy_vec(&end_list[i], &start_list[i]);
-         else
-            mx_copy_vec(&end_list[i], &end_mat.vec[i]);
+         mx_copy_vec(&start_list[0], &mat.vec[0]);
+         mx_copy_vec(&end_list[0], &mat.vec[0]);
+         mx_copy_vec(&start_list[1], &mat.vec[1]);
+         mx_copy_vec(&end_list[1], &mat.vec[1]);
+         mx_copy_vec(&start_list[2], &mat.vec[2]);
+         mx_copy_vec(&end_list[2], &mat.vec[2]);
+         mx_copy_vec(&start_list[3], &mat.vec[0]);
+         mx_negeq_vec(&start_list[3]);
+         mx_copy_vec(&end_list[3], &start_list[3]);
+         mx_copy_vec(&start_list[4], &mat.vec[1]);
+         mx_negeq_vec(&start_list[4]);
+         mx_copy_vec(&end_list[4], &start_list[4]);
+         mx_copy_vec(&start_list[5], &mat.vec[2]);
+         mx_negeq_vec(&start_list[5]);
+         mx_copy_vec(&end_list[5], &start_list[5]);
+      }
+      else
+      {
+         mx_ang2mat(&end_mat, &GetEndRotationVec());
+         mx_copy_vec(&start_list[0], &mat.vec[0]);
+         mx_copy_vec(&end_list[0], &end_mat.vec[0]);
+         mx_copy_vec(&start_list[1], &mat.vec[1]);
+         mx_copy_vec(&end_list[1], &end_mat.vec[1]);
+         mx_copy_vec(&start_list[2], &mat.vec[2]);
+         mx_copy_vec(&end_list[2], &end_mat.vec[2]);
+         mx_copy_vec(&start_list[3], &mat.vec[0]);
+         mx_negeq_vec(&start_list[3]);
+         mx_copy_vec(&end_list[3], &end_mat.vec[0]);
+         mx_negeq_vec(&end_list[3]);
+         mx_copy_vec(&start_list[4], &mat.vec[1]);
+         mx_negeq_vec(&start_list[4]);
+         mx_copy_vec(&end_list[4], &end_mat.vec[1]);
+         mx_negeq_vec(&end_list[4]);
+         mx_copy_vec(&start_list[5], &mat.vec[2]);
+         mx_negeq_vec(&start_list[5]);
+         mx_copy_vec(&end_list[5], &end_mat.vec[2]);
+         mx_negeq_vec(&end_list[5]);
       }
    }
-
-   for (i=3; i<6; i++)
+   else
    {
-      mx_copy_vec(&start_list[i], &mat.vec[i % 3]);
-      mx_scaleeq_vec(&start_list[i], -1.0);
-      if (end_list)
-      {
-         if (same)
-            mx_copy_vec(&end_list[i], &start_list[i]);
-         else
-         {
-            mx_copy_vec(&end_list[i], &end_mat.vec[i % 3]);
-            mx_scaleeq_vec(&end_list[i], -1.0);
-         }
-      }
+      mx_copy_vec(&start_list[0], &mat.vec[0]);
+      mx_copy_vec(&start_list[1], &mat.vec[1]);
+      mx_copy_vec(&start_list[2], &mat.vec[2]);
+      mx_copy_vec(&start_list[3], &mat.vec[0]);
+      mx_negeq_vec(&start_list[3]);
+      mx_copy_vec(&start_list[4], &mat.vec[1]);
+      mx_negeq_vec(&start_list[4]);
+      mx_copy_vec(&start_list[5], &mat.vec[2]);
+      mx_negeq_vec(&start_list[5]);
    }
 }
 
@@ -340,40 +360,49 @@ void cPhysOBBModel::GetConstants(mxs_real *start_list, mxs_vector *start_norm_li
    mxs_vector end_pt_on_plane;
    mxs_vector start_loc_vec;
    mxs_vector end_loc_vec;
+   mxs_vector start_offset;
+   mxs_vector end_offset;
    mxs_real edge_len;
    int i;
 
-   // Build rotation matrices
-   for (i=0; i<3; i++)
-   {
-      mx_copy_vec(&start_rot_mat.vec[i], &start_norm_list[i]);
-      if (end_norm_list)
-         mx_copy_vec(&end_rot_mat.vec[i], &end_norm_list[i]);
-   }
-
-   mxs_vector start_offset;
-   mxs_vector end_offset;
-
-   mx_mat_mul_vec(&start_offset, &start_rot_mat, &GetOffset());
-   mx_add_vec(&start_loc_vec, &GetLocationVec(), &start_offset);
-
    if (end_norm_list)
    {
+      for (i=0; i<3; i++)
+      {
+         mx_copy_vec(&start_rot_mat.vec[i], &start_norm_list[i]);
+         mx_copy_vec(&end_rot_mat.vec[i], &end_norm_list[i]);
+      }
+
+      mx_mat_mul_vec(&start_offset, &start_rot_mat, &GetOffset());
+      mx_add_vec(&start_loc_vec, &GetLocationVec(), &start_offset);
       mx_mat_mul_vec(&end_offset, &end_rot_mat, &GetOffset());
       mx_add_vec(&end_loc_vec, &GetEndLocationVec(), &end_offset);
-   }
 
-   for (i=0; i<6; i++)
-   {
-      edge_len = GetEdgeLengths().el[i % 3] / 2;
-
-      mx_scale_add_vec(&start_pt_on_plane, &start_loc_vec, &start_norm_list[i], edge_len);
-      start_list[i] = mx_dot_vec(&start_pt_on_plane, &start_norm_list[i]);
-
-      if (end_norm_list)
+      for (i=0; i<6; i++)
       {
+         edge_len = GetEdgeLengths().el[i % 3] / 2;
+
+         mx_scale_add_vec(&start_pt_on_plane, &start_loc_vec, &start_norm_list[i], edge_len);
+         start_list[i] = mx_dot_vec(&start_norm_list[i], &start_pt_on_plane);
+
          mx_scale_add_vec(&end_pt_on_plane, &end_loc_vec, &end_norm_list[i], edge_len);
-         end_list[i] = mx_dot_vec(&end_pt_on_plane, &end_norm_list[i]);
+         end_list[i] = mx_dot_vec(&end_norm_list[i], &end_pt_on_plane);
+      }
+   }
+   else
+   {
+      for (i=0; i<3; i++)
+         mx_copy_vec(&start_rot_mat.vec[i], &start_norm_list[i]);
+
+      mx_mat_mul_vec(&start_offset, &start_rot_mat, &GetOffset());
+      mx_add_vec(&start_loc_vec, &GetLocationVec(), &start_offset);
+
+      for (i=0; i<6; i++)
+      {
+         edge_len = GetEdgeLengths().el[i % 3] / 2;
+
+         mx_scale_add_vec(&start_pt_on_plane, &start_loc_vec, &start_norm_list[i], edge_len);
+         start_list[i] = mx_dot_vec(&start_norm_list[i], &start_pt_on_plane);
       }
    }
 }

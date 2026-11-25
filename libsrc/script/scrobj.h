@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/libsrc/script/scrobj.h,v 1.6 1998/08/04 22:30:06 mahk Exp $
 //
@@ -27,6 +26,11 @@
 //
 
 class cScrScriptInfo;
+
+struct IObjectSystem;
+extern IObjectSystem *g_pObjectSystem;
+
+#define kScrSavePartition (kDatabaseSave | kObjPartConcrete | kObjPartBriefcase)
 
 typedef cDList<cScrScriptInfo, 1> cScrScriptInfoList;
 typedef cDListNode<cScrScriptInfo, 1> cScrScriptInfoBase;
@@ -157,8 +161,10 @@ public:
    void DispatchBeginScriptsFiltered(cScrObjFilter *pFilter);
    void DispatchEndScriptsAll();
    int CountUninitializedAll();
+   int CountUninitializedInPartition();
    void SetInfoFlagsAll(int iFlags);
    void SaveScrInfo(tPersistIOFunc pfnIO, void *pContextIO);
+   void SaveScrInfoInPartition(tPersistIOFunc pfnIO, void *pContextIO);
 
    void ClearInfoFlags(char *pszClassName, ObjID obj, int iFlags);
    virtual tHashSetKey GetKey(tHashSetNode p) const;

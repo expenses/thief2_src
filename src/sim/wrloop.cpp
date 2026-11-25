@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sim/wrloop.cpp,v 1.73 2000/03/18 15:20:54 adurant Exp $
 
 #include <wrloop.h>
@@ -37,13 +36,23 @@
 #include <family.h>
 #include <objpos.h>
 #include <texsave.h>
+#include <objlight.h>
 
 #include <config.h>
 #include <cfgdbg.h>
 #include <allocapi.h>
+#include <wrlimit.h>
+#include <tmpalloc.h>
+#include <lgd3d.h>
+#include <porthw.h>
+#include <port.h>
+#include <weather.h>
+#include <lglog.h>
 
 // Must be last header 
 #include <dbmem.h>
+
+EXTERN float hw_water_tex_scale;
 
 // This shouldn't be here either
 EXTERN int *wr_brfaces[];
@@ -64,7 +73,8 @@ static struct sMemBuffer
 
 static void ClearMemBuf()
 {
-   delete [] MemBuf.buf; 
+   if (MemBuf.buf)
+      delete [] MemBuf.buf; 
    MemBuf.buf = NULL; 
    MemBuf.size = 0; 
    MemBuf.next = NULL; 
@@ -84,17 +94,17 @@ static void AllocMemBuf(ulong n)
    MemBuf.overflow = 0;
 }; 
 
-#define DoMalloc(x) (new char[x])
-#define DoFree(x)   (delete [] (char*)(x))
+#define DoMalloc(x) (*f_malloc)(x)
+#define DoFree(x)   (*f_free)(x)
 
 static void* wrAlloc(ulong size)
 {
+   if (size == 0)
+      return NULL;
    if (MemBuf.next == NULL || MemBuf.buf == NULL)
       return DoMalloc(size);
    if (MemBuf.next + size > MemBuf.buf + MemBuf.size)
    {
-      if (MemBuf.overflow == 0)
-          Warning(("wrAlloc: need %d bytes, have %d\n",size,MemBuf.size - (MemBuf.next - MemBuf.buf)));
       MemBuf.overflow += size;
       return DoMalloc(size); 
    }
@@ -203,7 +213,6 @@ void SpewCell(PortalCell *p)
       mprintf("render_list u_base:%d\n", p->render_list[i].u_base);
       mprintf("render_list v_base:%d\n", p->render_list[i].v_base);
       mprintf("render_list texture_id:%d\n", p->render_list[i].texture_id);
-      mprintf("render_list texture_anchor:%d\n", p->render_list[i].texture_anchor);
       mprintf("render_list cached_surface:%d\n", p->render_list[i].cached_surface);
    }
    
@@ -291,6 +300,81 @@ void ReadAndAllocCachedVector(PortalReadWrite func, CachedVector **cv)
 
 
 //
+// NewDark world rep extension header (WREXT)
+//
+
+sWrExtHeader g_WrExt = { sizeof(sWrExtHeader) };
+
+int g_lm_res_scaled;
+float g_lm_scale = 1.0;
+float g_lm_atten = 1.0;
+float g_lm_sat = 1.0;
+BOOL g_bWRVersionFailed = FALSE;
+EXTERN BOOL portal_lightmapped_water = FALSE;
+BOOL g_lm_atten_on;
+BOOL g_lm_sat_on;
+EXTERN BOOL wr_freeing = FALSE;
+
+static void SetLightmapFormat(int format)
+{
+   if (format != 0 && format != 1 && format != 2 && format != 4)
+      format = 1;
+   portal_lightmap_32bit = format;
+   portal_lightmap_shift = format / 2;
+   lgd3d_set_lightmap_scale(1 << portal_lightmap_shift);
+   porthw_setup_lm_flags();
+   g_lm_atten_on = portal_lightmap_32bit && g_lm_atten != 1.0;
+   g_lm_sat_on = portal_lightmap_32bit && g_lm_sat != 1.0;
+   g_WrExt.lightmap_format = portal_lightmap_32bit;
+   porthw_init_fullbright_lm();
+}
+
+static void SetLightmapScale(int scale)
+{
+   if (scale == 1)
+      scale = 0;
+   if (scale > 1) {
+      g_lm_scale = 1.0 / scale;
+      g_lm_res_scaled = TRUE;
+      g_WrExt.lightmap_scale = scale;
+      hw_water_tex_scale = 1.0 / g_lm_scale;
+      return;
+   } else if (scale < -1) {
+      g_lm_scale = -scale;
+      g_lm_res_scaled = TRUE;
+      g_WrExt.lightmap_scale = scale;
+      hw_water_tex_scale = 1.0 / g_lm_scale;
+      return;
+   }
+   g_lm_res_scaled = FALSE;
+   g_lm_scale = 1.0;
+   g_WrExt.lightmap_scale = scale;
+   hw_water_tex_scale = 1.0;
+}
+
+static void SetLightmappedWater(BOOL on)
+{
+   portal_lightmapped_water = (on != 0);
+   if (on)
+      g_WrExt.flags |= kWrExtLmWater;
+   else
+      g_WrExt.flags &= ~kWrExtLmWater;
+}
+
+static __forceinline void ResetWrExt(void)
+{
+   memset(&g_WrExt, 0, sizeof(g_WrExt));
+   g_WrExt.size = sizeof(g_WrExt);
+   g_WrExt.version = 0;
+   SetLightmapFormat(0);
+   g_lm_res_scaled = FALSE;
+   g_lm_scale = 1.0;
+   g_WrExt.lightmap_scale = 0;
+   hw_water_tex_scale = 1.0;
+   SetLightmappedWater(FALSE);
+}
+
+//
 // Free worldrep structures
 //
 // NOTE: This does NOT free wrBspTree.  You must do this explicitly.
@@ -306,9 +390,13 @@ void FreeWR(void)
    int         ci, i;
    PortalCell  *p;
    
+   wr_freeing = TRUE;
+
    clear_surface_cache();
    ObjDeleteAllRefs();
    reset_dynamic_lights();
+   reset_object_lighting_wr();
+   g_bWRVersionFailed = FALSE;
 
    for (ci = 0; ci < wr_num_cells; ci++) {
       if (wr_cell[ci] != NULL) {
@@ -332,21 +420,23 @@ void FreeWR(void)
             wrFree(p->light_list);
          }         
          if (p->light_indices != NULL)        wrFree(p->light_indices);
-    
-#ifdef EDITOR               
-         if (wr_brfaces[ci] != NULL)          wrFree(wr_brfaces[ci]);
-#endif 
-         
-       
+
          wrFree(wr_cell[ci]);
          wr_cell[ci] = NULL; 
          // NOTE: doesn't free refs
       }
    }
 
+   memset(wr_cell_ext_flags, 0, sizeof(uchar) * MAX_REGIONS);
+   memset(wr_cell_env_zone, 0, sizeof(uchar) * MAX_REGIONS);
+
    ClearMemBuf(); 
 
    wr_num_cells = 0;
+   wr_freeing = FALSE;
+
+   ResetWrExt();
+   portal_free_point_pool();
 }
 
 
@@ -436,7 +526,7 @@ ulong WriteWR(PortalReadWrite func)
       {
          int lightmap_size = (p->light_list[i].h)
                            * (p->light_list[i].pixel_row)
-                           * sizeof(LightmapEntry)
+                           * LIGHTMAP_ENTRY_SIZE
                            * (lightmap_count(p, i));
 
          (*func)(p->light_list[i].data, 1, lightmap_size);
@@ -445,8 +535,10 @@ ulong WriteWR(PortalReadWrite func)
 
       // write the light_indices
       num_light_indices = p->light_indices[0]+1;
+#ifndef SHIP
       if (num_light_indices>1024)
          mprintf("ummm, dont take this the wrong way, but cell %d has %d light idx\n",ci,num_light_indices);
+#endif
       (*func)(&num_light_indices, sizeof(int), 1);
       (*func)(p->light_indices, sizeof(ushort), num_light_indices);
       // a little silly to write out the first field twice, oh well
@@ -461,9 +553,129 @@ ulong WriteWR(PortalReadWrite func)
 
    wrBspTreeWrite(func);
 
+   if (g_WrExt.version > 1) {
+      (*func)(wr_cell_ext_flags, sizeof(uchar), wr_num_cells);
+      if (g_WrExt.version > 2 && (g_WrExt.flags & kWrExtEnvZones))
+         (*func)(wr_cell_env_zone, sizeof(uchar), wr_num_cells);
+   }
+
    return alloced_bytes_written; 
 }
 
+
+
+static void movefunc(void *buf, size_t elsize, size_t nelem);
+
+// render info as stored by older world reps
+typedef struct
+{
+   mxs_vector tex_u, tex_v;
+   ushort u_base, v_base;
+   uchar texture_id;
+   uchar texture_anchor;
+   ushort cached_surface;
+   mxs_real texture_mag;
+   mxs_vector center;
+} PortalPolygonRenderInfoOld;
+
+#define OLD_UV_BASE_SCALE (1.0 / 4096.0)
+
+static __forceinline void ReadOldRenderInfo(PortalReadWrite func, PortalPolygonRenderInfo *render)
+{
+   PortalPolygonRenderInfoOld old;
+
+   movefunc(&old, sizeof(old), 1);
+   render->tex_u = old.tex_u;
+   render->tex_v = old.tex_v;
+   render->u_base = old.u_base * OLD_UV_BASE_SCALE;
+   render->v_base = OLD_UV_BASE_SCALE * old.v_base;
+   render->texture_id = old.texture_id;
+   render->cached_surface = 0;
+   render->texture_mag = old.texture_mag;
+   render->center = old.center;
+}
+
+// load a world rep with 8 bit lightmaps, converting them to 32 bit
+static void ReadWROld(PortalReadWrite func)
+{
+   int            ci, i, j;
+   int            num_vertex_list, num_light_indices;
+   PortalCell     *p;
+
+   (*func)(&wr_num_cells, sizeof(int), 1);
+
+   for (ci = 0; ci < wr_num_cells; ci++)
+   {
+      wr_cell[ci] = (PortalCell*) wrAlloc(sizeof(PortalCell));
+      p = wr_cell[ci];
+      ReadWriteNonPtrPortalCell(func, p);
+
+      p->vpool = (Vertex*) wrAlloc(sizeof(Vertex) * p->num_vertices);
+      (*func)(p->vpool, sizeof(Vertex), p->num_vertices);
+
+      p->poly_list = (PortalPolygonCore*) wrAlloc(sizeof(PortalPolygonCore) * p->num_polys);
+      (*func)(p->poly_list, sizeof(PortalPolygonCore), p->num_polys);
+
+      p->render_list = (PortalPolygonRenderInfo*) wrAlloc(sizeof(PortalPolygonRenderInfo)* p->num_render_polys);
+      for (i=0; i < p->num_render_polys; ++i)
+         ReadOldRenderInfo(func, &p->render_list[i]);
+
+      p->portal_poly_list = p->poly_list + p->num_polys - p->num_portal_polys;
+
+      (*func)(&num_vertex_list, sizeof(int), 1);
+      p->vertex_list = (uchar*) wrAlloc(sizeof(uchar) * num_vertex_list);
+      (*func)(p->vertex_list, sizeof(uchar), num_vertex_list);
+
+      p->plane_list = (PortalPlane*) wrAlloc(sizeof(PortalPlane) * p->num_planes);
+      (*func)(p->plane_list, sizeof(PortalPlane), p->num_planes);
+
+      if (p->num_anim_lights) {
+         p->anim_light_index_list
+            = (ushort*) wrAlloc(sizeof(ushort) * p->num_anim_lights);
+         (*func)(p->anim_light_index_list, sizeof(ushort), p->num_anim_lights);
+      } else
+         p->anim_light_index_list = NULL;
+
+      p->light_list = (PortalLightMap*) wrAlloc(sizeof(PortalLightMap)
+                                             * p->num_render_polys);
+      (*func)(p->light_list, sizeof(PortalLightMap), p->num_render_polys);
+
+      for (i = 0; i < p->num_render_polys; i++)
+      {
+         int count = p->light_list[i].h
+                   * p->light_list[i].pixel_row
+                   * lightmap_count(p, i);
+         uchar *src, *dst;
+
+         p->light_list[i].data = (LightmapEntry*) wrAlloc(LIGHTMAP_ENTRY_SIZE * count);
+         src = (uchar *) temp_malloc(count);
+         (*func)(src, 1, count);
+         dst = (uchar *) p->light_list[i].data;
+         for (j = 0; j < count; j++) {
+            dst[0] = src[j];
+            dst[1] = src[j];
+            dst[2] = src[j];
+            dst[3] = 0xff;
+            dst += 4;
+         }
+         temp_free(src);
+
+         p->light_list[i].dynamic_light = NULL;
+      }
+
+      (*func)(&num_light_indices, sizeof(int), 1);
+      p->light_indices = (ushort*) wrAlloc(sizeof(ushort) * num_light_indices);
+      (*func)(p->light_indices, sizeof(ushort), num_light_indices);
+
+      p->refs = NULL;
+      p->render_data = NULL;
+      p->changed_anim_light_bitmask = 0;
+      p->num_full_bright = 0;
+   }
+
+   wrBspTreeRead(func);
+   wrBspTreeRefCells(WRBSP_HEAD);
+}
 
 void ReadWR(PortalReadWrite func)
 {
@@ -501,9 +713,14 @@ void ReadWR(PortalReadWrite func)
 
       // alloc and read the render_list
       p->render_list = (PortalPolygonRenderInfo*) wrAlloc(sizeof(PortalPolygonRenderInfo)* p->num_render_polys);
-      (*func)(p->render_list, sizeof(PortalPolygonRenderInfo), p->num_render_polys);
-      for (i=0; i < p->num_render_polys; ++i)
-          p->render_list[i].cached_surface = 0;
+      if ((int)g_WrExt.version <= 0)
+         for (i=0; i < p->num_render_polys; ++i)
+            ReadOldRenderInfo(func, &p->render_list[i]);
+      else {
+         (*func)(p->render_list, sizeof(PortalPolygonRenderInfo), p->num_render_polys);
+         for (i=0; i < p->num_render_polys; ++i)
+             p->render_list[i].cached_surface = 0;
+      }
 
       // set the portal_list_ptr
       p->portal_poly_list = p->poly_list + p->num_polys - p->num_portal_polys;
@@ -539,7 +756,7 @@ void ReadWR(PortalReadWrite func)
       {
          int lightmap_size = (p->light_list[i].h)
                            * (p->light_list[i].pixel_row)
-                           * sizeof(LightmapEntry)
+                           * LIGHTMAP_ENTRY_SIZE
                            * (lightmap_count(p, i));
 
          p->light_list[i].data = (LightmapEntry*) wrAlloc(lightmap_size);
@@ -580,6 +797,16 @@ void ReadWR(PortalReadWrite func)
    wrAllocPrintOverflow();
 #endif
 
+   if (g_WrExt.version > 1) {
+      (*func)(wr_cell_ext_flags, sizeof(uchar), wr_num_cells);
+      if (g_WrExt.version > 2) {
+         if (g_WrExt.flags & kWrExtEnvZones)
+            (*func)(wr_cell_env_zone, sizeof(uchar), wr_num_cells);
+         else
+            memset(wr_cell_env_zone, 0, wr_num_cells);
+      }
+   }
+
    //SpewAllCells();
 }
 
@@ -600,16 +827,59 @@ EXTERN int num_dyn;
 EXTERN mls_multi_light light_data[];
 EXTERN mls_multi_light light_this[];
 
-// @TODO: Shouldn't this be using num_light for the number of elements?
 void ReadWriteLight(LightReadWrite func)
 {
    // object lighting
    (*func)(&num_light, sizeof(int), 1);
    (*func)(&num_dyn, sizeof(int), 1);
-   (*func)(light_data, sizeof(mls_multi_light), MAX_STATIC);
+   if (g_WrExt.version > 2)
+      (*func)(light_data, sizeof(mls_multi_light), num_light + num_dyn);
+   else
+      (*func)(light_data, sizeof(mls_multi_light), MAX_STATIC);
    (*func)(light_this, sizeof(mls_multi_light), 32);
 
    // mappings from animated lights to cells
+   (*func)(&g_iCurAnimLightToCell, sizeof(int), 1);
+   (*func)(&g_aAnimLightToCell[0], sizeof(sAnimLightToCell),
+            g_iCurAnimLightToCell);
+}
+
+// object lights as stored by world reps without RGB lighting
+typedef struct
+{
+   mxs_vector loc;
+   mxs_vector dir;
+   float bright;
+   float inner,outer;
+   float radius;
+} mls_multi_light_old;
+
+static __forceinline void ReadOldLight(LightReadWrite func, mls_multi_light *light)
+{
+   mls_multi_light_old old;
+
+   movefunc(&old, sizeof(old), 1);
+   light->loc = old.loc;
+   light->dir = old.dir;
+   light->bright.x = old.bright;
+   light->bright.y = old.bright;
+   light->bright.z = old.bright;
+   light->inner = old.inner;
+   light->outer = old.outer;
+   light->radius = old.radius;
+}
+
+static void ReadLightOld(LightReadWrite func)
+{
+   int i;
+
+   (*func)(&num_light, sizeof(int), 1);
+   (*func)(&num_dyn, sizeof(int), 1);
+   for (i = 0; i < MAX_STATIC; i++)
+      ReadOldLight(func, &light_data[i]);
+   for (i = 0; i < 32; i++)
+      ReadOldLight(func, &light_this[i]);
+
    (*func)(&g_iCurAnimLightToCell, sizeof(int), 1);
    (*func)(&g_aAnimLightToCell[0], sizeof(sAnimLightToCell),
             g_iCurAnimLightToCell);
@@ -623,12 +893,16 @@ void ReadWriteLight(LightReadWrite func)
 // management of PortalCellMotion structures
 
 
-static void ReadWriteWaterMotion(PortalReadWrite func)
+static void ReadWriteWaterMotion(PortalReadWrite func, const TagVersion *v, BOOL loading)
 {
    (*func)(portal_cell_motion,
            sizeof(portal_cell_motion[0]), MAX_CELL_MOTION);
    (*func)(g_aMedMoCellMotion,
            sizeof(g_aMedMoCellMotion[0]), MAX_CELL_MOTION);
+   if (v->minor > 1)
+      (*func)(&portal_motion_proj_thresh, sizeof(portal_motion_proj_thresh), 1);
+   else if (loading)
+      portal_motion_proj_thresh = DEFAULT_MOTION_PROJ_THRESH;
 }
 
 
@@ -660,16 +934,21 @@ static void ReadWriteFog(PortalReadWrite func)
    (*func)(&portal_fog_dist, sizeof(portal_fog_dist), 1);
 }
 
+EXTERN BOOL g_bDark1;
+
 static void ClearFog()
 {
    portal_fog_dist = 0;
    portal_fog_color[0] = 128;
    portal_fog_color[1] = 128;
    portal_fog_color[2] = 128;
+   WeatherCopyPortalFog();
 }
 
 // end of management of fog
 //////////////////////////////////////////////////
+
+
 
 
 //////////////////////////////////////////////////
@@ -681,18 +960,101 @@ static void movefunc(void *buf, size_t elsize, size_t nelem)
    ITagFile_Move(tagfile,(char*)buf,elsize*nelem);
 }
 
+//////////////////////////////////////////////////
+// lightmap calculation parameters
+
+static TagFileTag LmParamTag = { "LM_PARAM" };
+static TagVersion LmParamVersion = { 0, 1 };
+static TagVersion AcceptLmParamVersion = { 0, 1 };
+
+double g_WrSize = DEFAULT_WR_SIZE;
+
+struct sLmParams
+{
+   float atten;
+   float sat;
+   int unknown0;
+   int unknown1;
+   float unknown2;
+   int unknown3;
+   int unknown4;
+   int unknown5;
+   int lm_flags;
+
+   sLmParams()
+   {
+      memset(this, 0, sizeof(*this));
+      unknown2 = 0.2;
+      lm_flags = DEFAULT_LM_FLAGS;
+   }
+};
+
+static sLmParams g_LmParams;
+
+static void SetLmParams(float atten, float sat)
+{
+   g_lm_atten = atten;
+   g_lm_sat = sat;
+   g_lm_atten_on = portal_lightmap_32bit && atten != 1.0;
+   g_lm_sat_on = portal_lightmap_32bit && sat != 1.0;
+}
+
+static void SetDefaultLmParams(void)
+{
+   if (!g_bDark1) {
+      g_LmParams.atten = DEFAULT_LM_ATTEN;
+      g_LmParams.sat = DEFAULT_LM_SAT;
+   } else {
+      g_LmParams.atten = 1.0;
+      g_LmParams.sat = 1.0;
+   }
+   SetLmParams(g_LmParams.atten, g_LmParams.sat);
+}
+
+static void ReadWriteLmParams(BOOL saving)
+{
+   ulong size = sizeof(g_LmParams);
+
+   movefunc(&size, sizeof(size), 1);
+   if (size > sizeof(g_LmParams))
+      size = sizeof(g_LmParams);
+   movefunc(&g_LmParams, size, 1);
+   if (saving)
+      return;
+
+   if (size >= offsetof(sLmParams, unknown0)) {
+      if (g_LmParams.atten > 0.0)
+         SetLmParams(g_LmParams.atten, g_LmParams.sat);
+      else
+         SetDefaultLmParams();
+      if (size >= offsetof(sLmParams, unknown3)
+       && size >= offsetof(sLmParams, lm_flags)
+       && size >= sizeof(g_LmParams))
+         portal_lm_flags = g_LmParams.lm_flags;
+   } else
+      SetDefaultLmParams();
+}
+
+// end of lightmap calculation parameters
+//////////////////////////////////////////////////
+
 enum eMinorVersions
 {
    kSizeHeader = 18, 
 }; 
 
-#ifdef RGB_LIGHTING
 TagFileTag WrTag = { "WRRGB" };
-#else
-TagFileTag WrTag = { "WR" };
-#endif
+TagFileTag WrOldTag = { "WR" };
 TagVersion WrVersion = { 0, 24 };
 TagVersion AcceptWrVersion = { 0, 24 }; 
+TagFileTag WrExtTag = { "WREXT" };
+TagVersion WrExtVersion = { 0, 30 };
+TagVersion AcceptWrExtVersion = { 0, 30 };
+TagVersion WrOldVersion = { 0, 23 };
+TagVersion AcceptWrOldVersion = { 0, 23 };
+TagFileTag WrSizeTag = { "WRSIZE" };
+TagVersion WrSizeVersion = { 0, 1 };
+TagVersion AcceptWrSizeVersion = { 0, 1 };
 
 static BOOL setup_tagfile(ITagFile* file, TagFileTag *tag, 
                           TagVersion *version, TagVersion* accept)
@@ -725,7 +1087,7 @@ static void cleanup_tagfile(ITagFile* file)
 // water tag file thingbobs
 
 TagFileTag WaterMotionTag = { "CELL_MOTION" };
-TagVersion WaterMotionVersion = { 0, 1 };
+TagVersion WaterMotionVersion = { 0, 2 };
 TagVersion AcceptWaterMotionVersion = { 0, 1 };
 
 
@@ -767,13 +1129,27 @@ static void water_db_message(DispatchData* msg)
             TagVersion v = WaterMotionVersion; 
             if (setup_tagfile(data.save, &WaterMotionTag, &v, &AcceptWaterMotionVersion) )
             {
-               ReadWriteWaterMotion(movefunc);
+               ReadWriteWaterMotion(movefunc, &v, DB_MSG(msg->subtype) == kDatabaseLoad);
                cleanup_tagfile(data.save);
             }
          }
          break; 
 
    }
+}
+
+// fill in the extension header for the world rep we're about to save
+static void PrepareWrExt(sWrExtHeader *hdr)
+{
+   int i;
+
+   hdr->flags &= ~kWrExtEnvZones;
+   hdr->version = kWrExtMaxVersion;
+   for (i = 0; i < wr_num_cells; i++)
+      if (wr_cell_env_zone[i]) {
+         hdr->flags |= kWrExtEnvZones;
+         return;
+      }
 }
 
 static void db_message(DispatchData* msg)
@@ -792,11 +1168,9 @@ static void db_message(DispatchData* msg)
 
          wrBspTreeDeallocate();
 
-#ifdef EDITOR
-         free_csg_internal_database();
-#endif 
-
          AnimLightClear();
+
+         portal_lm_flags = DEFAULT_LM_FLAGS;
 
          portal_cleanup_water_hack(); 
 
@@ -810,15 +1184,26 @@ static void db_message(DispatchData* msg)
       {
          if (msg->subtype & kDBMap)    // Save world info into the MAP file.
          {
-            if (!gedit_editted && wr_num_cells > 0)
+            ITagFile* file = data.save; 
+            TagVersion v;
+
+            if (wr_num_cells > 0)
             {
-               ITagFile* file = data.save; 
-               TagVersion v = WrVersion;
-               if (setup_tagfile(file, &WrTag, &v,&AcceptWrVersion))
+               PrepareWrExt(&g_WrExt);
+               v = WrExtVersion;
+               if (sunlight_index)
+                  g_WrExt.flags |= kWrExtNoSunSlot;
+               else
+                  g_WrExt.flags &= ~kWrExtNoSunSlot;
+
+               if (setup_tagfile(file, &WrExtTag, &v, &AcceptWrExtVersion))
                {             
-                  ulong size = 0; 
+                  ulong size;
+
+                  file->Write((char*)&g_WrExt, sizeof(g_WrExt));
 
                   // make room for the size 
+                  size = 0;
                   file->Write((char*)&size,sizeof(size));
 
                   // write the world rep
@@ -827,27 +1212,42 @@ static void db_message(DispatchData* msg)
                   // write the light stuff
                   ReadWriteLight(movefunc);
 
-                  // write the csg editting stuff
-#ifdef EDITOR
-                  save_csg_internal_database(movefunc);
-#endif 
-
                   // backpatch the writen size 
-                  file->Seek(0,kTagSeekFromStart); 
+                  file->Seek(sizeof(g_WrExt),kTagSeekFromStart); 
                   file->Write((char*)&size,sizeof(size)); 
 
-                  cleanup_tagfile(data.save);
+                  cleanup_tagfile(file);
                }
             }
 
-            TagVersion v = FogVersion;
-            if (setup_tagfile(data.save, &FogTag, &v, &AcceptFogVersion))
+            if (g_WrExt.version <= 2)
             {
-               ReadWriteFog(movefunc);
-               cleanup_tagfile(data.save);
+               v = FogVersion;
+               if (setup_tagfile(file, &FogTag, &v, &AcceptFogVersion))
+               {
+                  ReadWriteFog(movefunc);
+                  cleanup_tagfile(file);
+               }
             }
 
-            texture_Save(data.save); 
+            v = LmParamVersion;
+            if (setup_tagfile(file, &LmParamTag, &v, &AcceptLmParamVersion))
+            {
+               ReadWriteLmParams(TRUE);
+               cleanup_tagfile(file);
+            }
+
+            if (g_WrSize != DEFAULT_WR_SIZE)
+            {
+               v = WrSizeVersion;
+               if (setup_tagfile(file, &WrSizeTag, &v, &AcceptWrSizeVersion))
+               {
+                  movefunc(&g_WrSize, sizeof(g_WrSize), 1);
+                  cleanup_tagfile(file);
+               }
+            }
+
+            texture_Save(file); 
          }
          break;
       }
@@ -858,42 +1258,105 @@ static void db_message(DispatchData* msg)
          {
             ITagFile* file = data.load;
             TagVersion v = WrVersion; 
-            if (setup_tagfile(file, &WrTag, &v, &AcceptWrVersion))
+
+            g_bWRVersionFailed = FALSE;
+            ResetWrExt();
+            g_WrSize = DEFAULT_WR_SIZE;
+
+            if (!setup_tagfile(file, &WrTag, &v, &AcceptWrVersion))
+            {
+               v = WrExtVersion;
+               if (setup_tagfile(file, &WrExtTag, &v, &AcceptWrExtVersion))
+               {
+                  ulong hdr_size;
+
+                  file->Read((char*)&hdr_size, sizeof(hdr_size));
+                  if (hdr_size > sizeof(g_WrExt)
+                   || (file->Read((char*)&g_WrExt.version, hdr_size - sizeof(g_WrExt.size)),
+                       g_WrExt.version > kWrExtMaxVersion))
+                  {
+                     g_bWRVersionFailed = TRUE;
+                     LogMsg("ERROR: Failed to load WR, mission requires a newer game version.");
+                     goto wr_done;
+                  }
+                  SetLightmapFormat(g_WrExt.lightmap_format);
+                  SetLightmapScale(g_WrExt.lightmap_scale);
+                  SetLightmappedWater((g_WrExt.flags >> 1) & 1);
+               }
+               else
+               {
+                  v = WrOldVersion;
+                  if (!setup_tagfile(file, &WrOldTag, &v, &AcceptWrOldVersion))
+                     goto wr_done;
+                  g_WrExt.version = -1;
+                  SetLightmapFormat(1);
+               }
+            }
+
             {
                ulong size;
-               if (v.minor >= kSizeHeader)
-                  file->Read((char*)&size,sizeof(size)); 
-               else 
+               if (v.major <= 0 && v.minor < kSizeHeader)
                   size = file->BlockSize(&WrTag);
+               else 
+                  file->Read((char*)&size,sizeof(size)); 
 
                AllocMemBuf(size); 
 
                // load the world rep
-               ReadWR(movefunc);
+               if ((int)g_WrExt.version <= -1)
+                  ReadWROld(movefunc);
+               else
+                  ReadWR(movefunc);
+
+               if ((int)g_WrExt.version <= -1 || (g_WrExt.flags & kWrExtNoSunSlot)) {
+                  sunlight_index = NO_SUNLIGHT_INDEX;
+                  first_light = 0;
+                  num_light = 0;
+               } else {
+                  sunlight_index = 0;
+                  first_light = 1;
+                  num_light = 1;
+               }
+               memset(&light_data[MAX_STATIC], 0, sizeof(light_data[MAX_STATIC]));
 
                // load the light stuff
-               ReadWriteLight(movefunc);
+               if ((int)g_WrExt.version <= -1)
+                  ReadLightOld(movefunc);
+               else
+                  ReadWriteLight(movefunc);
 
-               // load the csg editting type stuff
-#ifdef EDITOR
-               load_csg_internal_database(movefunc);
-#endif 
-
-               cleanup_tagfile(data.load);
-
-               ConfigSpew("wr_load_spew",("Wr is %d bytes, %d bytes unused\n",MemBuf.next- MemBuf.buf,MemBuf.size - (MemBuf.next - MemBuf.buf))); 
+               cleanup_tagfile(file);
             }
-            else 
-               ged_validate_level(FALSE); 
 
-            v = FogVersion;
-            if (setup_tagfile(data.load, &FogTag, &v, &AcceptFogVersion))
+wr_done:
+            if (g_WrExt.version <= 2)
             {
-               ReadWriteFog(movefunc);
-               cleanup_tagfile(data.load);
+               v = FogVersion;
+               if (setup_tagfile(file, &FogTag, &v, &AcceptFogVersion))
+               {
+                  ReadWriteFog(movefunc);
+                  cleanup_tagfile(file);
+                  WeatherCopyPortalFog();
+               }
             }
 
-            texture_Load(data.load); 
+            v = LmParamVersion;
+            if (setup_tagfile(file, &LmParamTag, &v, &AcceptLmParamVersion))
+            {
+               ReadWriteLmParams(FALSE);
+               cleanup_tagfile(file);
+            }
+            else
+               SetDefaultLmParams();
+
+            v = WrSizeVersion;
+            if (setup_tagfile(file, &WrSizeTag, &v, &AcceptWrSizeVersion))
+            {
+               movefunc(&g_WrSize, sizeof(g_WrSize), 1);
+               cleanup_tagfile(file);
+            }
+
+            texture_Load(file); 
          }
 
          break;

@@ -12,6 +12,7 @@
 #include <lgd3d.h>
 #include <setup.h>
 #include <dbg.h>
+#include <config.h>
 
 #ifndef SHIP
 #include <mprintf.h>
@@ -37,16 +38,20 @@ typedef struct lgd3ds_device_enum_info {
    ulong    requested_flags;
 } lgd3ds_device_enum_info;
 
-static int num_devices = -2;
-static lgd3ds_device_info *psDeviceList[MAX_DEVICES];
-static BOOL no_d3d = TRUE;
-static int bDepthBuffer;
-static int bWindowed;
+int num_devices = -2;
+lgd3ds_device_info *psDeviceList[MAX_DEVICES];
+BOOL no_d3d = TRUE;
+static BOOL enumerated_d3d9;
+int bDepthBuffer;
+int bWindowed;
 
 static BOOL PASCAL c_DDEnumCallback(LPGUID lpGUID, char *lpDriverDescription, char *lpDriverName, void *lpContext);
 static void GetDevices(lgd3ds_device_enum_info *info);
 static HRESULT WINAPI c_EnumDisplayModesCallback(LPDDSURFACEDESC pSD, LPVOID data);
 static HRESULT WINAPI c_EnumDevicesCallback(LPGUID lpGuid, LPSTR lpDeviceDescription, LPSTR lpDeviceName, LPD3DDEVICEDESC pDeviceDesc, LPD3DDEVICEDESC lpD3DHELDeviceDesc, LPVOID lpUserArg);
+
+int lgd3d_enumerate_devices_d3d9(DWORD flags);
+extern "C" void lgd3d_unenumerate_devices(void);
 
 int lgd3d_enumerate_devices(void)
 {
@@ -57,24 +62,44 @@ int lgd3d_enumerate_devices_capable_of(DWORD flags)
 {
     if (num_devices < -1)
     {
-        if (LoadDirectDraw())
+        if (config_is_defined("use_d3d_display"))
+        {
+            if (LoadDirect3D9())
+            {
+                if (!enumerated_d3d9)
+                {
+                    lgd3d_unenumerate_devices();
+                    enumerated_d3d9 = TRUE;
+                }
+                return lgd3d_enumerate_devices_d3d9(flags);
+            }
+            return num_devices;
+        }
+        if (enumerated_d3d9 == TRUE)
+        {
+            lgd3d_unenumerate_devices();
+            enumerated_d3d9 = FALSE;
+        }
+        if (!LoadDirectDraw())
+        {
+            num_devices = -1;
+            return -1;
+        }
         {
             lgd3ds_device_enum_info sDEinfo;
             sDEinfo.device_number = 0;
             sDEinfo.requested_flags = flags;
+            LogMsg("Enumerating DX6 adapters...");
+            LogIncIndent();
             DynDirectDrawEnumerate(c_DDEnumCallback, &sDEinfo);
+            LogDecIndent();
+            LogMsg("Enumeration done");
+            if (sDEinfo.device_number == 0)
+                LogMsg("** failed to find any supported hardware 3D devices, make sure hardware acceleration is enabled in the driver/OS");
             if (no_d3d && sDEinfo.device_number == 0)
-            {
                 num_devices = -1;
-            }
             else
-            {
                 num_devices = sDEinfo.device_number;
-            }
-        }
-        else
-        {
-            num_devices = -1;
         }
     }
     return num_devices;
@@ -85,7 +110,7 @@ extern "C" void lgd3d_unenumerate_devices(void)
    int i;
    for (i = 0; i < num_devices; i++) {
 
-      free(psDeviceList[i]);
+      Free(psDeviceList[i]);
       psDeviceList[i] = NULL;
    }
    num_devices = -2;
@@ -109,77 +134,120 @@ static BOOL PASCAL c_DDEnumCallback(LPGUID lpGUID, char *lpDriverDescription, ch
 {
    lgd3ds_device_enum_info *info = (lgd3ds_device_enum_info *)lpContext;
 
+   LogMsg1("Adapter \"%s\"", lpDriverName);
+   LogIncIndent();
+   if (LogGetOptions() & kLogToAll)
+   {
+      LogMsg1("descr     : %s", lpDriverDescription);
+      if (lpGUID)
+         LogMsg(_LogFmt("ddraw guid: %08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X", lpGUID->Data1, lpGUID->Data2,
+                        lpGUID->Data3, lpGUID->Data4[0], lpGUID->Data4[1], lpGUID->Data4[2], lpGUID->Data4[3],
+                        lpGUID->Data4[4], lpGUID->Data4[5], lpGUID->Data4[6], lpGUID->Data4[7]));
+   }
    info->p_ddraw_guid = lpGUID;
    info->p_ddraw_desc = lpDriverDescription;
    GetDevices(info);
+   LogDecIndent();
 
    return DDENUMRET_OK;
 }
 
+static BOOL IsModeListed(const short *pModes, short mode)
+{
+   for (; *pModes != -1; pModes++)
+      if (*pModes == mode)
+         return TRUE;
+   return FALSE;
+}
+
+static void AddDesktopModes(lgd3ds_device_enum_info *info)
+{
+   HDC hdc = GetDC(NULL);
+   int bpp = GetDeviceCaps(hdc, BITSPIXEL);
+   ReleaseDC(NULL, hdc);
+   if (info->num_supported >= (int)sizeof(info->supported_modes))
+      return;
+   BOOL bWindowedOnly = config_is_defined("force_windowed");
+   int w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+   int h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+   if (!w)
+      w = GetSystemMetrics(SM_CXSCREEN);
+   if (!h)
+      h = GetSystemMetrics(SM_CYSCREEN);
+   for (int mode = GRM_320x400x8; mode < GRD_MODES; mode++)
+   {
+      grs_mode_info *mi = &grd_mode_info[mode];
+      if (!(mi->flags & GRM_IS_SUPPORTED) || mi->w < 640 || mi->h < 480 || mi->w > w || mi->h > h || mi->bitDepth != bpp)
+         continue;
+      if (IsModeListed(info->supported_modes, (short)mode))
+         continue;
+      info->supported_modes[info->num_supported++] = (short)mode;
+      if (bWindowedOnly)
+         mi->flags |= GRM_CAN_FULLSCREEN | GRM_CAN_WINDOW;
+      else
+         mi->flags = (mi->flags & ~GRM_CAN_FULLSCREEN) | GRM_CAN_WINDOW;
+      if (info->num_supported >= (int)sizeof(info->supported_modes))
+         return;
+   }
+}
+
 static void GetDevices(lgd3ds_device_enum_info *info)
 {
-   HRESULT hResult;
-   LPDIRECTDRAW lpdd;
-   LPDIRECTDRAW4 lpdd4;
    LPDIRECT3D3 lpd3d;
+   LPDIRECTDRAW4 lpdd4;
+   LPDIRECTDRAW lpdd;
    DDCAPS ddcaps;
 
-   hResult = DynDirectDrawCreate(info->p_ddraw_guid, &lpdd, NULL);
-   if (hResult >= 0)
+   if (DynDirectDrawCreate(info->p_ddraw_guid, &lpdd, NULL) < 0)
    {
-      hResult = lpdd->QueryInterface(IID_IDirectDraw4, (void**)&lpdd4);
-      if (hResult == 0)
+      LogMsg("** failed to create ddraw object");
+      return;
+   }
+   if (lpdd->QueryInterface(IID_IDirectDraw4, (void**)&lpdd4) < 0)
+      LogMsg("** failed to obtain ddraw4 interface");
+   else
+   {
+      memset(&ddcaps, 0, sizeof(ddcaps));
+      ddcaps.dwSize = sizeof(ddcaps);
+      if (lpdd4->GetCaps(&ddcaps, NULL) < 0 || !(ddcaps.dwCaps & DDCAPS_3D))
+         LogMsg("** not a 3D adapter");
+      else
       {
-         memset(&ddcaps, 0, sizeof(ddcaps));
-         ddcaps.dwSize = sizeof(ddcaps);
-         hResult = lpdd4->GetCaps(&ddcaps, NULL);
-         if (hResult == 0 && (ddcaps.dwCaps & 1) != 0)
+         bDepthBuffer = (ddcaps.ddsCaps.dwCaps & DDSCAPS_ZBUFFER) != 0;
+         bWindowed = (ddcaps.dwCaps2 & DDCAPS2_CANRENDERWINDOWED) != 0;
+         if (lpdd4->QueryInterface(IID_IDirect3D3, (void**)&lpd3d) < 0 || !lpd3d)
+            LogMsg("** failed to obtain D3D interface");
+         else
          {
-            bDepthBuffer = (ddcaps.ddsCaps.dwCaps & DDSCAPS_ZBUFFER) != 0;
-            bWindowed = (ddcaps.dwCaps2 & DDCAPS2_CANRENDERWINDOWED) != 0;
-            hResult = lpdd4->QueryInterface(IID_IDirect3D3, (void**)&lpd3d);
-            if (hResult == 0)
+            no_d3d = FALSE;
+            LogMsg("Modes");
+            LogIncIndent();
+            info->num_supported = 0;
+            ((IDirectDraw*)lpdd4)->EnumDisplayModes(0, NULL, info, c_EnumDisplayModesCallback);
+            LogDecIndent();
+            if (info->num_supported > 0)
             {
-               no_d3d = FALSE;
-               info->num_supported = 0;
-               ((IDirectDraw*)lpdd4)->EnumDisplayModes(0, NULL, info, c_EnumDisplayModesCallback);
-               if (info->num_supported > 0) {
-                  hResult = lpd3d->EnumDevices(c_EnumDevicesCallback, info);
-                  if (hResult != 0) {
-                     Warning(("EnumDevices failed."));
-                  }
-               }
-               else {
-                  Warning(("Couldn't find any display modes"));
-               }
-               if (lpd3d) {
-                  lpd3d->Release();
-               }
-               lpd3d = NULL;
+               AddDesktopModes(info);
+               LogMsg("Enumerating 3D devices...");
+               LogIncIndent();
+               lpd3d->EnumDevices(c_EnumDevicesCallback, info);
+               LogDecIndent();
+               LogMsg("Enumeration done");
             }
-            else {
-               Warning(("Can't obtain D3D interface."));
-            }
+            else
+               LogMsg("** failed, no supported display modes found");
+            if (lpd3d)
+               lpd3d->Release();
+            lpd3d = NULL;
          }
-         else {
-            Warning(("Not a 3d accelerator."));
-         }
-         if (lpdd4) {
-            lpdd4->Release();
-         }
-         lpdd4 = NULL;
       }
-      else {
-         Warning(("Can't obtain DDraw4 interface."));
-      }
-      if (lpdd) {
-         lpdd->Release();
-      }
-      lpdd = NULL;
+      if (lpdd4)
+         lpdd4->Release();
+      lpdd4 = NULL;
    }
-   else {
-      Warning(("Can't create ddraw object."));
-   }
+   if (lpdd)
+      lpdd->Release();
+   lpdd = NULL;
 }
 
 
@@ -201,6 +269,7 @@ static HRESULT WINAPI c_EnumDisplayModesCallback(LPDDSURFACEDESC pSD, LPVOID dat
       return D3DENUMRET_OK;
 
    info->supported_modes[info->num_supported++] = (short )mode;
+   LogMsg3("%d x %d x %d", pSD->dwWidth, pSD->dwHeight, pSD->ddpfPixelFormat.dwRGBBitCount);
    return D3DENUMRET_OK;
 }
 
@@ -208,36 +277,86 @@ static HRESULT WINAPI c_EnumDevicesCallback(LPGUID lpGuid, LPSTR lpDeviceDescrip
 {
     lgd3ds_device_enum_info* info = (lgd3ds_device_enum_info*)lpUserArg;
     lgd3ds_device_info* device_info;
-    ulong capabilities_flags;
+    ulong capabilities_flags = 0;
     int malloc_size;
+    BOOL bLog = LogGetOptions() & kLogToAll;
+
+    if (bLog)
+    {
+        LogMsg1("Device \"%s\"", lpDeviceName);
+        LogIncIndent();
+        LogMsg1("descr      : %s", lpDeviceDescription);
+        LogMsg(_LogFmt("device guid: %08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X", lpGuid->Data1, lpGuid->Data2,
+                       lpGuid->Data3, lpGuid->Data4[0], lpGuid->Data4[1], lpGuid->Data4[2], lpGuid->Data4[3],
+                       lpGuid->Data4[4], lpGuid->Data4[5], lpGuid->Data4[6], lpGuid->Data4[7]));
+        LogMsg("Device Validation");
+        LogDecIndent();
+    }
 
     if (pDeviceDesc->dcmColorModel == 0)
-        return D3DENUMRET_OK;
-
-    capabilities_flags = 0;
-    if (!(pDeviceDesc->dwDeviceRenderBitDepth & DDBD_16))
     {
-        EnumSpew(("No 16 bit.\n"));
+        if (!bLog)
+            return D3DENUMRET_OK;
+        LogIncIndent();
+        LogIncIndent();
+        LogMsg("** failed, no HW support");
+        LogDecIndent();
+        LogDecIndent();
+        return D3DENUMRET_OK;
+    }
+    if (!(pDeviceDesc->dwDeviceRenderBitDepth & (DDBD_16 | DDBD_32)))
+    {
+        if (!bLog)
+            return D3DENUMRET_OK;
+        LogIncIndent();
+        LogIncIndent();
+        LogMsg("** failed, no 16-bit/32-bit support");
+        LogDecIndent();
+        LogDecIndent();
         return D3DENUMRET_OK;
     }
     if (!(pDeviceDesc->dcmColorModel & D3DCOLOR_RGB))
     {
-        EnumSpew(("device not RGB.\n"));
+        if (!bLog)
+            return D3DENUMRET_OK;
+        LogIncIndent();
+        LogIncIndent();
+        LogMsg("** failed, no RGB support");
+        LogDecIndent();
+        LogDecIndent();
         return D3DENUMRET_OK;
     }
     if (!(pDeviceDesc->dpcTriCaps.dwShadeCaps & D3DPSHADECAPS_COLORGOURAUDRGB))
     {
-        EnumSpew(("no color gouraud shading.\n"));
+        if (!bLog)
+            return D3DENUMRET_OK;
+        LogIncIndent();
+        LogIncIndent();
+        LogMsg("** failed color gouraud shading");
+        LogDecIndent();
+        LogDecIndent();
         return D3DENUMRET_OK;
     }
     if (!(pDeviceDesc->dpcTriCaps.dwTextureCaps & D3DPTEXTURECAPS_ALPHA))
     {
-        EnumSpew(("no alpha blending.\n"));
+        if (!bLog)
+            return D3DENUMRET_OK;
+        LogIncIndent();
+        LogIncIndent();
+        LogMsg("** failed alpha blending");
+        LogDecIndent();
+        LogDecIndent();
         return D3DENUMRET_OK;
     }
     if (!(pDeviceDesc->dwDevCaps & TEXTURE_FLAGS))
     {
-        EnumSpew(("no texture mapping.\n"));
+        if (!bLog)
+            return D3DENUMRET_OK;
+        LogIncIndent();
+        LogIncIndent();
+        LogMsg("** failed texture mapping");
+        LogDecIndent();
+        LogDecIndent();
         return D3DENUMRET_OK;
     }
 
@@ -248,7 +367,13 @@ static HRESULT WINAPI c_EnumDevicesCallback(LPGUID lpGuid, LPSTR lpDeviceDescrip
         capabilities_flags = LGD3DF_CAN_DO_TABLE_FOG;
     else if (info->requested_flags & LGD3DF_TABLE_FOG)
     {
-        EnumSpew(("no table fog\n"));
+        if (!bLog)
+            return D3DENUMRET_OK;
+        LogIncIndent();
+        LogIncIndent();
+        LogMsg("** failed table fog");
+        LogDecIndent();
+        LogDecIndent();
         return D3DENUMRET_OK;
     }
 
@@ -256,7 +381,13 @@ static HRESULT WINAPI c_EnumDevicesCallback(LPGUID lpGuid, LPSTR lpDeviceDescrip
         capabilities_flags |= LGD3DF_CAN_DO_VERTEX_FOG;
     else if (info->requested_flags & LGD3DF_VERTEX_FOG)
     {
-        EnumSpew(("no vertex fog\n"));
+        if (!bLog)
+            return D3DENUMRET_OK;
+        LogIncIndent();
+        LogIncIndent();
+        LogMsg("** failed vertex fog");
+        LogDecIndent();
+        LogDecIndent();
         return D3DENUMRET_OK;
     }
 
@@ -274,8 +405,16 @@ static HRESULT WINAPI c_EnumDevicesCallback(LPGUID lpGuid, LPSTR lpDeviceDescrip
         capabilities_flags |= LGD3DF_CAN_DO_WINDOWED;
 
     if (pDeviceDesc->wMaxTextureBlendStages >= 2 && pDeviceDesc->wMaxSimultaneousTextures >= 2
-        && (WORD)pDeviceDesc->dwFVFCaps >= 2)
+        && (pDeviceDesc->dwFVFCaps & D3DFVFCAPS_TEXCOORDCOUNTMASK) >= 2)
         capabilities_flags |= LGD3DF_CAN_DO_SINGLE_PASS_MT;
+    else if (bLog)
+    {
+        LogIncIndent();
+        LogIncIndent();
+        LogMsg("no multi-texture");
+        LogDecIndent();
+        LogDecIndent();
+    }
 
     if (pDeviceDesc->dpcTriCaps.dwRasterCaps & D3DPRASTERCAPS_DITHER)
         capabilities_flags |= LGD3DF_CAN_DO_DITHER;
@@ -283,19 +422,28 @@ static HRESULT WINAPI c_EnumDevicesCallback(LPGUID lpGuid, LPSTR lpDeviceDescrip
     if (pDeviceDesc->dpcTriCaps.dwRasterCaps & D3DPRASTERCAPS_ANTIALIASSORTINDEPENDENT)
         capabilities_flags |= LGD3DF_CAN_DO_ANTIALIAS;
 
-#line 416
-    AssertMsg(info->device_number < MAX_DEVICES, "Too many d3d devices available.");
+    if (info->device_number >= MAX_DEVICES)
+    {
+        if (!bLog)
+            return D3DENUMRET_OK;
+        LogIncIndent();
+        LogIncIndent();
+        LogMsg("** too many devices enumerated, can't add this");
+        LogDecIndent();
+        LogDecIndent();
+        return D3DENUMRET_OK;
+    }
     malloc_size = sizeof(lgd3ds_device_info) + strlen(info->p_ddraw_desc) + 1
         + sizeof(D3DDEVICEDESC) + (info->num_supported + 1) * sizeof(short);
     if (info->p_ddraw_guid)
     {
-        device_info = (lgd3ds_device_info*)malloc(malloc_size + sizeof(GUID));
+        device_info = (lgd3ds_device_info*)Malloc(malloc_size + sizeof(GUID));
         device_info->p_ddraw_guid = (GUID*)((char*)device_info + malloc_size);
         *device_info->p_ddraw_guid = *info->p_ddraw_guid;
     }
     else
     {
-        device_info = (lgd3ds_device_info*)malloc(malloc_size);
+        device_info = (lgd3ds_device_info*)Malloc(malloc_size);
         device_info->p_ddraw_guid = NULL;
     }
 
@@ -311,6 +459,13 @@ static HRESULT WINAPI c_EnumDevicesCallback(LPGUID lpGuid, LPSTR lpDeviceDescrip
     device_info->flags = capabilities_flags;
 
     psDeviceList[info->device_number++] = device_info;
+    if (!bLog)
+        return D3DENUMRET_OK;
+    LogIncIndent();
+    LogIncIndent();
+    LogMsg2("validated ok, device added (%d, %X)", info->device_number - 1, capabilities_flags);
+    LogDecIndent();
+    LogDecIndent();
     return D3DENUMRET_OK;
 }
 

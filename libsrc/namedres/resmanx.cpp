@@ -17,13 +17,7 @@
 cResourceTypeData* cResMan::GetResourceTypeData(IRes* pRes)
 {
 	IResControl* pResControl;
-	if (FAILED(pRes->QueryInterface(IID_IResControl, (void**)&pResControl)))
-	{
-#line 46
-	CriticalMsg("Resource without an IResControl!");
-	return NULL;
-	}
-	else
+	if (SUCCEEDED(pRes->QueryInterface(IID_IResControl, (void**)&pResControl)))
 	{
 	ulong manData = pResControl->GetManData();
 	pResControl->Release();
@@ -35,6 +29,12 @@ cResourceTypeData* cResMan::GetResourceTypeData(IRes* pRes)
 	}
 
 	return (cResourceTypeData*)manData;
+	}
+	else
+	{
+#line 46
+	CriticalMsg("Resource without an IResControl!");
+	return NULL;
 	}
 }
 
@@ -121,7 +121,6 @@ int cResMan::VerifyStorage(IStore* pStorage)
 
 void cResMan::MungePaths(const char* pPathName, const char* pExpRelPath, char** ppRelPath, char** ppName, char* pOldSlash, int* pbCombinedPaths)
 {
-	const char* pImpRelPath = NULL;
 	*pbCombinedPaths = 0;
 
 #line 173
@@ -144,12 +143,9 @@ void cResMan::MungePaths(const char* pPathName, const char* pExpRelPath, char** 
 	else
 	{
 	int nImpLen;
+	const char* pImpRelPath = NULL;
 
-	if (i < 0)
-	{
-		*ppName = (char*)pPathName;
-	}
-	else
+	if (i >= 0)
 	{
 		char* pNamePos = const_cast<char*>(&pPathName[i]);
 		*pOldSlash = *pNamePos;
@@ -158,14 +154,17 @@ void cResMan::MungePaths(const char* pPathName, const char* pExpRelPath, char** 
 		*ppName = (char*)(pNamePos + 1);
 		nImpLen = i;
 	}
+	else
+	{
+		*ppName = (char*)pPathName;
+	}
 
 	if (pExpRelPath)
 	{
 		if (pImpRelPath)
 		{
+			int needSlash = 0;
 			*pbCombinedPaths = 1;
-
-			int needSlash;
 			size_t nExpLen = strlen(pExpRelPath);
 			if (pExpRelPath[nExpLen - 1] != '/' && pExpRelPath[nExpLen - 1] != '\\')
 			{
@@ -173,7 +172,7 @@ void cResMan::MungePaths(const char* pPathName, const char* pExpRelPath, char** 
 				++nExpLen;
 			}
 
-			*ppRelPath = static_cast<char*>(Malloc(nExpLen + nImpLen + 1));
+			*ppRelPath = new char[nExpLen + nImpLen + 1];
 			strcpy(*ppRelPath, pExpRelPath);
 
 			if (needSlash)
@@ -201,7 +200,7 @@ void cResMan::RestorePath(char* pPath, char* pName, char OldSlash, int bCombined
 	*(pName - 1) = OldSlash;
 
 	if (bCombinedPaths)
-	Free(pPath);
+	delete [] pPath;
 }
 
 ///////////////////////////////////////
@@ -232,8 +231,6 @@ IRes* cResMan::GetResource(const char* pName, const char* pTypeName, IStore* pSt
 
 IRes* cResMan::CreateResource(IStore* pStorage, const char* pName, const char* pExt, const char* pTypeName, uint)
 {
-	char cEmpty = '\0';
-	IResMemOverride* pResMem = NULL;
 	IRes* pResource = NULL;
 	cResourceData* pData = NULL;
 	cResourceTypeData* pTypeData = NULL;
@@ -244,16 +241,19 @@ IRes* cResMan::CreateResource(IStore* pStorage, const char* pName, const char* p
 	if (pStorage == NULL || pName == NULL)
 	return NULL;
 
+	char cEmpty = '\0';
 	if (pExt == NULL)
 	pExt = &cEmpty;
 
-	IResType* pType = GetResType(pTypeName);
+	cNamedResType* pTypeEntry = m_ResTypeByNameHash.Search(pTypeName);
+	IResType* pType = pTypeEntry ? pTypeEntry->m_pType : NULL;
 	if (pType == NULL)
 	{
 	CriticalMsg("Caller asked to create unknown type of resource!");
 	return NULL;
 	}
 
+	IResMemOverride* pResMem = NULL;
 	pResource = pType->CreateRes(pStorage, pName, pExt, &pResMem);
 
 	if (pResource)
@@ -296,82 +296,79 @@ void cResMan::FreeData(cResourceTypeData* pData, BOOL bTestUser)
 	IResMemOverride* pResMem;
 	cResourceTypeData* pTestData;
 	cAutoResThreadLock lock;
-	if (!pData)
-		return;
-	if (pData->m_pProxiedRes)
-		pTestData = pData->m_pProxiedRes;
-	else
-		pTestData = pData;
-
-	AssertMsg2(bTestUser == 0 || pTestData->m_nUserLockCount == 0, "ResMan FreeData callback ignored. UserLock count = %d for %s\n", pTestData->m_nUserLockCount, pTestData->GetName());
-
-
-
-
-
-	AssertMsg2(pTestData->m_nInternalLockCount == 1, "ResMan FreeData callback ignored. Internal Lock count = %d for %s\n", pTestData->m_nInternalLockCount, pTestData->GetName());
-
-	if (bTestUser && pTestData->m_nUserLockCount || pTestData->m_nInternalLockCount != 1)
+	if (pData)
 	{
-
-		CriticalMsg("Not Freeing locked data");
-		return;
-	}
-
-	pData->m_nInternalLockCount = 0;
-	if (pData->m_pProxiedRes == 0)
-	{
-		IResControl* pResControl;
-
-		if (pData->m_pResMem)
-			pResMem = pData->m_pResMem;
+		if (pData->m_pProxiedRes)
+			pTestData = pData->m_pProxiedRes;
 		else
-			pResMem = &m_DefResMem;
+			pTestData = pData;
 
-		if (SUCCEEDED(pData->m_pRes->QueryInterface(IID_IResControl, (void**)&pResControl)))
+		AssertMsg2(bTestUser == 0 || pTestData->m_nUserLockCount == 0, "ResMan FreeData callback ignored. UserLock count = %d for %s\n", pTestData->m_nUserLockCount, pTestData->GetName());
+
+		AssertMsg2(pTestData->m_nInternalLockCount == 1, "ResMan FreeData callback ignored. Internal Lock count = %d for %s\n", pTestData->m_nInternalLockCount, pTestData->GetName());
+
+		if ((!bTestUser || !pTestData->m_nUserLockCount) && pTestData->m_nInternalLockCount == 1)
 		{
-#ifndef SHIP
-			if (g_fResPrintDrops)
+			pData->m_nInternalLockCount = 0;
+			if (pData->m_pProxiedRes)
 			{
-				char* pathName;
-				pData->m_pRes->GetCanonPathName(&pathName);
-				mprintf("cResMan::FreeData(): Freeing %s\n", pathName);
-
-				if (pathName)
-				{
-#line 439
-					Free(pathName);
-				}
+				pData->m_pProxiedRes = NULL;
 			}
+			else
+			{
+				IResControl* pResControl;
+
+				if (SUCCEEDED(pData->m_pRes->QueryInterface(IID_IResControl, (void**)&pResControl)))
+				{
+					if (pData->m_pResMem)
+						pResMem = pData->m_pResMem;
+					else
+						pResMem = &m_DefResMem;
+
+#ifndef SHIP
+					if (g_fResPrintDrops)
+					{
+						char* pathName;
+						pData->m_pRes->GetCanonPathName(&pathName);
+						mprintf("cResMan::FreeData(): Freeing %s\n", pathName);
+
+						if (pathName)
+						{
+#line 439
+							operator delete(pathName);
+						}
+					}
 #endif
 
 #line 443
-			if (!pResControl->FreeData(pData->m_pData, pData->m_nSize, pResMem))
-				Warning(("cResMan::FreeData -- couldn't free resource!\n"));
+					if (!pResControl->FreeData(pData->m_pData, pData->m_nSize, pResMem))
+						Warning(("cResMan::FreeData -- couldn't free resource!\n"));
 
-			ResStat(m_pResStats->LogStatRes(pData->m_pRes, MemFreed));
-			pResControl->Release();
+					ResStat(m_pResStats->LogStatRes(pData->m_pRes, MemFreed));
+					pResControl->Release();
+				}
+			}
+			pData->m_pData = NULL;
+			pData->m_pRes->Release();
+		}
+		else
+		{
+			CriticalMsg("Not Freeing locked data");
 		}
 	}
-	else
-	{
-		pData->m_pProxiedRes = NULL;
-	}
-
-	pData->m_pData = NULL;
-	pData->m_pRes->Release();
 }
 
 ///////////////////////////////////////
 
 IResType* cResMan::GetResType(const char* pTypeName)
 {
+	if (!pTypeName || !*pTypeName)
+	return NULL;
+
 	cNamedResType* pTypeEntry = m_ResTypeByNameHash.Search(pTypeName);
-	if (!pTypeEntry)
-	{
+	if (pTypeEntry)
+	return pTypeEntry->m_pType;
+
 	Warning(("GetResType called with unknown type %s!\n", pTypeName));
 	return NULL;
-	}
-
-	return pTypeEntry->m_pType;
 }

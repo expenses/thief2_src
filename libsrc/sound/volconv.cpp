@@ -58,7 +58,7 @@ static void Init(void)
 
 static float LinToMb(double linearVol) {
     assert(linearVol != 0.0);
-    return float(log(1.0 / linearVol)) * -1000.0f * sgOneOverLog2;
+    return log(1.0 / linearVol) * -1000.0f * sgOneOverLog2;
 }
 
 float VolMillibelToLinear(float millibels)
@@ -76,10 +76,10 @@ float VolMillibelToLinear(float millibels)
         if (diff == 1)
             break;
         int iMid = iLeft + (diff >> 1);
-        if (sgLinToMbTable[iMid] > millibels)
-            iRight = iMid;
-        else
+        if (millibels >= sgLinToMbTable[iMid])
             iLeft = iMid;
+        else
+            iRight = iMid;
     }
 
     return LerpPreDiv(millibels, sgLinToMbTable[iLeft], sgOneOverDelta[iLeft], (float) iLeft, (float) iRight) * 0.032258064f;

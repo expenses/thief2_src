@@ -39,6 +39,7 @@ typedef struct _ui_event
 #define UI_EVENT_KBD_POLL       0x00000020
 #define UI_EVENT_MOUSE          0x00000004
 #define UI_EVENT_MOUSE_MOVE     0x00000008
+#define UI_EVENT_MOUSE_EXTRA    0x00000020
 #define UI_EVENT_JOY            0x00000010
 #define UI_EVENT_MIDI           0x10000000  // Hey, gotta be ready for the future.
 #define UI_EVENT_USER_DEFINED   0x80000000
@@ -139,6 +140,19 @@ typedef bool (*uiHandlerProc)(uiEvent* e, Region* r, void* state);
 // offered those events specified by its typemask; it automatically rejects
 // any other events.
 
+typedef struct _ui_trap_slot
+{
+   Region* region;
+   ulong evmask;
+   uiHandlerProc proc;
+   void* state;
+} uiTrapSlot;
+
+EXTERN uiTrapSlot ui_trap_slot;
+EXTERN float ui_mousestate_fx;
+EXTERN float ui_mousestate_fy;
+EXTERN ulong ui_float_mouse_tstamp;
+EXTERN errtype uiInstallTrapHandler(Region* v, ulong evmask, uiHandlerProc proc, void* state, int* id);
 EXTERN errtype uiInstallRegionHandler(Region* v, ulong evmask, uiHandlerProc proc, void* state, int* id);
 // installs an event handler at the front of r's handler chain.  The event handler
 // will call "proc" with the event, the region "v", and the value of "state"
@@ -269,11 +283,11 @@ EXTERN ushort uiDoubleClickTime;
 EXTERN ushort uiDoubleClickDelay;
 // The maximum allowed time between the first down and up event in a double click
 
-EXTERN bool uiDoubleClicksOn[NUM_MOUSE_BTNS];
+EXTERN BOOL uiDoubleClicksOn[NUM_MOUSE_BTNS];
 // are double clicks allowed for the specified button?
 // defaults to FALSE
 
-EXTERN bool uiAltDoubleClick;
+EXTERN BOOL uiAltDoubleClick;
 // Whether alt-click should emulate double click.
 // Defaults to FALSE;
 
@@ -309,7 +323,7 @@ typedef bool (*uiEventRecordFunc)(uiEvent *ev);
 // one to get the event if the other doesn't.  This is done as an
 // optimization, I guess, but now you can control it.
 // This defaults to FALSE -JF
-EXTERN bool uiAllowOverlappingRegions;
+EXTERN BOOL uiAllowOverlappingRegions;
 
 
 EXTERN uiEventRecordFunc ui_recording_func;

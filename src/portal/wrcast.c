@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/portal/wrcast.c,v 1.42 2000/02/19 13:18:52 toml Exp $
 
 /* ----- /-/-/-/-/-/-/-/-/ <<< (((((( /\ )))))) >>> \-\-\-\-\-\-\-\-\ ----- *\
@@ -249,6 +248,7 @@ bool debug_raycast;
 
 #define RAYCAST_EPSILON 0.001
 #define EXTENDED_TIME_RAYCAST_EPSILON (RAYCAST_EPSILON / 3.0)
+#define RAYCAST_SLOW_EPSILON 0.0001
 #define HULL_TEST_EPSILON 0.00025
 
 
@@ -675,6 +675,9 @@ bool PortalRaycast(Location *start_loc, Location *end_loc,
    int plane_is_all_portals;
    int num_portals_in_plane;
    int num_portals_to_test;
+   int prev_cell;
+   PortalPlane *hit_plane = NULL;
+   bool result = TRUE;
    _PortalRaycastExit possible_exit[256];
 
 #ifndef SHIP
@@ -686,7 +689,7 @@ bool PortalRaycast(Location *start_loc, Location *end_loc,
    cur_cell = CellFromLoc(start_loc);
 
    // set our return value & contact info
-   PortalRaycastResult = TRUE;
+   PortalRaycastResult = result;
    PortalRaycastPlane = PLANE_INVALID;
 
 #ifndef SHIP
@@ -708,13 +711,8 @@ if (use_old_raycast)
    // check to make sure we're in the database
    if (cur_cell == CELL_INVALID) {
 
-      // stuff our globals used for query functions and return FALSE
-      PortalRaycastCell = CELL_INVALID;
       SpewRaycast (("Started outside.\n"));
-      *hit_loc = *start_loc;
-      PortalRaycastResult = FALSE;
-
-      goto finished;
+      goto outside;
    }
 
 
@@ -727,6 +725,9 @@ if (use_old_raycast)
    // along a ray three times the length of the one passed in.
    mx_sub_vec(&ray_vector, &end_point, &start_point);
    ray_length = mx_mag_vec(&ray_vector);
+
+   if (ray_length == 0.0)
+      return result;
 
    if (use_zero_epsilon) {
       time_epsilon = space_epsilon = 0.0;
@@ -744,6 +745,8 @@ if (use_old_raycast)
 
    // So now our ray runs from early_point to end_point.
    mx_scaleeq_vec(&ray_vector, 3.0);
+
+   prev_cell = -70000;
 
    // We advance through the cells until the next plane ahead is at
    // least as far along the ray as our endpoint.
@@ -779,6 +782,7 @@ if (use_old_raycast)
                if (time < PortalRaycastTime) {
                   PortalRaycastTime = time;
                   cur_plane_index = plane_index;
+                  hit_plane = cur_plane;
                }
             }
          }
@@ -831,6 +835,9 @@ if (use_old_raycast)
       // If this plane is nothing but one big portal, we go through it.
       if (num_portals_in_plane == 1
        && plane_is_all_portals) {
+         if (possible_exit[0].poly->destination == prev_cell)
+            goto finished_with_collision;
+         prev_cell = cur_cell;
          cur_cell = possible_exit[0].poly->destination;
       } else {
          // Here's the nasty case.  A surface with more than one
@@ -862,9 +869,11 @@ if (use_old_raycast)
                   break;
             }
 
-            if (i == num_portals_to_test && !plane_is_all_portals)
+            if ((i == num_portals_to_test && !plane_is_all_portals)
+             || possible_exit[i].poly->destination == prev_cell)
                goto finished_with_collision;
 
+            prev_cell = cur_cell;
             cur_cell = possible_exit[i].poly->destination;
          }
       }
@@ -873,12 +882,53 @@ if (use_old_raycast)
    // We set a few globals before we leave, for anyone who wants to
    // know more about what we hit and where.
 finished_with_collision:
-   PortalRaycastResult = FALSE;
    PortalRaycastCell = cur_cell;
-   mx_scale_add_vec(&PortalRaycastHit, &early_point, &ray_vector,
-                    PortalRaycastTime);
+   result = FALSE;
+   PortalRaycastResult = result;
 
-   hit_loc->vec = PortalRaycastHit;
+   if (hit_plane) {
+      double start_dist, end_dist, time;
+      plane_norm = &hit_plane->normal;
+      start_dist = plane_norm->x * start_loc->vec.x
+                 + plane_norm->y * start_loc->vec.y
+                 + plane_norm->z * start_loc->vec.z
+                 + hit_plane->plane_constant;
+      end_dist = plane_norm->x * end_loc->vec.x
+               + plane_norm->y * end_loc->vec.y
+               + end_loc->vec.z * plane_norm->z
+               + hit_plane->plane_constant;
+
+      if (start_dist <= end_dist || start_dist < 0) {
+         PortalRaycastHit = start_loc->vec;
+         PortalRaycastTime = 0;
+      } else {
+         time = start_dist / (start_dist - end_dist);
+         PortalRaycastHit.x = (end_loc->vec.x - start_loc->vec.x) * time
+                            + start_loc->vec.x;
+         PortalRaycastHit.y = (end_loc->vec.y - start_loc->vec.y) * time
+                            + start_loc->vec.y;
+         PortalRaycastHit.z = (end_loc->vec.z - start_loc->vec.z) * time
+                            + start_loc->vec.z;
+         PortalRaycastTime = time;
+         if (PortalRaycastHit.x * plane_norm->x
+           + PortalRaycastHit.y * plane_norm->y
+           + PortalRaycastHit.z * plane_norm->z
+           + hit_plane->plane_constant < 0) {
+            PortalRaycastHit.x += plane_norm->x * RAYCAST_SLOW_EPSILON;
+            PortalRaycastHit.y += plane_norm->y * RAYCAST_SLOW_EPSILON;
+            PortalRaycastHit.z += plane_norm->z * RAYCAST_SLOW_EPSILON;
+         }
+      }
+
+      hit_loc->vec = PortalRaycastHit;
+      return result;
+   }
+
+outside:
+   PortalRaycastTime = 0;
+   *hit_loc = *start_loc;
+   PortalRaycastCell = CELL_INVALID;
+   PortalRaycastResult = FALSE;
 
 finished:
    return PortalRaycastResult;
@@ -911,6 +961,9 @@ bool PortalRaycastRefs(Location *start_loc, Location *end_loc,
    int plane_is_all_portals;
    int num_portals_in_plane;
    int num_portals_to_test;
+   int prev_cell;
+   int next_cell;
+   PortalPlane *hit_plane = NULL;
    _PortalRaycastExit possible_exit[256];
    PortalRaycastRefCount = 0;
 
@@ -929,13 +982,8 @@ bool PortalRaycastRefs(Location *start_loc, Location *end_loc,
    // check to make sure we're in the database
    if (cur_cell == CELL_INVALID) {
 
-      // stuff our globals used for query functions and return FALSE
-      PortalRaycastCell = CELL_INVALID;
       SpewRaycast (("Started outside.\n"));
-      *hit_loc = *start_loc;
-      PortalRaycastResult = FALSE;
-
-      goto finished;
+      goto outside;
    }
 
 
@@ -948,6 +996,9 @@ bool PortalRaycastRefs(Location *start_loc, Location *end_loc,
    // along a ray three times the length of the one passed in.
    mx_sub_vec(&ray_vector, &end_point, &start_point);
    ray_length = mx_mag_vec(&ray_vector);
+
+   if (ray_length == 0.0)
+      goto finished;
 
    if (use_zero_epsilon) {
       time_epsilon = space_epsilon = 0.0;
@@ -966,22 +1017,16 @@ bool PortalRaycastRefs(Location *start_loc, Location *end_loc,
    // So now our ray runs from early_point to end_point.
    mx_scaleeq_vec(&ray_vector, 3.0);
 
+   prev_cell = -70000;
+   PortalRaycastRef[PortalRaycastRefCount++] = cur_cell;
+
    // We advance through the cells until the next plane ahead is at
    // least as far along the ray as our endpoint.
-   while (1) {
-      double start_dist, end_dist, time;
+   do {
       int plane_index, vertex_offset;
       int cur_plane_index;
+      double start_dist, end_dist, time;
       PortalCell *cell = wr_cell[cur_cell];
-
-      PortalRaycastRef[PortalRaycastRefCount++] = cur_cell;
-
-#ifndef SHIP
-      if (PortalRaycastRefCount == RAYCAST_MAX_REFS) {
-         mprintf("PortalRaycastRefs: ran out of refs!\n");
-         goto finished;
-      }
-#endif // ~SHIP
 
       // We want the plane which is in front of us, but closer to our
       // starting point than the other planes in front of us.  We can
@@ -1009,6 +1054,7 @@ bool PortalRaycastRefs(Location *start_loc, Location *end_loc,
                if (time < PortalRaycastTime) {
                   PortalRaycastTime = time;
                   cur_plane_index = plane_index;
+                  hit_plane = cur_plane;
                }
             }
          }
@@ -1061,7 +1107,7 @@ bool PortalRaycastRefs(Location *start_loc, Location *end_loc,
       // If this plane is nothing but one big portal, we go through it.
       if (num_portals_in_plane == 1
        && plane_is_all_portals) {
-         cur_cell = possible_exit[0].poly->destination;
+         next_cell = possible_exit[0].poly->destination;
       } else {
          // Here's the nasty case.  A surface with more than one
          // portal or a mixture of portals and nonportals.  We'll test
@@ -1095,19 +1141,68 @@ bool PortalRaycastRefs(Location *start_loc, Location *end_loc,
             if (i == num_portals_to_test && !plane_is_all_portals)
                goto finished_with_collision;
 
-            cur_cell = possible_exit[i].poly->destination;
+            next_cell = possible_exit[i].poly->destination;
          }
       }
-   }
+
+      if (next_cell == prev_cell)
+         goto finished_with_collision;
+      prev_cell = cur_cell;
+      cur_cell = next_cell;
+      PortalRaycastRef[PortalRaycastRefCount++] = cur_cell;
+   } while (PortalRaycastRefCount != RAYCAST_MAX_REFS);
+
+#ifndef SHIP
+   mprintf("PortalRaycastRefs: ran out of refs!\n");
+#endif // ~SHIP
+   goto finished;
 
    // We set a few globals before we leave, for anyone who wants to
    // know more about what we hit and where.
 finished_with_collision:
-   PortalRaycastResult = FALSE;
    PortalRaycastCell = cur_cell;
-   mx_scale_add_vec(&PortalRaycastHit, &early_point, &ray_vector, PortalRaycastTime);
+   PortalRaycastResult = FALSE;
 
-   hit_loc->vec = PortalRaycastHit;
+   if (hit_plane) {
+      double start_dist, end_dist, time;
+      plane_norm = &hit_plane->normal;
+      start_dist = plane_norm->x * start_loc->vec.x
+                 + plane_norm->y * start_loc->vec.y
+                 + plane_norm->z * start_loc->vec.z
+                 + hit_plane->plane_constant;
+      end_dist = plane_norm->x * end_loc->vec.x
+               + plane_norm->y * end_loc->vec.y
+               + plane_norm->z * end_loc->vec.z
+               + hit_plane->plane_constant;
+
+      if (start_dist <= end_dist || start_dist < 0) {
+         PortalRaycastHit = start_loc->vec;
+         PortalRaycastTime = 0;
+      } else {
+         time = start_dist / (start_dist - end_dist);
+         PortalRaycastHit.x = (end_loc->vec.x - start_loc->vec.x) * time
+                            + start_loc->vec.x;
+         PortalRaycastHit.y = (end_loc->vec.y - start_loc->vec.y) * time
+                            + start_loc->vec.y;
+         PortalRaycastHit.z = (end_loc->vec.z - start_loc->vec.z) * time
+                            + start_loc->vec.z;
+         PortalRaycastTime = time;
+         if (PortalRaycastHit.x * plane_norm->x
+           + PortalRaycastHit.y * plane_norm->y
+           + PortalRaycastHit.z * plane_norm->z
+           + hit_plane->plane_constant < 0)
+            mx_scale_addeq_vec(&PortalRaycastHit, &hit_plane->normal, RAYCAST_SLOW_EPSILON);
+      }
+
+      hit_loc->vec = PortalRaycastHit;
+      return FALSE;
+   }
+
+outside:
+   PortalRaycastTime = 0;
+   *hit_loc = *start_loc;
+   PortalRaycastCell = CELL_INVALID;
+   PortalRaycastResult = FALSE;
 
 finished:
    return PortalRaycastResult;
@@ -1256,7 +1351,6 @@ void compute_raycast_times(int cell, mxs_vector *start, mxs_vector *end,
 }
 
 
-#define RAYCAST_SLOW_EPSILON 0.0001
 
 // We mark those cells which we have determined do not intersect our
 // ray, so we can avoid revisiting them.

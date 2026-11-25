@@ -3,9 +3,9 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sim/simtime.cpp,v 1.16 2000/03/17 17:40:22 bfarquha Exp $
 
+#include <windows.h>
 #include <lg.h>
 #include <loopapi.h>
 
@@ -54,6 +54,8 @@ static struct sSimTime
    tSimTime dTicks; // ticks since last frame
 } gSimTime;
 
+tSimTime gRealFrameTicks = 0;
+
 static tSimTime gFileTicks = 0; // ticks at last save/load
 
 static INetManager *gpNetMan = NULL;
@@ -81,8 +83,8 @@ static tSimTime clamp_frame_time(tSimTime ftime)
          ftime = gParams.maxFrameTime;
    }
 
-   if (gParams.scaleFrameTime > 0.0)
-      ftime *= gParams.scaleFrameTime;
+   if (gParams.scaleFrameTime > 0.0 && gParams.scaleFrameTime != 1.0)
+      ftime *= (double)gParams.scaleFrameTime;
 
    return ftime;
 }
@@ -197,18 +199,20 @@ static void simtime_app_init(void)
 {
 #ifndef SHIP
    COMMANDS(commands,HK_ALL);
+#endif
 
    sSimTimingParams params = *GetSimTimingParams();
    config_get_int("max_frame_time",&params.maxFrameTime);
    config_get_int("min_frame_time",&params.minFrameTime);
 
+#ifndef SHIP
    config_get_int("force_frame_time", &params.maxFrameTime);
    config_get_int("force_frame_time", &params.minFrameTime);
 
    config_get_float("scale_sim_time", &params.scaleFrameTime);
+#endif
 
    SetSimTimingParams(&params);
-#endif
 }
 
 static void simtime_app_term(void)
@@ -305,12 +309,20 @@ typedef struct _StateRecord
 static void SlowFrame(long nMilliseconds)
 {
    long nStart = timeGetTime();
-   while ((timeGetTime()-nStart) < nMilliseconds)
-   {}
+   long nElapsed = timeGetTime()-nStart;
+   while (nElapsed < nMilliseconds)
+   {
+      long nRemaining = nMilliseconds-nElapsed;
+      Sleep(nRemaining > 1 ? nRemaining-1 : 0);
+      nElapsed = timeGetTime()-nStart;
+   }
 }
 
 
+extern "C" void SubtitlesUpdate(uint time);
+
 static int nSlowFrameTime = 0;
+static int nSlowFrameUITime = -1;
 static long nLastRealFrameTime = 0;
 
 #pragma off(unreferenced)
@@ -322,6 +334,7 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
    LoopMsg info;
    long nCurrentRealFrameTime;
    long nRealTimeDelta;
+   int nFrameTime;
 
 
    info.raw = hdata;
@@ -332,6 +345,7 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
       case kMsgResumeMode:
       {
          config_get_int("SlowFrame", &nSlowFrameTime);
+         config_get_int("SlowFrameUI", &nSlowFrameUITime);
          state->spew = config_is_defined("spew_sim_time");
          // Check whether this is a multi-player game whenever we enter the mode
          gpNetMan = AppGetObj(INetManager);
@@ -345,21 +359,31 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
             gSimTime.dTicks = clamp_frame_time(info.frame->dTicks);
          else
             gSimTime.dTicks = 0;
+         gRealFrameTicks = info.frame->dTicks;
          gSimTime.nTicks += gSimTime.dTicks;
 #ifdef DBG_ON
          if (state->spew && gSimTime.dTicks > 0)
             mprintf("[%d] ",gSimTime.nTicks);
 #endif
 
-         if (nSlowFrameTime > 0)
+         if (IsSimTimePassing())
+            nFrameTime = nSlowFrameTime;
+         else
+         {
+            nFrameTime = nSlowFrameUITime;
+            if (nFrameTime < 0)
+               nFrameTime = nSlowFrameTime;
+         }
+         if (nFrameTime > 0)
          {
 //            nCurrentRealFrameTime = tm_get_millisec_unrecorded();
             nCurrentRealFrameTime = timeGetTime();
             nRealTimeDelta = nCurrentRealFrameTime-nLastRealFrameTime;
-            if (nRealTimeDelta < nSlowFrameTime)
-               SlowFrame(nSlowFrameTime-nRealTimeDelta);
+            if (nRealTimeDelta < nFrameTime)
+               SlowFrame(nFrameTime-nRealTimeDelta);
             nLastRealFrameTime = timeGetTime();
          }
+         SubtitlesUpdate(gSimTime.nTicks);
          break;
 
       case kMsgDatabase:

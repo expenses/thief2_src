@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/framewrk/ctagnet.cpp,v 1.6 1999/06/15 13:16:33 Justin Exp $
 //
 // Networking for the cTags array.
@@ -45,7 +44,7 @@
 // string block. Ideally, it should be just a bit larger than we actually
 // want the final table to be. But it's only semi-relevant, since this is
 // only being used for temporary memory anyway...
-#define TAG_STRING_BLOCK_INCREMENT (65536)
+#define TAG_STRING_BLOCK_INCREMENT (1024)
 
 // There's gotta be a better way to do this:
 class cGrowingBlock {

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/textarch.cpp,v 1.12 1998/11/10 23:06:31 mahk Exp $
 #include <textarch.h>
 
@@ -30,12 +29,65 @@
 #include <propfac_.h>
 #include <propbase.h>
 #include <str.h>
+#include <hashset.h>
+#include <hshsttem.h>
+#include <anim_txt.h>
+#include <resapi.h>
 
 // Must be last header 
 #include <dbmem.h>
 
 
 #define TEXROOT "Texture" 
+
+class cFamLoadNameHash : public cStrIHashSet<const char *>
+{
+public:
+   tHashSetKey GetKey(tHashSetNode p) const { return (tHashSetKey) p; }
+};
+
+static cFamLoadNameHash *g_pFamLoadNameHash = NULL;
+
+static BOOL FamLoadNameIgnore(const char *pszName, const char *)
+{
+   return g_pFamLoadNameHash->Search(pszName) != NULL;
+}
+
+static void FamLoadNameLoading(const char *pszName, const char *)
+{
+   g_pFamLoadNameHash->Insert(pszName);
+}
+
+int texmemLoadDir(char *dirname)
+{
+   AutoAppIPtr(ResMan);
+   texmem_callback_idx = 0;
+   texmem_callback_loadid = texmem_cur_loadid++;
+   ectsSecretLoadIdx = 0;
+   texmem_callback_ignore = FamLoadNameIgnore;
+   texmem_callback_loading = FamLoadNameLoading;
+
+   if (!g_pFamLoadNameHash)
+      g_pFamLoadNameHash = new cFamLoadNameHash;
+
+   IResMan_BindAll(pResMan, "*.*", RESTYPE_IMAGE, NULL, (tStoredResCallback) texmem_interpret_new_res, NULL, dirname, 0);
+
+   if (g_pFamLoadNameHash) {
+      delete g_pFamLoadNameHash;
+      g_pFamLoadNameHash = NULL;
+   }
+
+   texmem_callback_idx = TEXMEM_NO_HND;
+   texmem_callback_ignore = NULL;
+   texmem_callback_loading = NULL;
+   texmem_callback_loadid = TEXMEM_LOADID_ANON;
+   for (int i = 0; i < ectsSecretLoadIdx; i++) {
+      if (!ectsSecretLoadCopy[i])
+         break;
+      texmem_anim_check_load(texmem_hnd[ectsSecretLoadCopy[i]], dirname, ectsSecretLoadCopy[i]);
+   }
+   return texmem_cur_loadid - 1;
+}
 
 
 ObjID gTexRoot = OBJ_NULL; 
@@ -122,6 +174,9 @@ static cStr get_tex_name(IRes* pRes)
 
 ObjID BuildOneTextureArchetype(int i)
 {
+   if (i >= BACKHACK_IDX && i <= TEXMEM_EXT_FIRST_IDX)
+      return OBJ_NULL;
+
    IRes *pRes = texmemGetHandle(i);
    if (pRes)
    {
@@ -140,7 +195,7 @@ ObjID BuildOneTextureArchetype(int i)
 
 ObjID ForciblyRebuildOneTextureArchetype(int i)
 {
-   if (i >= BACKHACK_IDX) 
+   if (i >= BACKHACK_IDX && i <= TEXMEM_EXT_FIRST_IDX) 
       return OBJ_NULL; 
 
    if (OBJ_IS_CONCRETE(gArchMap[i]))
@@ -160,13 +215,17 @@ ObjID ForciblyRebuildOneTextureArchetype(int i)
 
 void BuildTextureArchetypes(void)
 {
+   int max = texmemGetMax();
+
    // refresh texroot, just in case 
    gTexRoot = gpObjSys->GetObjectNamed(TEXROOT); 
 
-   for (int i = 0; i < texmemGetMax(); i++)
+   for (int i = 0; i < max; i++)
       BuildOneTextureArchetype(i); 
-   BuildOneTextureArchetype(WATERIN_IDX); 
-   BuildOneTextureArchetype(WATEROUT_IDX); 
+   if (max <= WATERIN_IDX)
+      BuildOneTextureArchetype(WATERIN_IDX); 
+   if (max <= WATEROUT_IDX)
+      BuildOneTextureArchetype(WATEROUT_IDX); 
 }
 
 static void rebuild_one_passively(int i)
@@ -186,8 +245,10 @@ void RebuildTextureArchetypes(void)
 
    for (int i = 0; i < n; i++)
       rebuild_one_passively(i); 
-   rebuild_one_passively(WATERIN_IDX);
-   rebuild_one_passively(WATEROUT_IDX);
+   if (n <= WATERIN_IDX)
+      rebuild_one_passively(WATERIN_IDX);
+   if (n <= WATEROUT_IDX)
+      rebuild_one_passively(WATEROUT_IDX);
 }
 
 
@@ -196,7 +257,7 @@ void RebuildTextureArchetypes(void)
 
 ObjID GetTextureObj(int idx)
 {
-   if (idx < 0 || idx >= BACKHACK_IDX)
+   if (idx < 0 || (idx >= BACKHACK_IDX && idx <= TEXMEM_EXT_FIRST_IDX))
       return OBJ_NULL;
 
    if (gArchMap[idx] == OBJ_NULL)

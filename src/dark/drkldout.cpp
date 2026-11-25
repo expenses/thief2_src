@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkldout.cpp,v 1.22 2000/02/28 14:17:04 kevin Exp $
 #include <comtools.h>
 #include <appagg.h>
@@ -31,6 +30,8 @@
 #include <uigame.h>
 #include <appsfx.h>    // horrible hack.. try and stop me
 #include <rendprop.h>
+#include <mipmap.h>
+#include <hw2dapi.h>
 
 #include <playtest.h>
 #include <config.h>
@@ -38,6 +39,8 @@
 #include <drkmenu.h>
 
 #include <command.h>
+
+#include <mlight.h>
 
 // Include these last
 #include <dbmem.h>
@@ -99,6 +102,7 @@ static Rect slot_rect_idx(const Rect& src, int idx)
 class cLoadout: public cDarkPanel
 {
 public:
+   void DestroySuspendedContainers() { if (mbSuspended) DestroyContainers(); }
    cLoadout(); 
    ~cLoadout(); 
 
@@ -221,6 +225,9 @@ protected:
 
    guiStyle mTextStyle; 
 
+   BOOL mbSuspended; 
+   BOOL mbContainersDestroyed; 
+
 }; 
 
 void cLoadout::RedrawDisplay()
@@ -272,8 +279,13 @@ void cLoadout::sButtList::Destroy()
 // INIT/TERM UI
 //
 
+static BOOL gLoadoutBuyAutoAdvance;
+
 void cLoadout::InitUI()
 {
+   mld_multi_ambient = 0.1;
+   mld_multi_hilight = 0;
+   memset(&mld_multi_rgb_ambient, 0, sizeof(mld_multi_rgb_ambient));
    cDarkPanel::InitUI(); 
    memset(&mTextStyle,0,sizeof(mTextStyle)); 
    guiStyle* the_style = GetCurrentStyle(); 
@@ -330,6 +342,7 @@ void cLoadout::InitUI()
    // setup the "clear" button 
    mClearString = mStrings[(int)kClear]; 
 
+   gLoadoutBuyAutoAdvance = config_is_nonzero("loadout_buy_autoadvance");
 }
 
 void cLoadout::TermUI()
@@ -390,6 +403,7 @@ void cLoadout::ComputeContainers()
 void cLoadout::BuildContainers()
 {
    Assert_(PlayerObjectExists());
+   mbContainersDestroyed = FALSE; 
 
    // Create the store and the cart objects
    AutoAppIPtr_(ObjectSystem,pObjSys); 
@@ -440,14 +454,21 @@ void cLoadout::BuildContainers()
 
 void cLoadout::DestroyContainers()
 {
+   if (mbContainersDestroyed)
+      return; 
+
    // You bought 'em, you keep 'em. 
    mpContainSys->MoveAllContents(PlayerObject(),mContainers[kCartRegion],CTF_COMBINE); 
 
    AutoAppIPtr_(ObjectSystem,pObjSys); 
    pObjSys->Destroy(mContainers[kCartRegion]); 
 
-   AutoAppIPtr(QuestData); 
-   pQuestData->Set(MONEY_QVAR,mCash); 
+   if (!mbSuspended)
+   {
+      AutoAppIPtr(QuestData); 
+      pQuestData->Set(MONEY_QVAR,mCash); 
+   }
+   mbContainersDestroyed = TRUE; 
 }
 
 
@@ -475,6 +496,9 @@ void cLoadout::DrawItemRegion(int r)
 
       if (i < objs.Size() && objs[i] != OBJ_NULL)
       {
+         grs_canvas *big_canvas = gr_alloc_canvas(gr_bm_type_to_flat(grd_canvas->bm.type), grd_canvas->bm.w*2, grd_canvas->bm.h*2);
+         gr_push_canvas(big_canvas);
+         gr_clear(0);
          invRendState* state = invRendBuildState(0,objs[i], NULL, grd_canvas); 
          sInvRendView view; 
          invRendGetView(state,&view); 
@@ -482,6 +506,15 @@ void cLoadout::DrawItemRegion(int r)
          invRendSetView(state,&view); 
          invRendDrawUpdate(state); 
          invRendFreeState(state); 
+         if (big_canvas)
+         {
+            gr_pop_canvas();
+            if (g_pHW2D && (grd_canvas->bm.flags & BMF_RELOCATABLE))
+               gr_scale_bitmap(&big_canvas->bm,0,0,grd_canvas->bm.w,grd_canvas->bm.h);
+            else
+               mm_downsample(&grd_canvas->bm,&big_canvas->bm);
+            gr_free_canvas(big_canvas);
+         }
                                    
          Annotate(objs[i],grd_canvas->bm.w,grd_canvas->bm.h); 
       }
@@ -566,8 +599,21 @@ void cLoadout::draw_obj(ObjID obj, invRendState* state, Rect& r)
    gr_clear(0); // @HACK: should really guiclear here to get the right background, but for loadout, 
                 // its just black anyway.
 
+   grs_canvas *big_canvas = gr_alloc_canvas(gr_bm_type_to_flat(grd_canvas->bm.type), grd_canvas->bm.w*2, grd_canvas->bm.h*2);
+   gr_push_canvas(big_canvas);
+   gr_clear(0);
+
    invRendSetCanvas(state,grd_canvas); 
    invRendDrawUpdate(state); 
+   if (big_canvas)
+   {
+      gr_pop_canvas();
+      if (g_pHW2D && (grd_canvas->bm.flags & BMF_RELOCATABLE))
+         gr_scale_bitmap(&big_canvas->bm,0,0,grd_canvas->bm.w,grd_canvas->bm.h);
+      else
+         mm_downsample(&grd_canvas->bm,&big_canvas->bm);
+      gr_free_canvas(big_canvas);
+   }
    Annotate(obj,grd_canvas->bm.w,grd_canvas->bm.h); 
    gr_pop_canvas();
 
@@ -604,7 +650,7 @@ void cLoadout::DrawSelection()
    }
    sButtList& blist= mButtLists[mRegionSel]; 
 
-
+   uiHideMouse(NULL);
    if (!mpSelState)
    {
       mpSelState = invRendBuildState(INVREND_ROTATE, objs[mSlotSel], NULL, grd_canvas); 
@@ -620,6 +666,7 @@ void cLoadout::DrawSelection()
    }
 
    draw_obj(objs[mSlotSel],mpSelState,blist.mRects[mSlotSel]); 
+   uiShowMouse(NULL);
    
 }
 
@@ -788,11 +835,13 @@ void cLoadout::OnLoopMsg(eLoopMessage msg, tLoopMessageData data)
          BuildContainers(); 
          break; 
       case kMsgExitMode:  // Only exit, NOT suspend
+         mbSuspended = FALSE; 
          DestroyContainers(); 
          break; 
 
       case kMsgSuspendMode:
       {
+         mbSuspended = TRUE; 
          AutoAppIPtr(QuestData); 
          pQuestData->Set(MONEY_QVAR,mCash); 
       }
@@ -800,6 +849,7 @@ void cLoadout::OnLoopMsg(eLoopMessage msg, tLoopMessageData data)
 
       case kMsgResumeMode:
       {
+         mbSuspended = FALSE; 
          AutoAppIPtr(QuestData); 
          mCash = pQuestData->Get(MONEY_QVAR); 
       }
@@ -904,7 +954,12 @@ void cLoadout::OnButtonList(ushort action, int button)
                   // refresh display 
                   ComputeContainers(); 
                   if (mObjs[mRegionSel][mSlotSel] != obj)
-					      Select(-1,-1); //Don't keep buying.  AMSD
+                  {
+                     if (gLoadoutBuyAutoAdvance)
+                        Select(mRegionSel,mSlotSel);
+                     else
+					         Select(-1,-1); //Don't keep buying.  AMSD
+                  }
                   //   Select(mRegionSel,mSlotSel);
                   DrawItemRegion(kStoreRegion); 
                   DrawItemRegion(kCartRegion); 
@@ -946,6 +1001,8 @@ cLoadout::cLoadout()
    : cDarkPanel(&panel_desc), mpContainSys(AppGetObj(IContainSys)), mpSelState(NULL)
 {
    mpStackCount = mpContainSys->StackCountProp(); 
+   mbContainersDestroyed = FALSE; 
+   mbSuspended = FALSE; 
 }
 
 cLoadout::~cLoadout()
@@ -960,6 +1017,12 @@ cLoadout::~cLoadout()
 
 
 static cLoadout* gpLoadout = NULL; 
+
+void LoadoutDestroySuspendedContainers()
+{
+   if (gpLoadout)
+      gpLoadout->DestroySuspendedContainers();
+}
 
 void SwitchToLoadoutMode(BOOL push) 
 {

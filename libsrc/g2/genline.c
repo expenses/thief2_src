@@ -36,8 +36,9 @@ void gen_uline(grs_vertex *v0, grs_vertex *v1) {
    dy = (dys >= 0) ? dys:-dys;
    if (dx == dy) {
       gdupix_func *pix_func = gd_upix_expose(0,0,0);
-      int fc = gr_get_fcolor();
-
+      ulong fc = gr_get_fcolor();
+      if (grd_bm.type == BMT_FLAT32)
+         fc = GR_565_TO_8888(fc);
       x = fix_int(x0);
       y = fix_int(y0);
       xf = fix_int(x1);

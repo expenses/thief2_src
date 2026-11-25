@@ -66,7 +66,7 @@ BOOL LGAPI MakeAllCodeWritable(void)
 
         DWORD OldRights;
 
-        if (VirtualProtect(pBaseOfImage+pHeader->BaseOfCode,pHeader->SizeOfCode,
+        if (VirtualProtect(pBaseOfImage,pHeader->SizeOfImage,
                        PAGE_EXECUTE_READWRITE,&OldRights))
         {
             ReturnValue = 1;

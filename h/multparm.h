@@ -291,11 +291,11 @@ public:
             pszResult = gm_scratch.szBuf;
             break;
          case kMT_Int:
-            itoa(i, gm_scratch.szBuf, 10);
+            _itoa(i, gm_scratch.szBuf, 10);
             pszResult = gm_scratch.szBuf;
             break;
          case kMT_Obj:
-            itoa(o, gm_scratch.szBuf, 10);
+            _itoa(o, gm_scratch.szBuf, 10);
             pszResult = gm_scratch.szBuf;
             break;
          case kMT_Float:

@@ -144,9 +144,9 @@ void *ResLoadResource(Id id, unsigned flags, unsigned partialRefIndex)
       int fd = resFile[prd->filenum].fd;
 
       RefTable *prt = (RefTable *)prd->ptr;
-      lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
-      read(fd, &prt->numRefs, sizeof(RefIndex));
-      read(fd, &prt->offset[0], sizeof(long) * (prt->numRefs + 1));
+      lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
+      lg_read(fd, &prt->numRefs, sizeof(RefIndex));
+      lg_read(fd, &prt->offset[0], sizeof(long) * (prt->numRefs + 1));
 
       RefExtract(prt,
                  MKREF(id, partialRefIndex),
@@ -210,7 +210,7 @@ bool ResRetrieve(Id id, void *buffer)
 
 //  Seek to data, set up
 
-   lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
+   lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
    p = (uchar *) buffer;
    size = prd->size;
 
@@ -218,10 +218,10 @@ bool ResRetrieve(Id id, void *buffer)
 
    if (prd2->flags & RDF_COMPOUND)
    {
-      read(fd, p, sizeof(short));
+      lg_read(fd, p, sizeof(short));
       numRefs = *(short *) p;
       p += sizeof(short);
-      read(fd, p, sizeof(long) * (numRefs + 1));
+      lg_read(fd, p, sizeof(long) * (numRefs + 1));
       p += sizeof(long) * (numRefs + 1);
       size -= REFTABLESIZE(numRefs);
    }
@@ -233,7 +233,7 @@ bool ResRetrieve(Id id, void *buffer)
    else if (prd2->flags & RDF_PKZIP)
       PkExplodeFileToMem(fd, p, 0, size);
    else
-      read(fd, p, size);
+      lg_read(fd, p, size);
 
 // Ooh, now we must pay the piper...
    if (prd2->flags & RDF_CDSPOOF)
@@ -293,7 +293,7 @@ bool ResRetrievePartial(Id id, void *buffer, uint32 offset, uint32 nBytes)
       // data goes beyond end of resource
       return FALSE;
    }
-   lseek(fd, RES_OFFSET_DESC2REAL(prd->offset) + offset, SEEK_SET);
+   lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset) + offset, SEEK_SET);
    p = (uchar *) buffer;
    size = nBytes;
 
@@ -305,7 +305,7 @@ bool ResRetrievePartial(Id id, void *buffer, uint32 offset, uint32 nBytes)
       return FALSE;
    }
 
-   read(fd, p, size);
+   lg_read(fd, p, size);
 
 // Ooh, now we must pay the piper...
    if (prd2->flags & RDF_CDSPOOF)

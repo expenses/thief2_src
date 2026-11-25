@@ -16,8 +16,11 @@
 #include <wgshell.h>
 
 #include <mouse.h>
+#include <grd.h>
 #include <kb.h>
 #include <nec98.h>
+#include <config.h>
+#include <lglog.h>
 
 #ifndef DEBUG_MOUSE
 #define DEBUG_MOUSE 0
@@ -44,11 +47,120 @@ IMPLEMENT_CONNECTION_POINT(cWinInputDevices, IPrimaryInputDevicesSink);
 
 ///////////////////////////////////////
 
+// raw mouse input (user32 on XP and later), loaded at run time
+typedef struct sRawInputDevice
+{
+    USHORT usUsagePage;
+    USHORT usUsage;
+    DWORD dwFlags;
+    HWND hwndTarget;
+} sRawInputDevice;
+
+#define RAW_USAGE_PAGE_GENERIC  1
+#define RAW_USAGE_GENERIC_MOUSE 2
+
+#define RAW_INPUT_COMMAND_INPUT 0x10000003
+#define RAW_INPUT_TYPE_MOUSE    0
+#define RAW_MOUSE_MOVE_ABSOLUTE 1
+
+#define KBM_SCROLL  1
+#define KBM_NUMLOCK 2
+
+#pragma pack(push, 1)
+typedef struct sRawInputHeader
+{
+    DWORD dwType;
+    DWORD dwSize;
+    HANDLE hDevice;
+    WPARAM wParam;
+} sRawInputHeader;
+
+typedef struct sRawMouse
+{
+    USHORT usFlags;
+    USHORT usButtonFlags;
+    USHORT usButtonData;
+    ULONG ulRawButtons;
+    LONG lLastX;
+    LONG lLastY;
+    ULONG ulExtraInformation;
+} sRawMouse;
+
+typedef struct sRawInputBuffer
+{
+    sRawInputHeader header;
+    union
+    {
+        sRawMouse mouse;
+        struct
+        {
+            USHORT usPad;
+            sRawMouse mouse;
+        } shifted;
+    } u;
+} sRawInputBuffer;
+#pragma pack(pop)
+
+extern "C" int kbd_modifier_state;
+
+typedef BOOL (WINAPI *tRegisterRawInputDevices)(const sRawInputDevice *pDevices, UINT nDevices, UINT cbSize);
+typedef UINT (WINAPI *tGetRawInputData)(HANDLE hRawInput, UINT uiCommand, LPVOID pData, PUINT pcbSize, UINT cbSizeHeader);
+
+static BOOL gm_fRawInputChecked;
+static HMODULE gm_hUser32;
+static tRegisterRawInputDevices gm_pfnRegisterRawInputDevices;
+static tGetRawInputData gm_pfnGetRawInputData;
+BOOL g_bRawMouseInput;
+int gm_RawMouseDX;
+int gm_RawMouseDY;
+float g_RawMouseSensScale[2] = { 1.0, 1.0 };
+
 cWinInputDevices::cWinInputDevices(cWinGameShell * pOuter, IUnknown * pOuterUnknown)
  : m_pOuter(pOuter),
    m_fNEC98KeyBoard(IsJapaneseNec98())
 {
     INIT_DELEGATION(pOuterUnknown);
+
+    if (gm_fRawInputChecked)
+        return;
+    gm_fRawInputChecked = TRUE;
+
+    if (!config_is_nonzero("use_raw_mouse_input"))
+        return;
+
+    gm_hUser32 = LoadLibrary("user32.dll");
+    if (!gm_hUser32)
+        return;
+
+    gm_pfnRegisterRawInputDevices = (tRegisterRawInputDevices)GetProcAddress(gm_hUser32, "RegisterRawInputDevices");
+    gm_pfnGetRawInputData = (tGetRawInputData)GetProcAddress(gm_hUser32, "GetRawInputData");
+    if (!gm_pfnRegisterRawInputDevices || !gm_pfnGetRawInputData)
+        LogMsg("WARNING: could not enable raw mouse input, not supported by OS");
+    else
+    {
+        sRawInputDevice device;
+        device.usUsagePage = RAW_USAGE_PAGE_GENERIC;
+        device.usUsage = RAW_USAGE_GENERIC_MOUSE;
+        device.dwFlags = 0;
+        device.hwndTarget = NULL;
+        if (gm_pfnRegisterRawInputDevices(&device, 1, sizeof(device)))
+        {
+            g_bRawMouseInput = TRUE;
+            int cnt = 2;
+            if (config_get_value("raw_mouse_sens_scale", CONFIG_FLOAT_TYPE, (config_valptr)g_RawMouseSensScale, &cnt) && cnt == 1)
+                g_RawMouseSensScale[1] = g_RawMouseSensScale[0];
+        }
+        else
+            LogMsg(_LogFmt("WARNING: failed to enable raw mouse input (%d), using normal mouse input", GetLastError()));
+    }
+
+    if (!g_bRawMouseInput)
+    {
+        gm_pfnRegisterRawInputDevices = NULL;
+        gm_pfnGetRawInputData = NULL;
+        FreeLibrary(gm_hUser32);
+        gm_hUser32 = NULL;
+    }
 }
 
 ///////////////////////////////////////
@@ -78,6 +190,34 @@ BOOL cWinInputDevices::IsJapaneseNec98()
 #define WM_MOUSEWHEEL 0x020A
 #define WHEEL_DELTA 120
 
+static uchar uMouseFlags[] =
+{
+    MOUSE_MOTION,                  // WM_MOUSEMOVE/WM_MOUSEFIRST
+    MOUSE_LDOWN,                   // WM_LBUTTONDOWN
+    MOUSE_LUP,                     // WM_LBUTTONUP
+    0,                             // WM_LBUTTONDBLCLK (we shouldn't be
+                                   // getting these because the game
+                                   // wndclass.style should not have
+                                   // the CS_DBLCLK flag set)
+    MOUSE_RDOWN,                   // WM_RBUTTONDOWN
+    MOUSE_RUP,                     // WM_RBUTTONUP
+    0,
+    MOUSE_CDOWN,                   // WM_MBUTTONDOWN
+    MOUSE_CUP,                     // WM_MBUTTONUP
+    0,                             // WM_MBUTTONDBLCLK
+    0,                             // WM_MOUSEWHEEL
+    0,
+    0,
+    0,
+    0
+};
+
+inline BOOL cWinInputDevices::DispatchMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    sInpMouseEvent mouseEvent;
+    return WinMouseToLGMouse(msg, wParam, lParam, mouseEvent) && DispatchMouseEvent(mouseEvent);
+}
+
 BOOL cWinInputDevices::ProcessMessage(UINT msg, WPARAM wParam, LPARAM lParam, long & RetVal)
 {
     if (!m_Sinks.Count())
@@ -87,7 +227,7 @@ BOOL cWinInputDevices::ProcessMessage(UINT msg, WPARAM wParam, LPARAM lParam, lo
     if (msg >= WM_KEYFIRST && msg <= WM_KEYLAST)
     {
         kbs_event event;
-        BOOL bPassKeyToGame = TRUE;
+        BOOL bPassKeyToGame = (m_pOuter->GetHwnd() == GetActiveWindow());
 
         // And it's interesting...
         switch (msg)
@@ -95,14 +235,19 @@ BOOL cWinInputDevices::ProcessMessage(UINT msg, WPARAM wParam, LPARAM lParam, lo
             case WM_SYSKEYDOWN:
             case WM_KEYDOWN:
             {
-                // Check if it's a key to block...
-                switch (wParam)
+                if (wParam == VK_NUMLOCK)
                 {
-                    // Don't pass these...
-                    case VK_SCROLL:
-                    case VK_NUMLOCK:
-                        bPassKeyToGame = FALSE;
-                        break; // To fall through...
+                    kbd_modifier_state &= ~KBM_NUMLOCK;
+                    if (GetKeyState(VK_NUMLOCK) & 1)
+                        kbd_modifier_state |= KBM_NUMLOCK;
+                    break;
+                }
+                if (wParam == VK_SCROLL)
+                {
+                    kbd_modifier_state &= ~KBM_SCROLL;
+                    if (GetKeyState(VK_SCROLL) & 1)
+                        kbd_modifier_state |= KBM_SCROLL;
+                    break;
                 }
             }
                 // Fall through...
@@ -125,7 +270,18 @@ BOOL cWinInputDevices::ProcessMessage(UINT msg, WPARAM wParam, LPARAM lParam, lo
     }
     else if (msg == WM_MOUSEWHEEL)
     {
-        DispatchMouseEvent(msg, wParam, lParam);
+        sInpMouseEvent mouseEvent;
+        int x, y, buttons;
+        memset(&mouseEvent, 0, sizeof(sInpMouseEvent));
+        mouseEvent.wheel = (short)HIWORD(wParam) / WHEEL_DELTA;
+        if (mouseEvent.wheel == 0)
+            return FALSE;
+        GetMouseState(&x, &y, &buttons);
+        mouseEvent.x = (short) x;
+        mouseEvent.y = (short) y;
+        mouseEvent.type = uMouseFlags[WM_MOUSEWHEEL - WM_MOUSEFIRST];
+        mouseEvent.timestamp = m_pOuter->WindowsTimeToGameTime(GetMessageTime());
+        DispatchMouseEvent(mouseEvent);
         return FALSE;
     }
     else if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST)
@@ -182,6 +338,26 @@ BOOL cWinInputDevices::ProcessMessage(UINT msg, WPARAM wParam, LPARAM lParam, lo
                 break;
             }
             
+            case WM_INPUT:
+            {
+                if (g_bRawMouseInput)
+                {
+                    UINT cbSize = 0;
+                    gm_pfnGetRawInputData((HANDLE)lParam, RAW_INPUT_COMMAND_INPUT, NULL, &cbSize, sizeof(sRawInputHeader));
+                    sRawInputBuffer raw;
+                    if (cbSize <= sizeof(raw) && gm_pfnGetRawInputData((HANDLE)lParam, RAW_INPUT_COMMAND_INPUT, &raw, &cbSize, sizeof(sRawInputHeader)) == cbSize && raw.header.dwType == RAW_INPUT_TYPE_MOUSE)
+                    {
+                        const sRawMouse * pMouse = (cbSize < sizeof(raw)) ? &raw.u.mouse : &raw.u.shifted.mouse;
+                        if (!(pMouse->usFlags & RAW_MOUSE_MOVE_ABSOLUTE))
+                        {
+                            gm_RawMouseDX += pMouse->lLastX;
+                            gm_RawMouseDY += pMouse->lLastY;
+                        }
+                    }
+                }
+                break;
+            }
+
             case WM_SETCURSOR:
             {
                 // If we're not in the client area...
@@ -189,7 +365,17 @@ BOOL cWinInputDevices::ProcessMessage(UINT msg, WPARAM wParam, LPARAM lParam, lo
                 {
                     // ...fake the game into hiding the cursor
                     // @TBD (toml 01-10-97): when input library is reworked, cursor hiding should be formalized
-                    DispatchMouseEvent(WM_MOUSEMOVE, 0, ((4000 << 16) | 4000));
+                    sInpMouseEvent mouseEvent;
+                    int x = 4000, y = 4000;
+                    memset(&mouseEvent, 0, sizeof(sInpMouseEvent));
+                    if (uMouseFlags[0] == 0)
+                        return FALSE;
+                    m_pOuter->ClientToGamePoint(x, y);
+                    mouseEvent.x = (short) x;
+                    mouseEvent.y = (short) y;
+                    mouseEvent.type = uMouseFlags[0];
+                    mouseEvent.timestamp = m_pOuter->WindowsTimeToGameTime(GetMessageTime());
+                    DispatchMouseEvent(mouseEvent);
                 }
                 break;
             }
@@ -250,23 +436,39 @@ STDMETHODIMP_(BOOL) cWinInputDevices::SetMousePos(int x, int y)
     END_DEBUG;
 }
 
-///////////////////////////////////////
-
-BOOL cWinInputDevices::DispatchMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam)
+STDMETHODIMP_(BOOL) cWinInputDevices::GetMousePosF(float * x, float * y)
 {
-    BEGIN_DEBUG_MSG_EX(MOUSE, "Posting mouse event");
-    lgMouseEvent mouseEvent;
-    if (WinMouseToLGMouse(msg, wParam, lParam, mouseEvent))
+    POINT point;
+
+    if (GetForegroundWindow() == m_pOuter->GetHwnd() && GetCursorPos(&point) && ScreenToClient(m_pOuter->GetHwnd(), &point))
     {
-        // Dispatch event...
-        CONNECTION_POINT_ITERATE()
+        if (g_bRawMouseInput)
         {
-            if (pSink->OnMouse(&mouseEvent) != NOERROR)
-                break;
+            *x = g_RawMouseSensScale[0] * (float) gm_RawMouseDX + (grd_canvas->bm.w >> 1);
+            *y = g_RawMouseSensScale[1] * (float) gm_RawMouseDY + (grd_canvas->bm.h >> 1);
+            gm_RawMouseDX = 0;
+            gm_RawMouseDY = 0;
+            return TRUE;
         }
+        *x = (float) point.x;
+        *y = (float) point.y;
+        m_pOuter->ClientToGamePoint(*x, *y);
         return TRUE;
     }
     return FALSE;
+}
+
+///////////////////////////////////////
+
+BOOL cWinInputDevices::DispatchMouseEvent(sInpMouseEvent & mouseEvent)
+{
+    BEGIN_DEBUG_MSG_EX(MOUSE, "Posting mouse event");
+    CONNECTION_POINT_ITERATE()
+    {
+        if (pSink->OnMouse(&mouseEvent) != NOERROR)
+            break;
+    }
+    return TRUE;
     END_DEBUG;
 }
 
@@ -357,30 +559,30 @@ BOOL cWinInputDevices::WinMouseToLGMouse(UINT msg, WPARAM wParam, LPARAM lParam,
 {
     memset(&Result, 0, sizeof(sInpMouseEvent));
 
-    static uchar uMouseFlags[] =
-    {
-        MOUSE_MOTION,                  // WM_MOUSEMOVE/WM_MOUSEFIRST
-        MOUSE_LDOWN,                   // WM_LBUTTONDOWN
-        MOUSE_LUP,                     // WM_LBUTTONUP
-        0,                             // WM_LBUTTONDBLCLK (we shouldn't be
-                                       // getting these because the game
-                                       // wndclass.style should not have
-                                       // the CS_DBLCLK flag set)
-        MOUSE_RDOWN,                   // WM_RBUTTONDOWN
-        MOUSE_RUP,                     // WM_RBUTTONUP
-        0,
-        MOUSE_CDOWN,                   // WM_MBUTTONDOWN
-        MOUSE_CUP,                     // WM_MBUTTONUP
-        0,                             // WM_MBUTTONDBLCLK
-        MOUSE_WHEEL,                   // WM_MOUSEWHEEL
-        0
-    };
+    if (msg - WM_MOUSEFIRST >= 0xF)
+        return FALSE;
+
 
     int x, y;
+    if (uMouseFlags[msg - WM_MOUSEFIRST] == 0)
+    {
+        if (msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP)
+        {
+            UINT xbutton = HIWORD(wParam) - 1;
+            if (xbutton >= 4)
+                return FALSE;
+            Result.pad[0] = (msg == WM_XBUTTONDOWN ? 1 : 2) << (xbutton * 2);
+        }
+        else if (msg != WM_MOUSEWHEEL)
+            return FALSE;
+    }
+
     if (msg == WM_MOUSEWHEEL)
     {
         int buttons;
         Result.wheel = (short)HIWORD(wParam) / WHEEL_DELTA;
+        if (Result.wheel == 0)
+            return FALSE;
         GetMouseState(&x, &y, &buttons);
     }
     else
@@ -396,7 +598,6 @@ BOOL cWinInputDevices::WinMouseToLGMouse(UINT msg, WPARAM wParam, LPARAM lParam,
     Result.type = uMouseFlags[msg - WM_MOUSEFIRST];
     Result.timestamp = m_pOuter->WindowsTimeToGameTime(GetMessageTime());
 
-    // @TBD: Is this field actually used as-is? If so, this faking is not entirely correct
     Result.buttons = 0;
 
     switch(msg)

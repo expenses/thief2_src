@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/engfeat/frobctrl.cpp,v 1.42 2000/01/06 13:57:13 BFarquha Exp $
 // frob control system
 
@@ -51,14 +50,15 @@
 #include <playrobj.h> // testing
 
 // must be last header
+#include <objscrt.h>
 #include <dbmem.h>
 
 IMPLEMENT_SCRMSG_PERSISTENT(sFrobMsg)
 {
    PersistenceHeader(sScrMsg,kFrobMsgVer);
-   Persistent(SrcObjId);
-   Persistent(DstObjId);
-   Persistent(Frobber);
+   PersistentObject(SrcObjId);
+   PersistentObject(DstObjId);
+   PersistentObject(Frobber);
    PersistentEnum(SrcLoc);
    PersistentEnum(DstLoc);
    Persistent(Sec);

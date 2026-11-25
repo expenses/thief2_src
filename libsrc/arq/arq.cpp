@@ -128,7 +128,8 @@ STDMETHODIMP_(ULONG) cARQManager::cComplexAggregateControl::AddRef()
 
 EXTERN tResult LGAPI _AsyncReadQueueCreate(REFIID riid, IAsyncReadQueue **ppQueue, IUnknown *pOuter)
 {
-    if (!GetPrivateProfileInt("Threading", "Enabled", 1, "lg.ini"))
+#ifdef ARQ_THREADED
+    if (!GetPrivateProfileInt("Threading", "Enabled", 1, ".\\lg.ini"))
         return 0;
 
 #line 143
@@ -137,6 +138,9 @@ EXTERN tResult LGAPI _AsyncReadQueueCreate(REFIID riid, IAsyncReadQueue **ppQueu
         return S_OK;
 
     return E_FAIL;
+#else
+    return 0;
+#endif
 }
 
 STDMETHODIMP cARQManager::cComplexAggregateControl::Connect()
@@ -236,7 +240,7 @@ HRESULT cARQManager::Init()
     return S_OK;
 }
 
-HRESULT cARQManager::End()
+__forceinline HRESULT cARQManager::End()
 {
     if (m_Fulfiller.ThreadExists()) {
         m_Fulfiller.CallWorker(0, TRUE);

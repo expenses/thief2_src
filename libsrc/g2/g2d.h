@@ -14,6 +14,10 @@ EXTERN void (**g2d_canvas_table)();
 
 EXTERN void (**g2d_flat8_canvas_table)();
 EXTERN void (**g2d_flat16_canvas_table)();
+EXTERN void (**g2d_flat32_canvas_table)();
+EXTERN void (**g2d_hw2d_canvas_table)();
+EXTERN void (*g2d_default_flat32_canvas_table[])();
+EXTERN void (*g2d_default_hw2d_canvas_table[])();
 EXTERN void (**g2d_flat24_canvas_table)();
 EXTERN void (**g2d_gen_canvas_table)();
 

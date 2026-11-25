@@ -3,6 +3,9 @@
 #ifndef __FL8SF_H
 #define __FL8SF_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern void trans_8to8_uscale();
 extern void trans_8to8_scale();
 extern void trans_clut_8to8_uscale();
@@ -25,4 +28,7 @@ extern void opaque_solid_8to8_scale();
 extern void opaque_tluc_8to8_uscale();
 extern void opaque_tluc_8to8_scale();
 
+#ifdef __cplusplus
+}
+#endif
 #endif

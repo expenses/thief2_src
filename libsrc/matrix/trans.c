@@ -15,7 +15,9 @@
 
 // so that MXD_VERSION will use the C version, MX_VERSION the ASM
 #ifdef MX_VERSION
+#if _MSC_VER < 1500
 #define USE_ASM
+#endif
 #endif
 
 // identity transform

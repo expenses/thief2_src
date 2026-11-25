@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/script/linkscpt.cpp,v 1.17 1999/02/16 16:05:53 Justin Exp $
 
 
@@ -138,30 +137,31 @@ void link::SetData(const char* field, const cMultiParm& value)
 
    const sStructDesc* sdesc = SdescTools()->Lookup(ddesc->type); 
    AssertMsg1(sdesc, "%s links have unknown data type.", rel->Describe()->name); 
-   if (!sdesc) return ;
-
-   AssertMsg1(field != NULL || sdesc->nfields == 1,"Relation %s has more than one data field.", rel->Describe()->name);
-
-   const sFieldDesc* fdesc = NULL; 
-   if (field)
+   if (sdesc)
    {
-      fdesc = NULL;
-      for (int i = 0; i < sdesc->nfields; i++)
-         if (stricmp(field,sdesc->fields[i].name) == 0)
-         {
-            fdesc = &sdesc->fields[i]; 
-            break; 
-         }
-      AssertMsg2(fdesc,"%s links have no field named %s.",rel->Describe()->name,field); 
-   }
-   else
-      fdesc = &sdesc->fields[0];
-   
-   SetFieldFromParm(fdesc,data,value); 
-   rel->SetData(id,data); 
+      AssertMsg1(field != NULL || sdesc->nfields == 1,"Relation %s has more than one data field.", rel->Describe()->name);
 
-   if (deldata)
-      delete [] (char*)data; 
+      const sFieldDesc* fdesc = NULL; 
+      if (field)
+      {
+         fdesc = NULL;
+         for (int i = 0; i < sdesc->nfields; i++)
+            if (stricmp(field,sdesc->fields[i].name) == 0)
+            {
+               fdesc = &sdesc->fields[i]; 
+               break; 
+            }
+         AssertMsg2(fdesc,"%s links have no field named %s.",rel->Describe()->name,field); 
+      }
+      else
+         fdesc = &sdesc->fields[0];
+   
+      SetFieldFromParm(fdesc,data,value); 
+      rel->SetData(id,data); 
+
+      if (deldata)
+         delete [] (char*)data; 
+   }
 }
 
 //
@@ -327,8 +327,14 @@ DECLARE_SCRIPT_SERVICE_IMPL(cLinkSrv, Link)
       if (!pRelation)
          return E_FAIL;
       
-      parser.Parse(FromSet, &sources);
-      parser.Parse(ToSet, &destinations);
+      if (strcmp(FromSet, "0") == 0)
+         sources.Append(0);
+      else
+         parser.Parse(FromSet, &sources);
+      if (strcmp(ToSet, "0") == 0)
+         destinations.Append(0);
+      else
+         parser.Parse(ToSet, &destinations);
       
       for (int i = 0; i < sources.Size(); i++)
          for (int j = 0; j < destinations.Size(); j++)

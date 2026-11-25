@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/script/objscrt.h,v 1.6 1999/11/02 16:30:28 Justin Exp $
 #pragma once  
 #ifndef __OBJSCRT_H
@@ -40,6 +39,13 @@ public:
    Persistent(*(int*)&(obj));       \
    if (Reading())                   \
       obj = ObjRemapOnLoad(obj);    \
+   } while(0)
+
+#define PersistentLink(link)  \
+   do {                             \
+   Persistent(*(int*)&(link));      \
+   if (Reading())                   \
+      link = LinkRemapOnLoad(link); \
    } while(0)
 //
 // Convert to ObjID, for use by services

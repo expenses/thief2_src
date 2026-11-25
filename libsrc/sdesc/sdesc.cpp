@@ -1,10 +1,12 @@
 #include <windows.h>
 #include <algorithm>
+#include <vector>
 #include <cstdio>
 #include <cmath>
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <limits.h>
 
 #include <sdesc.h>
 #include <dbg.h>
@@ -19,27 +21,6 @@
 
 #define clamp(x, lower, upper)	max(lower, min(x, upper))
 
-static const char* type_strings[] =
-{
-  "int", // kFieldTypeInt
-  "BOOL", // kFieldTypeBool
-  "short", // kFieldTypeShort
-  "bitfield", // kFieldTypeBits
-  "enum", // kFieldTypeEnum
-  "char[]", // kFieldTypeString
-  "char*", // kFieldTypeStringPtr
-  "void*", // kFieldTypeVoidPtr
-  "Point", // kFieldTypePoint
-  "mxs_vector", // kFieldTypeVector
-  "float", // kFieldTypeFloat
-  "fix", // kFieldTypeFix
-  "fixvec", // kFieldTypeFixVec
-  "double", // kFieldTypeDouble
-  "rgba", // kFieldTypeRGBA
-  "doublevec", // kFieldTypeDoubleVec
-  "ang", // kFieldTypeAng
-  "angvec" // kFieldTypeAngVec
-};
 
 static const char* type_names[] =
 {
@@ -65,6 +46,7 @@ static const char* type_names[] =
 
 
 static void unparse_fixvec(const sFieldDesc* desc, const void* rawVal, char* out);
+static int gUnparseBufSize;
 static void parse_double(const sFieldDesc* desc, void* val, const char* in);
 static void unparse_double(const sFieldDesc* desc, const void* val, char* out);
 
@@ -72,15 +54,14 @@ static void unparse_double(const sFieldDesc* desc, const void* val, char* out);
 const sFieldDesc* StructDescFindField(const sStructDesc* desc, const char* name)
 {
 	int which;
-	for (which = 0; which < desc->nfields && strnicmp(name, desc->fields[which].name, 0x20u); ++which)
+	for (which = 0; which < desc->nfields && _strnicmp(name, desc->fields[which].name, 0x20u); ++which)
 		;
 
-	if (which >= desc->nfields) {
-    	Warning(("StructDescFindField: Field %s not found in struct %s\n", name, desc->name));
-    	return NULL;
-	} else {
-	    return &desc->fields[which];
-	}
+	if (which < desc->nfields)
+		return &desc->fields[which];
+
+	Warning(("StructDescFindField: Field %s not found in struct %s\n", name, desc->name));
+	return NULL;
 }
 
 long sd_cast_to_long(void* val, ulong size, BOOL is_signed)
@@ -116,20 +97,18 @@ void sd_stuff_from_long(int* val, long in, ulong size)
 
 static void parse_int(const sFieldDesc* desc, void* val, const char* in)
 {
-	int radix = 10;
+	long ival;
 	if ((desc->flags & kFieldFlagHex) != 0)
-		radix = 16;
-	long ival = strtol(in, 0, radix);
+		ival = strtoul(in, 0, 16);
+	else
+		ival = strtol(in, 0, 10);
 	sd_stuff_from_long((int*)val, ival, desc->size);
 }
 
 static void unparse_int(const sFieldDesc* desc, const void* val, char* out)
 {
 	long ival = sd_cast_to_long((void*)val, desc->size, (desc->flags & kFieldFlagUnsigned) == 0);
-	int radix = 10;
-	if ((desc->flags & kFieldFlagHex) != 0)
-		radix = 16;
-	ltoa(ival, out, radix);
+	ltoa(ival, out, (desc->flags & kFieldFlagHex) ? 16 : 10);
 }
 
 static void parse_bool(const sFieldDesc* desc, void* val, const char* in)
@@ -138,21 +117,24 @@ static void parse_bool(const sFieldDesc* desc, void* val, const char* in)
 	static const char* false_names[] = { "f", "n", "false", "no", "off", NULL };
     const char** name;
 
-	for (name = true_names; *name; ++name)
+	if (*in < '0' || *in > '9')
 	{
-		if (!strnicmp(in, *name, strlen(*name)))
+		for (name = true_names; *name; ++name)
 		{
-			sd_stuff_from_long((int*)val, 1, desc->size);
-			return;
+			if (!strnicmp(in, *name, strlen(*name)))
+			{
+				sd_stuff_from_long((int*)val, 1, desc->size);
+				return;
+			}
 		}
-	}
 
-	for (name = false_names; *name; ++name)
-	{
-		if (!strnicmp(in, *name, strlen(*name)))
+		for (name = false_names; *name; ++name)
 		{
-			sd_stuff_from_long((int*)val, 0, desc->size);
-			return;
+			if (!strnicmp(in, *name, strlen(*name)))
+			{
+				sd_stuff_from_long((int*)val, 0, desc->size);
+				return;
+			}
 		}
 	}
 
@@ -167,33 +149,32 @@ static void unparse_bool(const sFieldDesc* desc, const void* val, char* out)
 static void parse_bits(const sFieldDesc* desc, void* val, const char* in)
 {
 	int ival = 0;
-	if (desc->datasize > 0)
+	if (desc->datasize != 0)
 	{
-		char** strings = (char**)desc->data;
 		const char* s;
-		for (s = in; isspace(*s); ++s)
+		for (s = in; isspace((uchar)*s); ++s)
 			;
 		while (*s)
 		{
 			const char* p = strchr(s, ',');
-			if (!p) {
-			    p = &s[strlen(s) + 1];
-			}
+			if (!p)
+				p = s + strlen(s);
 			char tmp = *p;
 			*const_cast<char*>(p) = '\0';
 
-			for (int i = 0; i < desc->datasize; ++i)
+			uint i;
+			for (i = 0; i < desc->datasize; ++i)
 			{
-				if (!strcmp(s, strings[i]))
+				if (!strcmp(s, ((char**)desc->data)[i]))
 				{
-					ival |= 1 << (desc->min + i);
+					ival |= 1 << (uchar)(desc->min + i);
 					break;
 				}
 			}
 			*const_cast<char*>(p) = tmp;
 			if (!*p)
 				break;
-			for (s = p + 1; isspace(*s); ++s)
+			for (s = p + 1; isspace((uchar)*s); ++s)
 				;
 		}
 	}
@@ -210,49 +191,68 @@ static void unparse_bits(const sFieldDesc* desc, const void* val, char* out)
 	if ((desc->flags & kFieldFlagHex) != 0)
 	{
 		unparse_int(desc, val, out);
+		return;
 	}
-	else if (desc->datasize > 0)
+
+	uint ival = sd_cast_to_long((void*)val, desc->size, 0);
+	if (!desc->datasize)
 	{
-		int ival = sd_cast_to_long((void*)val, desc->size, 0);
-		int comma = 0;
-		char* s = out;
-		char** strings = (char**)desc->data;
-		*out = 0;
-		for (int i = 0; i < desc->datasize; ++i)
-		{
-			if (((1 << (desc->min + i)) & ival) != 0)
-			{
-				if (comma)
-				{
-					static const char* commastr = ", ";
-					strcpy(s, commastr);
-					s += strlen(s);
-				}
-				strcpy(s, strings[i]);
-				s += strlen(s);
-				comma = 1;
-			}
-		}
-		if (!comma)
-			strcpy(out, "[None]");
-	}
-	else
-	{
-		int ival = sd_cast_to_long((void*)val, desc->size, 0);
 		if (desc->max)
 			ival &= (1 << desc->max) - 1;
 		ltoa(ival, out, 2);
+		return;
 	}
+
+	const char* comma_str = ", ";
+	const char* elipsis_str = "...";
+	int commalen = strlen(comma_str);
+	int elipsislen = strlen(elipsis_str);
+	BOOL comma = FALSE;
+	char* s = out;
+	char** strings = (char**)desc->data;
+	int bufsize = gUnparseBufSize;
+	*out = 0;
+	for (uint i = 0; i < (uint)desc->datasize; ++i)
+	{
+		if (ival & (1 << (desc->min + i)))
+		{
+			if (comma)
+			{
+				if (s > &out[bufsize - commalen - 1])
+				{
+					if (bufsize > elipsislen)
+						strcpy(&out[bufsize - elipsislen - 1], elipsis_str);
+					return;
+				}
+				strcpy(s, comma_str);
+				s += strlen(s);
+			}
+			const char* name = strings[i];
+			char* end = s + strlen(name);
+			if (end >= &out[bufsize])
+			{
+				strncpy(s, name, &out[bufsize] - s - 1);
+				out[gUnparseBufSize - 1] = '\0';
+				if (gUnparseBufSize > elipsislen)
+					strcpy(&out[gUnparseBufSize - elipsislen - 1], elipsis_str);
+				return;
+			}
+			strcpy(s, name);
+			s = end;
+			comma = TRUE;
+		}
+	}
+	if (!comma)
+		strcpy(out, "[None]");
 }
 
 static void parse_enum(const sFieldDesc* desc, void* val, const char* in)
 {
-	char** vec = (char**)desc->data;
 	int found = 0;
 	int i;
 	for (i = 0; i < desc->datasize; ++i)
 	{
-		if (!stricmp(in, vec[i]))
+		if (!stricmp(in, ((char**)desc->data)[i]))
 		{
 			found = 1;
 			i += desc->min;
@@ -264,7 +264,10 @@ static void parse_enum(const sFieldDesc* desc, void* val, const char* in)
 	{
 		parse_int(desc, val, in);
 		i = sd_cast_to_long((void*)val, desc->size, 1);
-		i = clamp(i, desc->min, desc->max);
+		if (i >= desc->max)
+			i = desc->max - 1;
+		if (i < desc->min)
+			i = desc->min;
 	}
 
 	sd_stuff_from_long((int*)val, i, desc->size);
@@ -272,33 +275,142 @@ static void parse_enum(const sFieldDesc* desc, void* val, const char* in)
 
 static void unparse_enum(const sFieldDesc* desc, const void* val, char* out)
 {
-	long ival = sd_cast_to_long((void*)val, desc->size, (desc->flags & kFieldFlagUnsigned) == 0);
-	int i = clamp(static_cast<int>(ival), desc->min, desc->max);
+	int i = sd_cast_to_long((void*)val, desc->size, (desc->flags & kFieldFlagUnsigned) == 0);
 
-	if (i - desc->min > desc->datasize)
-		unparse_int(desc, val, out);
+	if (i >= desc->max)
+		i = desc->max - 1;
+	if (i < desc->min)
+		i = desc->min;
+	if ((uint)(i - desc->min) < (uint)desc->datasize)
+		strcpy(out, ((const char**)desc->data)[i - desc->min]);
 	else
-		strcpy(out, *((const char**)desc->data + i - desc->min));
+		unparse_int(desc, val, out);
+}
+
+// Inside StructToFullString/StructFromFullString the "{ a; b }" syntax characters in string fields are escaped
+BOOL g_bSdescEscapeStrings;
+static int gEscapeDepth;
+
+static void EscapeString(char* out, const char* in, int len)
+{
+	if (!out)
+		return;
+	if (in)
+	{
+		char c = *in;
+		--len;
+		for (; c; c = *in)
+		{
+			if (len <= 0)
+				break;
+			switch (c)
+			{
+				case ';':
+					if (len < 2) { len = 0; break; }
+					*out++ = '$'; *out++ = ':'; ++in; len -= 2;
+					break;
+				case '{':
+					if (len < 2) { len = 0; break; }
+					*out++ = '$'; *out++ = '('; ++in; len -= 2;
+					break;
+				case '}':
+					if (len < 2) { len = 0; break; }
+					*out++ = '$'; *out++ = ')'; ++in; len -= 2;
+					break;
+				case '$':
+					if (len < 2) { len = 0; break; }
+					*out++ = '$'; *out++ = '$'; ++in; len -= 2;
+					break;
+				default:
+					*out++ = c; ++in; --len;
+					break;
+			}
+		}
+	}
+	*out = '\0';
+}
+
+static void UnescapeString(char* out, const char* in, int len)
+{
+	if (!out)
+		return;
+	if (in)
+	{
+		char c = *in;
+		--len;
+		for (; c; c = *in, --len)
+		{
+			if (len <= 0)
+				break;
+			if (c == '$')
+			{
+				++in;
+				switch (*in)
+				{
+					case ':': *out = ';'; break;
+					case '(': *out = '{'; break;
+					case ')': *out = '}'; break;
+					case '$': *out = '$'; break;
+					default:
+						*out++ = '$';
+						--len;
+						if (len <= 0 || !*in)
+							goto next;
+						*out = *in;
+						break;
+				}
+			}
+			else
+				*out = c;
+			++out;
+			++in;
+next:
+			;
+		}
+	}
+	*out = '\0';
 }
 
 static void parse_string(const sFieldDesc* desc, void* val, const char* in)
 {
+	if (gEscapeDepth)
+	{
+		UnescapeString(static_cast<char*>(val), in, desc->size);
+		return;
+	}
 	strncpy(static_cast<char*>(val), in, desc->size);
 	static_cast<char*>(val)[desc->size - 1] = '\0';
 }
 
 static void unparse_string(const sFieldDesc* desc, const void* val, char* out)
 {
+	if (gEscapeDepth)
+	{
+		EscapeString(out, static_cast<const char*>(val), desc->size);
+		return;
+	}
 	strncpy(out, static_cast<const char*>(val), desc->size);
+	if (desc->size > 0)
+		out[desc->size - 1] = '\0';
 }
 
 static void parse_stringptr(const sFieldDesc* desc, void* val, const char* in)
 {
+	if (gEscapeDepth)
+	{
+		UnescapeString(*static_cast<char**>(val), in, INT_MAX);
+		return;
+	}
 	strcpy(*static_cast<char**>(val), in);
 }
 
 static void unparse_stringptr(const sFieldDesc* desc, const void* val, char* out)
 {
+	if (gEscapeDepth)
+	{
+		EscapeString(out, *static_cast<char* const*>(val), INT_MAX);
+		return;
+	}
 	strcpy(out, *static_cast<char* const*>(val));
 }
 
@@ -309,7 +421,7 @@ static void parse_voidptr(const sFieldDesc* desc, void* val, const char* in)
 
 static void unparse_voidptr(const sFieldDesc* desc, const void* val, char* out)
 {
-	sprintf(out, "%p", *static_cast<void* const*>(val));
+	sprintf(out, "%p", val);
 }
 
 static void parse_point(const sFieldDesc* desc, void* val, const char* in)
@@ -349,19 +461,35 @@ static void unparse_vector(const sFieldDesc* desc, const void* rawVal, char* out
 static void parse_rgba(const sFieldDesc* desc, void* rawVal, const char* in)
 {
 	uchar* val = reinterpret_cast<uchar*>(rawVal);
-	sscanf(in, "%d, %d, %d", &val[1], &val[2], &val[3]);
+	int r = 0, g = 0, b = 0;
+	sscanf(in, "%d, %d, %d", &r, &g, &b);
+	if (desc->flags & kFieldFlagRGB)
+	{
+		val[0] = r;
+		val[1] = g;
+		val[2] = b;
+	}
+	else
+	{
+		val[1] = r;
+		val[2] = g;
+		val[3] = b;
+	}
 }
 
 static void unparse_rgba(const sFieldDesc* desc, const void* rawVal, char* out)
 {
 	const uchar* val = reinterpret_cast<const uchar*>(rawVal);
-	sprintf(out, "%d, %d, %d", val[1], val[2], val[3]);
+	if (desc->flags & kFieldFlagRGB)
+		sprintf(out, "%d, %d, %d", val[0], val[1], val[2]);
+	else
+		sprintf(out, "%d, %d, %d", val[1], val[2], val[3]);
 }
 
 static void parse_double_vec(const sFieldDesc* desc, void* rawVal, const char* in)
 {
 	double* val = reinterpret_cast<double*>(rawVal);
-	sscanf(in, "%lf, %lf %lf", &val[0], &val[1], &val[2]);
+	sscanf(in, "%lf, %lf, %lf", &val[0], &val[1], &val[2]);
 }
 
 static void unparse_double_vec(const sFieldDesc* desc, const void* rawVal, char* out)
@@ -372,29 +500,29 @@ static void unparse_double_vec(const sFieldDesc* desc, const void* rawVal, char*
 
 static void parse_ang(const sFieldDesc* desc, void* val, const char* in)
 {
-	*reinterpret_cast<ushort*>(val) = (ushort)floor((float)atof(in) * 32768.0f * (1.0 / 180.0) + 0.5);
+	*reinterpret_cast<ushort*>(val) = (ushort)floor(atof(in) * 32768.0 / 180.0 + 0.5);
 }
 
 static void unparse_ang(const sFieldDesc* desc, const void* val, char* out)
 {
-	sprintf(out, "%0.2f", *reinterpret_cast<const ushort*>(val) * (180.0 / 32768.0));
+	sprintf(out, "%0.2f \260", *reinterpret_cast<const ushort*>(val) * 180.0 / 32768.0);
 }
 
 static void parse_ang_vec(const sFieldDesc* desc, void* rawVal, const char* in)
 {
 	mxs_angvec* val = reinterpret_cast<mxs_angvec*>(rawVal);
 
-	float x, y, z;
-	sscanf(in, "%lf, %lf %lf", &x, &y, &z);
-	val->tz = floor(x * 32768.0f * (1.0 / 180.0) + 0.5);
-	val->ty = floor(y * 32768.0f * (1.0 / 180.0) + 0.5);
-	val->tx = floor(z * 32768.0f * (1.0 / 180.0) + 0.5);
+	double z = 0, y = 0, x = 0;
+	sscanf(in, "%lf, %lf, %lf", &x, &y, &z);
+	val->tz = floor(x * 32768.0 / 180.0 + 0.5);
+	val->ty = floor(y * 32768.0 / 180.0 + 0.5);
+	val->tx = floor(z * 32768.0 / 180.0 + 0.5);
 }
 
 static void unparse_ang_vec(const sFieldDesc* desc, const void* rawVal, char* out)
 {
 	const mxs_angvec* val = reinterpret_cast<const mxs_angvec*>(rawVal);
-	sprintf(out, "%0.2lf, %0.2lf, %0.2lf",
+	sprintf(out, "%0.2f, %0.2f, %0.2f",
 		val->tz * 180.0 / 32768.0,
 		val->ty * 180.0 / 32768.0,
 		val->tx * 180.0 / 32768.0);
@@ -412,7 +540,7 @@ static void unparse_float(const sFieldDesc* desc, const void* val, char* out)
 
 static void parse_fix(const sFieldDesc* desc, void* val, const char* in)
 {
-	float num;
+	float num = 0;
 	sscanf(in, "%f", &num);
 	*reinterpret_cast<long*>(val) = (long)(num * 65536.0);
 }
@@ -424,7 +552,7 @@ static void unparse_fix(const sFieldDesc* desc, const void* val, char* out)
 
 static void parse_fixvec(const sFieldDesc* desc, void* rawVal, const char* in)
 {
-	float vec[3];
+	float vec[3] = { 0 };
 	long* val = reinterpret_cast<long*>(rawVal);
 
 	sscanf(in, "%f %f %f", &vec[0], &vec[1], &vec[2]);
@@ -480,7 +608,7 @@ static void(*unparse_funcs[])(const sFieldDesc*, const void*, char*) =
 static void unparse_fixvec(const sFieldDesc* desc, const void* rawVal, char* out)
 {
 	const long* val = reinterpret_cast<const long*>(rawVal);
-	sprintf(out, "%0.2f %0.2f %0.2f", val[0] * (1.0f / 65536.0f), val[1] * (1.0f / 65536.0f), val[2] * (1.0f / 65536.0f));
+	sprintf(out, "%0.2f, %0.2f, %0.2f", val[0] * (1.0f / 65536.0f), val[1] * (1.0f / 65536.0f), val[2] * (1.0f / 65536.0f));
 }
 
 static void parse_double(const sFieldDesc* desc, void* val, const char* in)
@@ -517,11 +645,12 @@ int StructGetField(char* struc, const sStructDesc* desc, const sFieldDesc* field
 	return TRUE;
 }
 
-BOOL StructFieldToString(const void* struc, const sStructDesc* desc, const sFieldDesc* field, char* dest)
+BOOL StructFieldToString(const void* struc, const sStructDesc* desc, const sFieldDesc* field, char* dest, int len)
 {
 	if (!field || !desc || !struc || !dest)
 		return FALSE;
 
+	gUnparseBufSize = len;
 	unparse_funcs[field->type](field, (const char*)struc + field->offset, dest);
 
 	return TRUE;
@@ -539,6 +668,28 @@ BOOL StructStringToField(void* struc, const sStructDesc* desc, const sFieldDesc*
 
 void StructDumpStruct(const void* struc, const sStructDesc* desc)
 {
+	const char* type_strings[] =
+	{
+	  "int", // kFieldTypeInt
+	  "BOOL", // kFieldTypeBool
+	  "short", // kFieldTypeShort
+	  "bitfield", // kFieldTypeBits
+	  "enum", // kFieldTypeEnum
+	  "char[]", // kFieldTypeString
+	  "char*", // kFieldTypeStringPtr
+	  "void*", // kFieldTypeVoidPtr
+	  "Point", // kFieldTypePoint
+	  "mxs_vector", // kFieldTypeVector
+	  "float", // kFieldTypeFloat
+	  "fix", // kFieldTypeFix
+	  "fixvec", // kFieldTypeFixVec
+	  "double", // kFieldTypeDouble
+	  "rgba", // kFieldTypeRGBA
+	  "doublevec", // kFieldTypeDoubleVec
+	  "ang", // kFieldTypeAng
+	  "angvec" // kFieldTypeAngVec
+	};
+
 	if (!desc || !struc)
 		return;
 
@@ -548,7 +699,7 @@ void StructDumpStruct(const void* struc, const sStructDesc* desc)
 	{
 		char str[256];
 
-		StructFieldToString(struc, desc, &desc->fields[i], str);
+		StructFieldToString(struc, desc, &desc->fields[i], str, sizeof(str));
 		mprintf(
 			"  ->%s (type %s, size %d) = %s\n",
 			desc->fields[i].name,
@@ -560,37 +711,38 @@ void StructDumpStruct(const void* struc, const sStructDesc* desc)
 
 BOOL StructDescIsSimple(const sStructDesc* desc)
 {
-	return desc->nfields <= 1;
+	if (!desc)
+		return TRUE;
+	return desc->nfields == 1;
 }
 
-BOOL StructToSimpleString(const void* struc, const sStructDesc* desc, char* out)
+BOOL StructToSimpleString(const void* struc, const sStructDesc* desc, char* out, int len)
 {
-	switch (desc->nfields)
+	if (desc->nfields != 0)
 	{
-	case 0:
-		strcpy(out, "-");
-		return TRUE;
-	case 1:
-		unparse_funcs[desc->fields->type](desc->fields, (char*)struc + desc->fields->offset, out);
-		return TRUE;
-	default:
+		if (desc->nfields == 1)
+		{
+			gUnparseBufSize = len;
+			unparse_funcs[desc->fields->type](desc->fields, (char*)struc + desc->fields->offset, out);
+			return TRUE;
+		}
 		strcpy(out, "...");
 		return FALSE;
 	}
+	strcpy(out, "-");
+	return TRUE;
 }
 
 BOOL StructFromSimpleString(const void* struc, const sStructDesc* desc, char* in)
 {
-	switch (desc->nfields)
-	{
-	case 0:
+	if (desc->nfields == 0)
 		return TRUE;
-	case 1:
+	if (desc->nfields == 1)
+	{
 		parse_funcs[desc->fields->type](desc->fields, (char*)struc + desc->fields->offset, in);
 		return TRUE;
-	default:
-		return FALSE;
 	}
+	return FALSE;
 }
 
 
@@ -606,74 +758,84 @@ void set_field(char* struc, void* newdata, const sFieldDesc* desc)
 
 BOOL StructToFullString(const void* struc, const sStructDesc* desc, char* out, int len)
 {
-	int too_long = 0;
-	char* p;
+	bool too_long = false;
 
 	if (!desc->nfields)
 	{
 		strncpy(out, "-", len);
+		return TRUE;
 	}
-	else
-	{
-		int bufsiz = 256;
-		char* buf = static_cast<char*>(Malloc(0x100));
-		p = out;
-		if (desc->nfields > 1)
-		{
-			strcpy(out, "{ ");
-			p = &out[strlen(out)];
-		}
-		for (int i = 0; i < desc->nfields; ++i)
-		{
-			if (desc->fields[i].size > bufsiz)
-			{
-				while (bufsiz < desc->fields[i].size)
-					bufsiz *= 2;
 
-				buf = static_cast<char*>(Realloc(buf, bufsiz));
-			}
-			if (i)
+	const char* sep_str = "; ";
+	const char* elipsis_str = "...";
+	std::vector<char> buf(256);
+	char* pBuf = &*buf.begin();
+	char* p = out;
+	if (desc->nfields > 1)
+	{
+		strcpy(out, "{ ");
+		p = &out[strlen(out)];
+	}
+	if (g_bSdescEscapeStrings)
+		++gEscapeDepth;
+	for (int i = 0; i < desc->nfields; ++i)
+	{
+		uint size = buf.size();
+		if (size < desc->fields[i].size)
+		{
+			do
+				size *= 2;
+			while (size < desc->fields[i].size);
+			buf.resize(size);
+			pBuf = &*buf.begin();
+		}
+		else if (desc->fields[i].type == kFieldTypeBits && size < 0x800)
+		{
+			buf.resize(0x800);
+			pBuf = &*buf.begin();
+		}
+		if (i > 0)
+		{
+			if (&p[strlen(sep_str) + 1] > &out[len])
 			{
-				static char* delim = "; ";
-				if (&p[strlen(delim) + 1] > &out[len])
-				{
-					too_long = 1;
-					break;
-				}
-				strcpy(p, delim);
-				p += strlen(delim);
-			}
-			unparse_funcs[desc->fields[i].type](&desc->fields[i], &((char*)struc)[desc->fields[i].offset], buf);
-			strncpy(p, buf, &out[len] - p);
-			if (&p[strlen(buf) + 1] > &out[len])
-			{
-				too_long = 1;
+				too_long = true;
 				break;
 			}
-			p += strlen(buf);
+			strcpy(p, sep_str);
+			p += strlen(sep_str);
 		}
-
-		Free(buf);
-
-		if (desc->nfields > 1 && !too_long)
+		gUnparseBufSize = buf.size();
+		unparse_funcs[desc->fields[i].type](&desc->fields[i], &((char*)struc)[desc->fields[i].offset], pBuf);
+		strncpy(p, pBuf, &out[len] - p);
+		if (&p[strlen(pBuf) + 1] > &out[len])
 		{
-			if (p + 2 <= &out[len])
-				strcat(out, "}");
-			else
-				too_long = 1;
+			too_long = true;
+			break;
 		}
-
-		if (too_long)
-		{
-			static char* elipsis = "...";
-			strncpy(&out[len - 1 - strlen(elipsis)], elipsis, strlen(elipsis) + 1);
-		}
+		p += strlen(pBuf);
 	}
+	if (g_bSdescEscapeStrings)
+		--gEscapeDepth;
+
+	if (desc->nfields > 1 && !too_long)
+	{
+		if (p + 2 <= &out[len])
+		{
+			strcat(out, "}");
+			return TRUE;
+		}
+		too_long = true;
+	}
+
+	if (too_long)
+		strncpy(&out[len - 1 - strlen(elipsis_str)], elipsis_str, strlen(elipsis_str) + 1);
 	return TRUE;
 }
 
 BOOL StructFromFullString(const void* struc, const sStructDesc* desc, const char* in)
 {
+	std::vector<char> buf;
+
 	if (desc->nfields == 1)
 	{
 		parse_funcs[desc->fields->type](desc->fields, &((char*)struc)[desc->fields->offset], in);
@@ -682,18 +844,21 @@ BOOL StructFromFullString(const void* struc, const sStructDesc* desc, const char
 	{
 		int i = 0;
 		const char* p = strchr(in, '{');
+		++gEscapeDepth;
 		for (; p && i < desc->nfields; ++i)
 		{
-			while (isspace(*++p))
+			while (isspace((uchar)*++p))
 				;
 			const char* pa = p;
-			const char* delim = &pa[strcspn(pa, ";}")];
-			char tmp = *delim;
-			*const_cast<char*>(delim) = '\0';
-			parse_funcs[desc->fields[i].type](&desc->fields[i], &((char*)struc)[desc->fields[i].offset], pa);
-			*const_cast<char*>(delim) = tmp;
-			p = delim;
+			p = &pa[strcspn(pa, ";}")];
+			buf.resize(p + 1 - pa);
+			std::copy(pa, p + 1, buf.begin());
+			buf.back() = '\0';
+			const sFieldDesc* field = &desc->fields[i];
+			if (!(field->flags & kFieldFlagNotEdit))
+				parse_funcs[field->type](field, &((char*)struc)[field->offset], &buf[0]);
 		}
+		--gEscapeDepth;
 	}
 
 	return TRUE;

@@ -18,6 +18,9 @@ BOOL g_fResPrintDrops = FALSE;
 #include <memall.h>
 #include <binrstyp.h>
 #include <zipstfct.h>
+#include <imgrstyp.h>
+#include <palrstyp.h>
+#include <sndrstyp.h>
 #include <pathutil.h>
 
 #ifdef SHIP
@@ -34,8 +37,6 @@ BOOL g_fResPrintDrops = FALSE;
 
 cResMan::cResMan(IUnknown* pOuter)
 	:
-	m_pStoreMan(NULL),
-	m_pDefSearchPath(NULL),
 	m_ResTypeHash(),
 	m_ResTypeByNameHash(),
 	m_ResTable(),
@@ -45,10 +46,17 @@ cResMan::cResMan(IUnknown* pOuter)
 	m_ppResFactories(NULL),
 	m_nResFactories(0),
 	m_FreshStamp(1),
+#ifndef SHIP
 	m_pResStats(NULL),
+#endif
 	m_fDidInit(0),
-	m_DefResMem()
+	m_DefResMem(),
+	m_pSoundType(NULL)
 {
+	m_pStoreMan = NULL;
+	m_pDefSearchPath = NULL;
+	m_pPaletteType = NULL;
+	m_pImageType = NULL;
 #line 457
 	MI_INIT_AGGREGATION_4(pOuter, IResMan, IResStats, IResMem, IResManHelper, kPriorityLibrary, NULL);
 }
@@ -119,7 +127,6 @@ HRESULT cResMan::Init()
 
 	ResStat(m_pResStats = new cResStats());
 	m_fDidInit = true;
-	m_ResManARQ.Init(this);
 
 	return S_OK;
 }
@@ -172,7 +179,6 @@ HRESULT cResMan::End()
 
 	SafeRelease(m_pSharedCache);
 
-	m_ResManARQ.Term();
 	CleanResources();
 
 #ifndef SHIP
@@ -192,8 +198,8 @@ HRESULT cResMan::End()
 		for (int i = 0; i < m_nResFactories; ++i)
 			m_ppResFactories[i]->Release();
 		Free(m_ppResFactories);
+		m_ppResFactories = NULL;
 	}
-	m_ppResFactories = NULL;
 
 	m_nResFactories = 0;
 
@@ -268,17 +274,17 @@ BOOL cResMan::RegisterResType(IResType* pType)
 		return FALSE;
 
 	pType->EnumerateExts(ResTypeEnumerator, this);
-	if (!m_ppResFactories)
-	{
-		m_ppResFactories = ((IResType**)(Malloc(sizeof(IResType*))));
-		*m_ppResFactories = pType;
-		m_nResFactories = 1;
-	}
-	else
+	if (m_ppResFactories)
 	{
 		++m_nResFactories;
 		m_ppResFactories = ((IResType**)Realloc(m_ppResFactories, sizeof(IResType*) * m_nResFactories));
 		m_ppResFactories[m_nResFactories - 1] = pType;
+	}
+	else
+	{
+		m_ppResFactories = ((IResType**)(Malloc(sizeof(IResType*))));
+		*m_ppResFactories = pType;
+		m_nResFactories = 1;
 	}
 
 	pType->AddRef();
@@ -292,6 +298,13 @@ BOOL cResMan::RegisterResType(IResType* pType)
 
 	pTypeEntry = new cNamedResType(pType);
 	m_ResTypeByNameHash.Insert(pTypeEntry);
+
+	if (!m_pImageType && strcmp(pType->GetName(), RESTYPE_IMAGE) == 0)
+		m_pImageType = pType;
+	if (!m_pPaletteType && strcmp(pType->GetName(), RESTYPE_PALETTE) == 0)
+		m_pPaletteType = pType;
+	if (!m_pSoundType && strcmp(pType->GetName(), RESTYPE_SOUND) == 0)
+		m_pSoundType = pType;
 
 	return TRUE;
 }
@@ -316,10 +329,17 @@ BOOL cResMan::RegisterStoreFactory(IStoreFactory* pStoreFactory)
 
 void cResMan::UnregisterResType(IResType* pType)
 {
-	cAutoResThreadLock lock;
-
 	if (!pType)
 		return;
+
+	cAutoResThreadLock lock;
+
+	if (m_pImageType == pType)
+		m_pImageType = NULL;
+	else if (m_pPaletteType == pType)
+		m_pPaletteType = NULL;
+	else if (m_pSoundType == pType)
+		m_pSoundType = NULL;
 
 	pType->EnumerateExts(ResTypeRemover, this);
 
@@ -356,16 +376,14 @@ void cResMan::UnregisterResType(IResType* pType)
 
 IStore* cResMan::GetStore(const char* pPathName)
 {
-	cAutoResThreadLock lock;
-
 	if (pPathName == NULL)
 	{
 		return NULL;
 	}
-	else
-	{
-		return m_pStoreMan->GetStore(pPathName, 0);
-	}
+
+	cAutoResThreadLock lock;
+
+	return m_pStoreMan->GetStore(pPathName, 0);
 }
 
 ///////////////////////////////////////
@@ -417,6 +435,35 @@ void TryNameWithExt(const char* pExt, IResType*, void* pClientData)
 
 ///////////////////////////////////////
 
+#define kMaxFoundNames 16
+#define kMaxFoundNameLen 52
+
+struct sFoundNameList
+{
+	const char* pName;
+	int nNameLen;
+	int nNames;
+	const char* pNames[kMaxFoundNames + 1];
+	char names[kMaxFoundNames][kMaxFoundNameLen];
+};
+
+///////////////////////////////////////
+
+void CollectNamesWithExt(const char* pExt, IResType*, void* pClientData)
+{
+	sFoundNameList* pList = (sFoundNameList*)pClientData;
+
+	if (pList->nNames < kMaxFoundNames)
+	{
+		pList->pNames[pList->nNames] = pList->names[pList->nNames];
+		memcpy(pList->names[pList->nNames], pList->pName, pList->nNameLen);
+		strcpy(pList->names[pList->nNames] + pList->nNameLen, pExt);
+		pList->nNames++;
+	}
+}
+
+///////////////////////////////////////
+
 IRes* cResMan::DoBind(const char* pName, const char* pTypeName, ISearchPath* pPath, const char* pRelPath, uint fBindFlags)
 {
 	if (!pName || pName[0] == '\0')
@@ -431,7 +478,7 @@ IRes* cResMan::DoBind(const char* pName, const char* pTypeName, ISearchPath* pPa
 		return NULL;
 	}
 
-	IResType* pType = GetResType(pTypeName);
+	IResType* pType = cResMan::GetResType(pTypeName);
 	if (!pType)
 	{
 		Warning(("Bind: unknown type specified!\n"));
@@ -449,13 +496,57 @@ IRes* cResMan::DoBind(const char* pName, const char* pTypeName, ISearchPath* pPa
 	}
 
 	char pFullname[32];
-	IStore* pStore, * pCanonStore;
+	IStore* pStore = NULL, * pCanonStore = NULL;
 
 	cStr resExt;
 	cFileSpec fileSpec(pName);
 	fileSpec.GetFileExtension(resExt);
 
-	if (resExt.IsEmpty())
+	cAutoResThreadLock lock;
+
+	if (fBindFlags & RES_BIND_IMAGE_TYPE_PRIO)
+	{
+		if (!resExt.IsEmpty())
+		{
+			int nNameLen = strlen(pName) - resExt.GetLength();
+			memcpy(pFullname, pName, nNameLen);
+			pFullname[nNameLen] = '\0';
+			pName = pFullname;
+		}
+	}
+	else if (!resExt.IsEmpty())
+	{
+		if (!pType->IsLegalExt(resExt))
+		{
+			const char* pszExt = (const char*)resExt;
+			Warning(("Illegal extension %s given to bind type %s.\n", pszExt, pTypeName));
+			return NULL;
+		}
+
+		pStore = pPath->Find(pName, 0, &pCanonStore, pRelPath);
+		strcpy(pFullname, pName);
+		goto Found;
+	}
+
+	if (m_pImageType == pType || m_pPaletteType == pType || m_pSoundType == pType)
+	{
+		sFoundNameList names;
+		names.pName = pName;
+		names.nNameLen = strlen(pName);
+		if (names.nNameLen >= 32)
+			names.nNameLen = 31;
+		names.nNames = 0;
+		names.pNames[0] = NULL;
+
+		pType->EnumerateExts(CollectNamesWithExt, &names);
+		names.pNames[names.nNames] = NULL;
+		if (names.pNames[0])
+		{
+			pStore = pPath->Find((const char*)names.pNames, SEARCH_NAME_LIST, &pCanonStore, pRelPath);
+			strcpy(pFullname, names.pNames[0]);
+		}
+	}
+	else
 	{
 		sFoundTypedStream results;
 		results.pName = pName;
@@ -472,19 +563,8 @@ IRes* cResMan::DoBind(const char* pName, const char* pTypeName, ISearchPath* pPa
 			pCanonStore = results.pFoundCanonStore;
 		}
 	}
-	else
-	{
-		if (!pType->IsLegalExt(resExt))
-		{
-			const char* pszExt = (const char*)resExt;
-			Warning(("Illegal extension %s given to bind type %s.\n", pszExt, pTypeName));
-			return NULL;
-		}
 
-		pStore = pPath->Find(pName, 0, &pCanonStore, pRelPath);
-		strcpy(pFullname, pName);
-	}
-
+Found:
 	if (!pStore)
 	{
 		return NULL;
@@ -544,13 +624,11 @@ void STDMETHODCALLTYPE cResMan::BindAll(const char* pPattern, const char* pTypeN
 		return;
 	}
 
-	IResType* pType = NULL;
-	if (pTypeName)
-	{
-		pType = GetResType(pTypeName);
-		if (pType == NULL)
-			return;
-	}
+	IResType* pType = cResMan::GetResType(pTypeName);
+	if (!pType)
+		return;
+
+	cAutoResThreadLock lock;
 
 	IStoreStream* pCookie = (IStoreStream*)pPath->BeginContents(pPattern, 0, pRelPath);
 	if (!pCookie)
@@ -562,18 +640,15 @@ void STDMETHODCALLTYPE cResMan::BindAll(const char* pPattern, const char* pTypeN
 
 	while (pPath->Next(pCookie, &pStore, pResName, &pCanonStore))
 	{
-		if (pType)
-		{
-			cStr resExt;
-			cFileSpec fileSpec(pResName);
-			fileSpec.GetFileExtension(resExt);
+		cStr resExt;
+		cFileSpec fileSpec(pResName);
+		fileSpec.GetFileExtension(resExt);
 
-			if (!pType->IsLegalExt(resExt))
-			{
-				pCanonStore->Release();
-				pStore->Release();
-				continue;
-			}
+		if (!pType->IsLegalExt(resExt))
+		{
+			pCanonStore->Release();
+			pStore->Release();
+			continue;
 		}
 
 		pRes = GetResource(pResName, pTypeName, pStore);
@@ -653,18 +728,19 @@ IRes* STDMETHODCALLTYPE cResMan::Retype(IRes* pOldRes, const char* pTypeName, co
 
 	char* pStreamName;
 	pOldRes->GetStreamName(0, &pStreamName);
-	if (!pStreamName)
-		return NULL;
+	if (pStreamName)
+	{
+		IStore* pCanonStore = NULL;
+		pCanonStore = pOldRes->GetCanonStore();
+		IRes* pNewRes = BindSpecific(pStreamName, pTypeName, pStore, pCanonStore, fBindFlags);
 
-	IStore* pCanonStore = NULL;
-	pCanonStore = pOldRes->GetCanonStore();
-	IRes* pNewRes = BindSpecific(pStreamName, pTypeName, pStore, pCanonStore, fBindFlags);
+		pCanonStore->Release();
+		operator delete(pStreamName);
+		pStore->Release();
 
-	pCanonStore->Release();
-	Free(pStreamName);
-	pStore->Release();
-
-	return pNewRes;
+		return pNewRes;
+	}
+	return NULL;
 }
 
 ///////////////////////////////////////
@@ -679,23 +755,23 @@ IRes* cResMan::WalkNameChain(cResourceData* pData, const char*, const char* pTyp
 		cResourceTypeData* pTypeData = pData->m_ResourceTypeHash.Search(pTypeName);
 		if (pTypeData)
 		{
-			if (pCanonPath)
+			if (!pCanonPath)
+			{
+				pTypeData->m_pRes->AddRef();
+				return pTypeData->m_pRes;
+			}
+			else
 			{
 				char* pResCanonPath;
 				pTypeData->m_pRes->GetCanonPath(&pResCanonPath);
 				if (strcmpi(pCanonPath, pResCanonPath) == 0)
 				{
 					pTypeData->m_pRes->AddRef();
-					Free(pResCanonPath);
+					operator delete(pResCanonPath);
 					return pTypeData->m_pRes;
 				}
 
-				Free(pResCanonPath);
-			}
-			else
-			{
-				pTypeData->m_pRes->AddRef();
-				return pTypeData->m_pRes;
+				operator delete(pResCanonPath);
 			}
 		}
 
@@ -723,6 +799,8 @@ IRes* cResMan::DoLookup(const char* pName, const char* pTypeName, const char* pR
 		return NULL;
 	}
 
+	cAutoResThreadLock lock;
+
 	cResourceName* pNameData = m_ResTable.Search(pName);
 	if (!pNameData)
 		return NULL;
@@ -742,7 +820,7 @@ IRes* cResMan::DoLookup(const char* pName, const char* pTypeName, const char* pR
 				if (pRes)
 				{
 					if (pCanonPath)
-						Free(pCanonPath);
+						operator delete(pCanonPath);
 					return pRes;
 				}
 			}
@@ -751,14 +829,14 @@ IRes* cResMan::DoLookup(const char* pName, const char* pTypeName, const char* pR
 		}
 
 		if (pCanonPath)
-			Free(pCanonPath);
+			operator delete(pCanonPath);
 		return NULL;
 	}
 	else
 	{
 		pRes = WalkNameChain(pNameData->m_pFirstStream, pName, pTypeName, pCanonPath);
 		if (pCanonPath)
-			Free(pCanonPath);
+			operator delete(pCanonPath);
 		return pRes;
 	}
 }
@@ -767,16 +845,19 @@ IRes* cResMan::DoLookup(const char* pName, const char* pTypeName, const char* pR
 
 IRes* cResMan::Lookup(const char* pRelativePathname, const char* pTypeName, const char* pCanonPath)
 {
+	if (!pRelativePathname)
+		return NULL;
+
 	char temp[1024];
 	strncpy(temp, pRelativePathname, 1023);
 	temp[1023] = '\0';
 
-	char* pRelPath, * pName, OldSlash[4];
+	char* pName, * pRelPath, OldSlash;
 	BOOL bComb;
 
-	MungePaths(temp, pCanonPath, &pRelPath, &pName, OldSlash, &bComb);
+	MungePaths(temp, pCanonPath, &pRelPath, &pName, &OldSlash, &bComb);
 	IRes* pRes = DoLookup(pName, pTypeName, pRelPath);
-	RestorePath(pRelPath, pName, OldSlash[0], bComb);
+	RestorePath(pRelPath, pName, OldSlash, bComb);
 
 	return pRes;
 }
@@ -787,16 +868,15 @@ void cResMan::UnregisterResource(IRes* pResource, ulong ManData)
 {
 	cAutoResThreadLock lock;
 
-	if (!pResource || !ManData || ManData == -1)
+	if (pResource && ManData && ManData != -1)
 	{
-		Warning(("UnregisterResource called for a bogus resource!\n"));
-		return;
+		cResourceTypeData* pTypeData = (cResourceTypeData*)ManData;
+		cResourceData* pResData = pTypeData->m_pResourceData;
+		pResData->m_ResourceTypeHash.Remove(pTypeData);
+		delete pTypeData;
 	}
-
-	cResourceTypeData* pTypeData = (cResourceTypeData*)ManData;
-	cResourceData* pResData = pTypeData->m_pResourceData;
-	pResData->m_ResourceTypeHash.Remove(pTypeData);
-	delete pTypeData;
+	else
+		Warning(("UnregisterResource called for a bogus resource!\n"));
 }
 
 ///////////////////////////////////////
@@ -836,7 +916,6 @@ void* cResMan::DoLockResource(IRes* pResource, cResourceTypeData* pData)
 	int nNumTypes;
 	int bProxied;
 
-	m_ResManARQ.ClearPreload(pData);
 	++pData->m_nUserLockCount;
 	if (pData->m_nUserLockCount == 1)
 	{
@@ -846,100 +925,7 @@ void* cResMan::DoLockResource(IRes* pResource, cResourceTypeData* pData)
 			pData->m_Freshed = m_FreshStamp;
 		}
 
-		if (pData->m_nInternalLockCount == 0)
-		{
-			nNumTypes = 0;
-			bProxied = 0;
-			ppProxiedTypes = 0;
-
-			if (pResource->QueryInterface(IID_IResControl, ((void**)(&pResControl))) < 0)
-			{
-#line 1271
-				CriticalMsg1("No IResControl for resource %s!", pResource->GetName());
-				return NULL;
-			}
-
-
-
-			AssertMsg1(pData->m_pData == 0, "Unexpectedly overwriting data for %s", pResource->GetName());
-
-			ppProxiedTypes = pResControl->GetTranslatableTypes(&nNumTypes);
-			if (nNumTypes)
-			{
-				i = 0;
-				while (bProxied == 0 && i < nNumTypes)
-				{
-					pFoundData = pData->m_pResourceData->m_ResourceTypeHash.Search(ppProxiedTypes[i]);
-
-					if (pFoundData && pFoundData->m_pData)
-						bProxied = 1;
-					else
-						++i;
-				}
-
-				if (bProxied)
-				{
-					IResMemOverride* pResMem;
-					BOOL bDidAllocate;
-					void* pNewData;
-					ulong nNewSize;
-
-					nNewSize = 0;
-
-					if (pData->m_pResMem == 0)
-						pResMem = &m_DefResMem;
-					else
-						pResMem = pData->m_pResMem;
-
-#ifndef SHIP
-					if (g_fResPrintAccesses)
-						mprintf("cResMan::DoLockResource(): Loading resource %s (proxied)\n", pData->GetName());
-#endif
-
-					pNewData = pResControl->LoadTranslation(pFoundData->m_pData, pFoundData->m_nSize, ppProxiedTypes[i], &bDidAllocate, &nNewSize, pResMem);
-
-					if (pNewData == 0)
-					{
-						Warning(("Proxy load failed. Attempting fresh load.\n"));
-						bProxied = 0;
-					}
-					else
-					{
-						pData->m_pData = pNewData;
-						pData->m_nSize = nNewSize;
-						if (!bDidAllocate)
-						{
-							pData->m_pProxiedRes = pFoundData;
-							DoLockResource(pResource, pFoundData);
-						}
-
-						ResStat(m_pResStats->LogStatRes(pResource, ProxiedLoad));
-					}
-				}
-			}
-
-			if (!bProxied)
-			{
-#ifndef SHIP
-				if (g_fResPrintAccesses)
-					mprintf("cResMan::DoLockResource(): Loading resource %s\n", pData->GetName());
-#endif
-
-				if (pData->m_pResMem == 0)
-					pData->m_pData = pResControl->LoadData(&pData->m_nSize, 0, &m_DefResMem);
-				else
-					pData->m_pData = pResControl->LoadData(&pData->m_nSize, 0, pData->m_pResMem);
-
-#line 1368
-				AssertMsg1(pData->m_pData, "Failed to load resource data %s", pData->GetName());
-
-				ResStat(m_pResStats->LogStatRes(pResource, NewLoad));
-				ResStat(m_pResStats->LogStatRes(pResource, MemAlloced));
-				pResource->AddRef();
-			}
-			pResControl->Release();
-		}
-		else
+		if (pData->m_nInternalLockCount != 0)
 		{
 			bSuccess = CacheRemove(pData);
 #line 1387
@@ -955,6 +941,95 @@ void* cResMan::DoLockResource(IRes* pResource, cResourceTypeData* pData)
 			{
 				ResStat(m_pResStats->LogStatRes(pResource, NewLoadLRU));
 			}
+		}
+		else
+		{
+			bProxied = 0;
+			ppProxiedTypes = 0;
+
+			if (pResource->QueryInterface(IID_IResControl, ((void**)(&pResControl))) < 0)
+			{
+#line 1271
+				CriticalMsg1("No IResControl for resource %s!", pResource->GetName());
+				return NULL;
+			}
+
+			AssertMsg1(pData->m_pData == 0, "Unexpectedly overwriting data for %s", pResource->GetName());
+
+			nNumTypes = 0;
+			ppProxiedTypes = pResControl->GetTranslatableTypes(&nNumTypes);
+			if (nNumTypes)
+			{
+				for (i = 0; i < nNumTypes; i++)
+				{
+					pFoundData = pData->m_pResourceData->m_ResourceTypeHash.Search(ppProxiedTypes[i]);
+
+					if (pFoundData && pFoundData->m_pData)
+					{
+						IResMemOverride* pResMem;
+						BOOL bDidAllocate;
+						void* pNewData;
+						ulong nNewSize;
+
+						nNewSize = 0;
+
+						if (pData->m_pResMem == 0)
+							pResMem = &m_DefResMem;
+						else
+							pResMem = pData->m_pResMem;
+
+#ifndef SHIP
+						if (g_fResPrintAccesses)
+							mprintf("cResMan::DoLockResource(): Loading resource %s (proxied)\n", pData->GetName());
+#endif
+
+						pNewData = pResControl->LoadTranslation(pFoundData->m_pData, pFoundData->m_nSize, ppProxiedTypes[i], &bDidAllocate, &nNewSize, pResMem);
+
+						if (pNewData == 0)
+						{
+							Warning(("Proxy load failed. Attempting fresh load.\n"));
+							break;
+						}
+
+						pData->m_pData = pNewData;
+						pData->m_nSize = nNewSize;
+						if (!bDidAllocate)
+						{
+							pData->m_pProxiedRes = pFoundData;
+							DoLockResource(pResource, pFoundData);
+						}
+
+						ResStat(m_pResStats->LogStatRes(pResource, ProxiedLoad));
+						bProxied = 1;
+						break;
+					}
+				}
+			}
+
+			if (!bProxied)
+			{
+				IResMemOverride* pResMem;
+
+#ifndef SHIP
+				if (g_fResPrintAccesses)
+					mprintf("cResMan::DoLockResource(): Loading resource %s\n", pData->GetName());
+#endif
+
+				if (pData->m_pResMem == 0)
+					pResMem = &m_DefResMem;
+				else
+					pResMem = pData->m_pResMem;
+
+				pData->m_pData = pResControl->LoadData(&pData->m_nSize, 0, pResMem);
+
+#line 1368
+				AssertMsg1(pData->m_pData, "Failed to load resource data %s", pData->GetName());
+
+				ResStat(m_pResStats->LogStatRes(pResource, NewLoad));
+				ResStat(m_pResStats->LogStatRes(pResource, MemAlloced));
+				pResource->AddRef();
+			}
+			pResControl->Release();
 		}
 	}
 	else
@@ -973,19 +1048,18 @@ void* cResMan::LockResource(IRes* pResource)
 	if (!pResource)
 		return NULL;
 	cResourceTypeData* pData = GetResourceTypeData(pResource);
-	if (!pData)
+	if (pData)
 	{
+#line 999
+		if (!DoLockResource(pResource, pData))
+#line 1425
+			CriticalMsg("Resource Lock failed -- unable to lock data.");
 
-		CriticalMsg("Resource Lock failed. No private data");
-		return NULL;
+		return pData->m_pData;
 	}
 
-#line 999
-	if (!DoLockResource(pResource, pData))
-#line 1425
-		CriticalMsg("Resource Lock failed -- unable to lock data.");
-
-	return pData->m_pData;
+	CriticalMsg("Resource Lock failed. No private data");
+	return NULL;
 }
 
 ///////////////////////////////////////
@@ -998,28 +1072,28 @@ void* cResMan::ExtractResource(IRes* pRes, void* pBuf)
 		return NULL;
 
 	IResControl* pResControl;
-	if (FAILED(pRes->QueryInterface(IID_IResControl, (void**)&pResControl)))
+	if (SUCCEEDED(pRes->QueryInterface(IID_IResControl, (void**)&pResControl)))
 	{
-#line 1449
-		CriticalMsg("Resource without an IResControl!");
-		return NULL;
+		IStoreStream* pStream = pResControl->OpenStream();
+
+		AssertMsg1(pStream, "Unable to open stream: %s", pRes->GetName());
+
+		pResControl->Release();
+
+		if (!pStream)
+			return NULL;
+
+		long nSize = pStream->GetSize();
+		pStream->Read(nSize, static_cast<char*>(pBuf));
+		pStream->Close();
+		pStream->Release();
+
+		return pBuf;
 	}
 
-	IStoreStream* pStream = pResControl->OpenStream();
-
-	AssertMsg1(pStream, "Unable to open stream: %s", pRes->GetName());
-
-	pResControl->Release();
-
-	if (!pStream)
-		return NULL;
-
-	long nSize = pStream->GetSize();
-	pStream->Read(nSize, static_cast<char*>(pBuf));
-	pStream->Close();
-	pStream->Release();
-
-	return pBuf;
+#line 1449
+	CriticalMsg("Resource without an IResControl!");
+	return NULL;
 }
 
 ///////////////////////////////////////
@@ -1036,24 +1110,28 @@ void* cResMan::FindResource(IRes* pResource, long* pSize)
 
 	AssertMsg(pData, "FindResource -- no private resource data!");
 
-	if ((!pData->m_nUserLockCount && !pData->m_nInternalLockCount)
-		|| pData->m_Freshed < m_FreshStamp)
-		return NULL;
-
-	if (pSize)
-		*pSize = pData->m_nSize;
-
-	if (!pData->m_nUserLockCount && pData->m_nInternalLockCount)
+	if ((pData->m_nUserLockCount || pData->m_nInternalLockCount)
+		&& pData->m_Freshed >= m_FreshStamp)
 	{
-		if (pData->m_pResMem)
-			pData->m_pResMem->GetSize(pData->m_pData);
-		else
-			MSize(pData->m_pData);
+		if (pSize)
+			*pSize = pData->m_nSize;
 
-		m_pCache->Touch((tCacheItemID)pData);
+		if (!pData->m_nUserLockCount && pData->m_nInternalLockCount)
+		{
+#ifndef SHIP
+			if (pData->m_pResMem)
+				pData->m_pResMem->GetSize(pData->m_pData);
+			else
+				MSize(pData->m_pData);
+#endif
+
+			m_pCache->Touch((tCacheItemID)pData);
+		}
+
+		return pData->m_pData;
 	}
 
-	return pData->m_pData;
+	return NULL;
 }
 
 ///////////////////////////////////////
@@ -1101,14 +1179,10 @@ void cResMan::UnlockResource(IRes* pResource)
 {
 	cAutoResThreadLock lock;
 	cResourceTypeData* pData = GetResourceTypeData(pResource);
-	if (pData == NULL)
-	{
-
+	if (pData != NULL)
+		DoUnlockResource(pData);
+	else
 		CriticalMsg("Unable to unlock resource");
-		return;
-	}
-
-	DoUnlockResource(pData);
 }
 
 ///////////////////////////////////////
@@ -1160,10 +1234,10 @@ int cResMan::DropResource(IRes* pResource)
 
 long cResMan::GetResourceSize(IRes* pRes)
 {
-	cAutoResThreadLock lock;
-
 	if (!pRes)
 		return 0;
+
+	cAutoResThreadLock lock;
 
 	cResourceTypeData* pData = GetResourceTypeData(pRes);
 	if (pData->m_nSize)
@@ -1329,7 +1403,7 @@ void cResMan::DoDumpSnapshot(FILE* fp)
 					else
 						mprintf("%s%s\t%ld\t%d\t%d\t%d\n", padded_name, pResEntry->m_pType->GetName(), pResEntry->m_nSize, pResEntry->m_nUserLockCount, pResEntry->m_nInternalLockCount, refcnt);
 
-					Free(pCanonPathName);
+					operator delete(pCanonPathName);
 				}
 			}
 		}
@@ -1346,4 +1420,73 @@ tResult LGAPI _Res2Create(REFIID, IResMan** ppResMan, IUnknown* pOuter)
 		*ppResMan = pResMan;
 
 	return pResMan != NULL ? S_OK : E_FAIL;
+}
+
+IStoreStream *ResOpenStoreStream(IStore *pStore, const char *pName)
+{
+	if (!pStore || !pStore->Exists())
+		return NULL;
+	cAutoResThreadLock lock;
+	return pStore->OpenStream(pName, 0);
+}
+
+void ResRefreshStorage()
+{
+	AutoAppIPtr(ResMan);
+	cStorageManager *pStoreMan = (cStorageManager *)((cResMan *)(IResMan *)pResMan)->m_pStoreMan;
+	if (pStoreMan->m_pRootStore)
+		pStoreMan->m_pRootStore->Refresh(2);
+}
+
+IStoreStream *ResFindStoreStream(const char *pName, const char *pRelPath, IStore **ppStore)
+{
+	if (!*pName)
+		return NULL;
+
+	ISearchPath *pPath;
+	IStore *pCanonStore;
+	{
+		AutoAppIPtr(ResMan);
+		pPath = ((cResMan *)(IResMan *)pResMan)->m_pDefSearchPath;
+	}
+	if (pPath)
+	{
+		IStore *pStore = pPath->Find(pName, 0, &pCanonStore, pRelPath);
+		if (pStore)
+		{
+			IStoreStream *pStream = NULL;
+			if (pStore->Exists())
+			{
+				cAutoResThreadLock lock;
+				pStream = pStore->OpenStream(pName, 0);
+				if (pStream && ppStore)
+				{
+					*ppStore = pStore;
+					pStore->AddRef();
+				}
+			}
+			SafeRelease(pCanonStore);
+			pStore->Release();
+			return pStream;
+		}
+	}
+	return NULL;
+}
+
+IStoreStream *ResOpenConfigFile(const char *pPathName, const char *pRelPath, IStore **ppStore)
+{
+	if (!pPathName)
+		return NULL;
+
+	char temp[1024];
+	char *pRel;
+	char *pName;
+	char OldSlash;
+	int bCombined;
+	strncpy(temp, pPathName, sizeof(temp) - 1);
+	temp[sizeof(temp) - 1] = '\0';
+	cResMan::MungePaths(temp, pRelPath, &pRel, &pName, &OldSlash, &bCombined);
+	IStoreStream *pStream = pName ? ResFindStoreStream(pName, pRel, ppStore) : NULL;
+	cResMan::RestorePath(pRel, pName, OldSlash, bCombined);
+	return pStream;
 }

@@ -46,6 +46,12 @@ EXTERN void AddObjMappingToTable(ObjID targ, ObjID src);
 
 EXTERN ObjID ObjRemapOnLoad(ObjID obj);
 
+//
+// Is there a mapping table in effect?
+//
+
+EXTERN BOOL ObjMappingTableActive(void);
+
 #endif // __OBJREMAP_H
 
 

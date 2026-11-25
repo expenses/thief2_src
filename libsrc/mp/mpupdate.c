@@ -378,7 +378,7 @@ BOOL mp_update_list(multiped * mp, mps_overlay * ov, mps_motion_list * list, flo
 
                new_frame = (int) floor(m->frame + 0.5);
 
-               while ((f->frame <= new_frame) && (m->flag_index < motion->num_flags))
+               while ((m->flag_index < motion->num_flags) && (f->frame <= new_frame))
                {
                   *flags |= f->flags;
 
@@ -627,6 +627,8 @@ void mp_apply_motion(multiped * mp, quat * rot, mxs_vector * trans, int stop_joi
             goto mp_finished;
          }
       }
+      if (l->num_segments > 0)
+         quat_copy(&Orients[l->joint_id[l->num_segments]], &Orients[l->joint_id[l->num_segments-1]]);
    }
 
 mp_finished:
@@ -783,7 +785,6 @@ void mp_kill_motions(multiped *mp,mps_motion_list * list)
             node = temp;
          }
       }
-      else mprintf("suspect badness will happen to joint map\n");
    }
 }
 //

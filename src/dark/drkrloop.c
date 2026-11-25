@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkrloop.c,v 1.11 2000/02/19 12:27:25 toml Exp $
 
 #include <lg.h>
@@ -32,6 +31,8 @@
 #include <mnumprop.h>
 #include <drkinvui.h>
 #include <memall.h>
+EXTERN void SubtitlesFrame(void);
+
 #include <dbmem.h>   // must be last header! 
 
 
@@ -87,6 +88,7 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
          {
             dark_rend_update_frame();
             InvUIRender(info.frame->nTicks); 
+            SubtitlesFrame();
          }
          break;
 

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aicbrnew.cpp,v 1.16 2000/03/21 15:53:19 adurant Exp $
 //
@@ -66,6 +65,7 @@
 #include <aicbrbkp.h>
 #include <aicbrclo.h>
 #include <aicbrfle.h>
+#include <aicbrvan.h>
 #include <aicbridl.h>
 #include <aicbrmpr.h>
 #include <aicbrsht.h>
@@ -199,6 +199,9 @@ STDMETHODIMP_(void) cAINewRangedSubcombat::Init()
    m_pModes[m_numberModes++] = new cAIRangedStepRight(this);
    m_pModes[m_numberModes++] = new cAIRangedStepLeft(this);
    m_pModes[m_numberModes++] = new cAIRangedFlee(this);
+
+   if (AIGetRangedApplicabilities(GetID())->m_modeApplicability[kAIRC_VantageMode] > 0)
+      m_pModes[m_numberModes++] = new cAIRangedVantage(this);
 
    // properties
    m_pRangedCombatProp = AIGetRangedCombat(GetID());

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/object/linkman.cpp,v 1.20 1998/10/18 02:32:41 mahk Exp $
 #include <appagg.h>
 #include <linktype.h>
@@ -16,6 +15,7 @@
 #include <linkdb_.h>
 #include <linkid.h>
 #include <lnkremap.h>
+#include <tmpalloc.h>
 
 #include <tagfile.h>
 #include <objnotif.h>
@@ -199,25 +199,31 @@ STDMETHODIMP cLinkManager::Unlock(tQueryDate )
 
       while (DeathDates.nElems() > 0)
       {
+         int nLinks = DeathDates.nElems();
+         LinkID *pLinks = (LinkID *)temp_malloc(nLinks * sizeof(LinkID));
+         int nDead = 0;
          LinkTimeTable::cIter iter;
          for (iter = DeathDates.Iter(); !iter.Done(); iter.Next())
-         {
-            Remove(iter.Key());
-            DeathDates.Delete(iter.Key());
-         }
+            pLinks[nDead++] = iter.Key();
+
+         DeathDates.Clear();
+
+         for (int i = 0; i < nDead; i++)
+            Remove(pLinks[i]);
+         temp_free(pLinks);
 
          //         mprintf("DeathDates.nElems() is %d\n",DeathDates.nElems()); 
       }
 
-      DeathDates.Clear(); 
-
       if (BirthDates.nElems() > 0)
          BirthDates.Clear(); 
 
+      LockCount--;
       QueryTime = 0;
       EarliestDeath = QUERY_DATE_NONE;
       LatestBirth = QUERY_DATE_NONE;
       MidPurge = FALSE;
+      return S_OK;
    }
    LockCount--;
    return S_OK;

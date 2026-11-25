@@ -182,7 +182,27 @@ mxs_real mx_norm_vec(mxs_vector *dest,const mxs_vector *v)
 {
    mxs_real d,id;
 
-   d = sqrt(v->x*v->x + v->y*v->y + v->z*v->z);
+   d = mx_mag_vec(v);
+   id = 1.0/d;
+   dest->x = v->x*id;
+   dest->y = v->y*id;
+   dest->z = v->z*id;
+   return d;
+}
+
+mxs_real mx_norm_vec_safe(mxs_vector *dest,const mxs_vector *v)
+{
+   mxs_real d,id;
+
+   d = mx_mag2_vec(v);
+   if (d == 0.0)
+   {
+      dest->x = 0.0;
+      dest->y = 0.0;
+      dest->z = 0.0;
+      return 0.0;
+   }
+   d = sqrt(d);
    id = 1.0/d;
    dest->x = v->x*id;
    dest->y = v->y*id;
@@ -196,6 +216,25 @@ mxs_real mx_normeq_vec(mxs_vector *v)
    mxs_real d,id;
 
    d = sqrt(v->x*v->x + v->y*v->y + v->z*v->z);
+   id = 1.0/d;
+   v->x *= id;
+   v->y *= id;
+   v->z *= id;
+   return d;
+}
+
+mxs_real mx_normeq_vec_safe(mxs_vector *v)
+{
+   mxs_real d,id;
+
+   d = sqrt(v->x*v->x + v->y*v->y + v->z*v->z);
+   if (d == 0.0)
+   {
+      v->x = 0.0;
+      v->y = 0.0;
+      v->z = 0.0;
+      return 0.0;
+   }
    id = 1.0/d;
    v->x *= id;
    v->y *= id;

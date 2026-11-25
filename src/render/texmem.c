@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/texmem.c,v 1.50 2000/02/14 20:35:21 bfarquha Exp $
 // this system tracks and deals with current textures in memory
 // knows how to load them and convert into portal format
@@ -103,6 +102,7 @@
 
 #include <mipmap.h>
 #include <texmem.h>
+#include <family.h>
 #include <rnd.h>
 #include <rand.h>
 #include <palmgr.h>
@@ -252,10 +252,18 @@ int _texmem_get_and_use_free_handle(void)
    int i=0;
 
    for (i=0; i<texmem_cur_max; i++)
-      if (texmem_loadid[i]==TEXMEM_LOADID_NULL)
+      if ((i<TEXMEM_FIRST_RESERVED || i>TEXMEM_EXT_FIRST_IDX) && texmem_loadid[i]==TEXMEM_LOADID_NULL)
          break;
    if (i>=TEXMEM_FIRST_RESERVED)
    {
+      if (i<TEXMEM_MAX)
+      {
+         if (i<=TEXMEM_EXT_FIRST_IDX)
+            i=TEXMEM_EXT_FIRST_IDX+1;
+         if (i>=texmem_cur_max)
+            texmem_cur_max=i+1;
+         return i;
+      }
       texmem_out_of_space=TRUE;
       Warning(("texmem_get_handle: failed to find new handle\n"));
       return TEXMEM_NO_HND;
@@ -295,7 +303,9 @@ void texmem_free_tmap(grs_bitmap *bm)
 }
 
 // raw free based on idx - silent check
-static BOOL texmem_core_free_idx(int idx)
+#define TEXMEM_FREE_NO_SHRINK 2
+
+static BOOL texmem_core_free_idx(int idx, int flags)
 {
    if (texmem_loadid[idx]<=TEXMEM_LOADID_NULL)
       return FALSE;   //
@@ -323,11 +333,16 @@ static BOOL texmem_core_free_idx(int idx)
    texmem_loadid[idx]=TEXMEM_LOADID_NULL;
    if (texmem_align_set[idx]!=TEXMEM_NO_ALIGN)
       texmem_align_set[idx]=TEXMEM_NO_ALIGN;
-   if (idx==texmem_cur_max-1)   // in other words, idx is last one in the list
+   if (!flags && idx==texmem_cur_max-1)   // in other words, idx is last one in the list
    {
       while (idx>0)             // while there are places
          if (texmem_loadid[idx]==TEXMEM_LOADID_NULL)
-            idx--;              // this was null, keep going down
+         {
+            if (idx == TEXMEM_EXT_FIRST_IDX + 1)
+               idx = WATERIN_IDX - 1;
+            else
+               idx--;              // this was null, keep going down
+         }
          else
             break;              // oops, real data, better stop
       texmem_cur_max=idx+1;     // cur max is one past the one with data
@@ -343,13 +358,13 @@ static BOOL texmem_free_idx(int idx)
       Warning(("free_idx: called with a bad idx %d loadid %d\n",idx,texmem_loadid[idx]));
       return FALSE;
    }
-   return texmem_core_free_idx(idx);
+   return texmem_core_free_idx(idx, 0);
 }
 
 ///////////////////////////////////////
 // resname callbacks
 
-#define MAX_POWER 11
+#define MAX_POWER 13
 static BOOL _texmem_check_size(int w, int h)
 {
    BOOL rv=TRUE;
@@ -413,6 +428,12 @@ static int _texmem_get_align(IRes *pRes)
    return pal_index;
 }
 
+EXTERN int g_bForce32BitTextures;
+EXTERN BOOL g_bFamPal32Bit;
+EXTERN uchar *g_pResImagePal;
+
+BOOL (*texmem_callback_ignore)(const char *name, const char *path);
+void (*texmem_callback_loading)(const char *name, const char *path);
 int ectsSecretLoadIdx=0;
 int ectsSecretLoadCopy[256];
 
@@ -435,6 +456,7 @@ BOOL texmem_interpret_new_res(IRes *pRes,
    grs_bitmap *pbm_new;
    IResHack *pResHack;
    int use_align=texmem_cur_align;
+   char res_path[32];
 
 #ifdef DEEPC
    // In Deep Cover we get the palette from the image itself.
@@ -484,7 +506,15 @@ BOOL texmem_interpret_new_res(IRes *pRes,
          use_align=_texmem_get_align(pRes);
          if (use_align!=TEXMEM_NO_ALIGN)
          {
-            pbm = (grs_bitmap *) IRes_Lock(pRes);
+            if (g_bForce32BitTextures && g_bFamPal32Bit)
+            {
+               uchar *pOldPal = g_pResImagePal;
+               g_pResImagePal = palmgr_get_pal(use_align);
+               pbm = (grs_bitmap *) IRes_Lock(pRes);
+               g_pResImagePal = pOldPal;
+            }
+            else
+               pbm = (grs_bitmap *) IRes_Lock(pRes);
             palmgr_add_ref_slot(use_align);
             pbm->align=use_align;
             IRes_Unlock(pRes);
@@ -502,12 +532,37 @@ BOOL texmem_interpret_new_res(IRes *pRes,
    // If this is an animation frame, and anim_txt isn't ready for it,
    // then ignore it. This will return TRUE iff the name is a valid
    // animation frame name *and* anim_txt isn't prepared to deal with it.
-   if (ectsAnimTxtIgnore(IRes_GetName(pRes))) {
+   fam_get_res_path(pRes, res_path);
+   if (res_path[0])
+      strcat(res_path, "\\");
+   if (ectsAnimTxtIgnore(IRes_GetName(pRes), res_path[0] ? res_path : NULL)) {
       SafeRelease(pResHack);
       return FALSE;
    }
 
-   pbm = (grs_bitmap *) IRes_Lock(pRes);
+   if (texmem_callback_ignore
+       && texmem_callback_ignore(IRes_GetName(pRes), res_path[0] ? res_path : NULL)) {
+      SafeRelease(pResHack);
+      return FALSE;
+   }
+
+   {
+      if (g_bForce32BitTextures && g_bFamPal32Bit)
+      {
+         uchar *pOldPal = g_pResImagePal;
+         if (texmem_find_align)
+            use_align=_texmem_get_align(pRes);
+         if (use_align!=TEXMEM_NO_ALIGN)
+         {
+            palmgr_add_ref_slot(use_align);
+            g_pResImagePal = palmgr_get_pal(use_align);
+         }
+         pbm = (grs_bitmap *) IRes_Lock(pRes);
+         g_pResImagePal = pOldPal;
+      }
+      else
+         pbm = (grs_bitmap *) IRes_Lock(pRes);
+   }
 
    if (pbm==NULL)
    {
@@ -539,13 +594,24 @@ BOOL texmem_interpret_new_res(IRes *pRes,
       }
    }
 
-   if (texmem_find_align)
-      use_align=_texmem_get_align(pRes);
+   if (texmem_callback_loading)
+      texmem_callback_loading(IRes_GetName(pRes), res_path[0] ? res_path : NULL);
 
-   if (use_align!=TEXMEM_NO_ALIGN)
+   if (g_bForce32BitTextures && g_bFamPal32Bit)
    {
-      palmgr_add_ref_slot(use_align);
-      pbm->align=use_align;
+      if (use_align!=TEXMEM_NO_ALIGN)
+         pbm->align=use_align;
+   }
+   else
+   {
+      if (texmem_find_align)
+         use_align=_texmem_get_align(pRes);
+
+      if (use_align!=TEXMEM_NO_ALIGN)
+      {
+         palmgr_add_ref_slot(use_align);
+         pbm->align=use_align;
+      }
    }
 
    // Create a new, mipmapped version of this bitmap, in portal memory.
@@ -775,6 +841,22 @@ void texmemShutdown(void)
 
 // when you know what idx you want to use for texture, returns -1 if it cant do so
 // this will load over the slot if it is currently in use, so be warned
+void texmem_anim_check_load(IRes *pRes, char *dirname, int txt_id)
+{
+   if (g_bForce32BitTextures && g_bFamPal32Bit)
+   {
+      uchar *pOldPal = g_pResImagePal;
+      grs_bitmap *pbm = (grs_bitmap *) IRes_Lock(pRes);
+      if (pbm)
+         g_pResImagePal = palmgr_get_pal(pbm->align);
+      IRes_Unlock(pRes);
+      ectsAnimTxtCheckLoad(pRes, TRUE, dirname, txt_id);
+      g_pResImagePal = pOldPal;
+   }
+   else
+      ectsAnimTxtCheckLoad(pRes, TRUE, dirname, txt_id);
+}
+
 int texmemLoadSingleAtIdx(char *dirname, char *fname, int idx)
 {
    IResMan *pResMan;
@@ -787,15 +869,13 @@ int texmemLoadSingleAtIdx(char *dirname, char *fname, int idx)
       Warning(("Hey! loadsingle at idx called with bad idx\n"));
       return TEXMEM_NO_HND;
    }
-   texmem_core_free_idx(idx);  // dont want to be warned if its unused
-   if (idx == texmem_cur_max)
-      texmem_cur_max++;
+   texmem_core_free_idx(idx, TEXMEM_FREE_NO_SHRINK);  // dont want to be warned if its unused
    texmem_callback_idx=idx;
    ectsSecretLoadIdx=0;
 
    // Actually load the name image, then mipmap it...
    pResMan = AppGetObj(IResMan);
-   pRes = IResMan_Bind(pResMan, fname, RESTYPE_IMAGE, NULL, dirname, 0);
+   pRes = IResMan_Bind(pResMan, fname, RESTYPE_IMAGE, NULL, dirname, RES_BIND_IMAGE_FLAGS);
    SafeRelease(pResMan);
 
    if (!pRes) {
@@ -806,15 +886,15 @@ int texmemLoadSingleAtIdx(char *dirname, char *fname, int idx)
    success=texmem_interpret_new_res(pRes, pStore, NULL);
    texmem_callback_idx=TEXMEM_NO_HND;
 
-   if (success && !ectsAnimLoading)
-      ectsAnimTxtCheckLoad(pRes, TRUE, dirname, ectsSecretLoadCopy[0]);
-   SafeRelease(pRes);
-   if (!success) // since we dont want it around if it didnt load
+   if (success)
    {
+      if (!ectsAnimLoading)
+         texmem_anim_check_load(pRes, dirname, ectsSecretLoadCopy[0]);
       SafeRelease(pRes);
-      return TEXMEM_NO_HND;
+      return idx;
    }
-   return idx;
+   SafeRelease(pRes);   // since we dont want it around if it didnt load
+   return TEXMEM_NO_HND;
 }
 
 // loads fname as a new textures, returns the texmem handle for it, or -1 if none
@@ -838,7 +918,7 @@ IRes *texmemLoadSingleRes(char *dirname, char *fname, BOOL doMipmap)
    IResMan *pResMan = AppGetObj(IResMan);
    IRes *pRes;
 
-   pRes = IResMan_Bind(pResMan, fname, RESTYPE_IMAGE, NULL, dirname, 0);
+   pRes = IResMan_Bind(pResMan, fname, RESTYPE_IMAGE, NULL, dirname, RES_BIND_IMAGE_FLAGS);
    SafeRelease(pResMan);
    if (pRes)
       if (doMipmap)
@@ -854,35 +934,11 @@ IRes *texmemLoadSingleRes(char *dirname, char *fname, BOOL doMipmap)
    return pRes;
 }
 
-// loads all textures in dirname, returns the load_id for the set
-int texmemLoadDir(char *dirname)
-{
-   IResMan *pResMan = AppGetObj(IResMan);
-   texmem_callback_idx=0;
-   texmem_callback_loadid=texmem_cur_loadid++;
-   ectsSecretLoadIdx=0;
-
-   IResMan_BindAll(pResMan, "*.*", RESTYPE_IMAGE, NULL,
-                   texmem_interpret_new_res, NULL, dirname, 0);
-
-   texmem_callback_idx=TEXMEM_NO_HND;
-   texmem_callback_loadid=TEXMEM_LOADID_ANON;
-   {  // @ECTS: this is really hideous ects hell
-      int i;
-      for (i=0; i<ectsSecretLoadIdx; i++)
-         if (ectsSecretLoadCopy[i]!=0)
-            ectsAnimTxtCheckLoad(texmem_hnd[ectsSecretLoadCopy[i]],TRUE,dirname,ectsSecretLoadCopy[i]);
-         else break;
-   }
-   return texmem_cur_loadid-1;
-   SafeRelease(pResMan);
-}
-
 // goes and frees the texture actually at handle, returns 1 if freed, else 0
 //  ie. returns the "count" of successful frees
 int texmemFreeSingle(int handle)
 {
-   return texmem_core_free_idx(handle)?1:0;
+   return texmem_core_free_idx(handle, 0)?1:0;
 }
 
 // use a texture name to free a given texture
@@ -912,9 +968,9 @@ int texmemGetSinglebyName(char *dirname, char *fname)
    SafeRelease(pResMan);
    if (pRes)
    {
-      uchar texhnd = GetResTexIdx(pRes);
+      int texhnd = GetResTexIdx(pRes);
       SafeRelease(pRes);
-      return (int)texhnd;
+      return texhnd;
    }
    return TEXMEM_NO_HND;
 }
@@ -992,9 +1048,14 @@ void texmemGetHandlesFromRes(IRes **res_list, int *hnd_list, int cnt)
 void texmemCompressHandles(int *hnd_list)
 {
    int i, j;
-   for (i=0, j=0; i<WATERIN_IDX; i++)
+   for (i=0, j=0; i<TEXMEM_MAX; i++)
+   {
+      if (i==WATERIN_IDX)
+         i=TEXMEM_EXT_FIRST_IDX+1;
       if (texmem_loadid[i]!=TEXMEM_LOADID_NULL)
       {
+         if (j==WATERIN_IDX)
+            j=TEXMEM_EXT_FIRST_IDX+1;
          hnd_list[i]=j;
          if (i!=j)
          {
@@ -1012,7 +1073,8 @@ void texmemCompressHandles(int *hnd_list)
       }
       else
          hnd_list[i]=-1;
-   for (i=WATERIN_IDX; i<TEXMEM_MAX; i++)
+   }
+   for (i=WATERIN_IDX; i<=TEXMEM_EXT_FIRST_IDX; i++)
       hnd_list[i]=i;
    texmem_cur_max=j;
    ectsAnimTxtRemapAll(hnd_list,i);

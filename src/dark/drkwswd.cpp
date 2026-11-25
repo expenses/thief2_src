@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkwswd.cpp,v 1.39 2000/02/26 15:11:15 adurant Exp $
 
 #include <lg.h>
@@ -465,6 +464,9 @@ BOOL WeaponFrameCallback(ulong dt, void *data)
 
 BOOL  EquipWeapon(ObjID owner, ObjID weapon, int type)
 {
+   if (GetPlayerArmFilter() != WobbleArmFilter)
+      g_Wobbling = FALSE;
+
    // Set as the active weapon
    SetWeapon(owner, weapon, kWeaponModeMelee);
 
@@ -529,6 +531,14 @@ BOOL  UnEquipWeapon(ObjID owner, ObjID weapon)
    PlayerHandlerSetLeaveModeCallback(kPlayerModeSword, WeaponModeExitCallback, (void *)weapon);
    gWeaponInfo.equip_pending = FALSE;
    gWeaponInfo.unequip_pending = TRUE;
+
+   if (PlayerGetMode() == kPlayerModeBodyCarry)
+   {
+      if (gWeaponInfo.equipped)
+         return TRUE;
+      gWeaponInfo.unequip_pending = FALSE;
+      return TRUE;
+   }
 
    // Tell the cerebellum to switch modes
    PlayerSwitchMode(kPlayerModeUnarmed);

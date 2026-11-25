@@ -13,7 +13,6 @@
 class cFactoryHashByExt;
 
 cFactoryEntry::cFactoryEntry(IStoreFactory* pFactory, const char* pExt)
-	: m_pExt(NULL)
 {
 #line 30
 	AssertMsg(pExt, "Creating storage factory entry with no extension!");
@@ -22,7 +21,7 @@ cFactoryEntry::cFactoryEntry(IStoreFactory* pFactory, const char* pExt)
 	m_pFactory = pFactory;
 	m_pFactory->AddRef();
 
-	m_pExt = static_cast<char*>(Malloc(strlen(pExt) + 1));
+	m_pExt = new char[strlen(pExt) + 1];
 	strcpy(m_pExt, pExt);
 }
 
@@ -36,7 +35,7 @@ cFactoryEntry::~cFactoryEntry()
 
 	if (m_pExt)
 	{
-		Free(m_pExt);
+		delete [] m_pExt;
 		m_pExt = NULL;
 	}
 }
@@ -106,10 +105,8 @@ cStorageManager::~cStorageManager()
 	}
 
 	if (m_pFactoryTable)
-	{
 		delete m_pFactoryTable;
-		m_pFactoryTable = NULL;
-	}
+	m_pFactoryTable = NULL;
 
 	if (m_pDefStoreFactory)
 	{
@@ -151,6 +148,19 @@ IStore* cStorageManager::GetStore(const char* pPathName, int bCreate)
 #line 160
 	AssertMsg(m_pRootStore, "Storage Manager doesn't have a root store!");
 
+	char first = pPathName[0];
+	if (first && pPathName[1] != ':' && first != '\\' && first != '/' &&
+		(first != '.' || (pPathName[1] && pPathName[1] != first && pPathName[1] != '\\' && pPathName[1] != '/')))
+	{
+		IStore* pCurDir = m_pRootStore->GetSubstorage(".\\", bCreate);
+		if (pCurDir)
+		{
+			IStore* pStore = pCurDir->GetSubstorage(pPathName, bCreate);
+			pCurDir->Release();
+			return pStore;
+		}
+	}
+
 	return m_pRootStore->GetSubstorage(pPathName, bCreate);
 }
 
@@ -165,10 +175,10 @@ IStore* cStorageManager::CreateSubstore(IStore* pParent, const char* pName)
 	cFactoryEntry* pFactoryEntry = m_pFactoryTable->Search(ext);
 
 	IStore* pStorage = NULL;
-	if (!pFactoryEntry)
-		pStorage = m_pDefStoreFactory->CreateStore(pParent, pName, ext);
-	else
+	if (pFactoryEntry)
 		pStorage = pFactoryEntry->m_pFactory->CreateStore(pParent, pName, ext);
+	else
+		pStorage = m_pDefStoreFactory->CreateStore(pParent, pName, ext);
 
 	if (pStorage)
 	{

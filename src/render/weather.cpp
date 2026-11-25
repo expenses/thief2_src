@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/weather.cpp,v 1.17 2000/03/02 15:25:09 MAT Exp $
 
 /* --<<= -+-/-/-/=/=/\/- <<< ((( ((( / \ ))) ))) >>> -\/\=\=\-\-\-+- =>>-- *\
@@ -51,8 +50,10 @@
 #include <texmem.h>
 #include <room.h>
 #include <roomtowr.h>
+#include <physcast.h>
 #include <weather.h>
 
+#include <srgba.h>
 #include <dbmem.h>
 #include <initguid.h>
 #include <weatherg.h>
@@ -62,6 +63,8 @@
 // outside influence
 extern "C" void (*portal_post_render_cback)(void);
 extern "C" BOOL g_lgd3d;
+extern int g_nAlphaTestRef;
+EXTERN BOOL g_bEnhancedPrecipTrace;
 
 // predeclarations
 void SetDerivedGlobals();
@@ -245,13 +248,92 @@ public:
 
    void Reset()
    {
+      cFileVarBase::Reset();
       SetDerivedGlobals();
       CheckForWeatherCells();
-      cFileVarBase::Reset();
    }
 };
 // the thing itself
 static cMissionWeather g_Weather;
+
+struct sFogZone
+{
+   sRGBA color;
+   float dist;
+};
+
+#define kNumFogZones 8
+
+struct sMissionFogZones
+{
+   sFogZone global;
+   sFogZone zones[kNumFogZones];
+};
+
+sFileVarDesc g_FogZoneFileVarDesc =
+{
+   kMissionVar,
+   "FOGZONEVAR",
+   "Fog Zones",
+   FILEVAR_TYPE(sMissionFogZones),
+   { 1, 0},
+   { 1, 0},
+};
+
+class cMissionFogZones : public cFileVar<sMissionFogZones,&g_FogZoneFileVarDesc>
+{
+public:
+   void SetGlobalFog()
+   {
+      portal_fog_color[0] = global.color.r;
+      portal_fog_color[1] = global.color.g;
+      portal_fog_color[2] = global.color.b;
+      portal_fog_dist = global.dist;
+   }
+
+   void Reset()
+   {
+      cFileVarBase::Reset();
+      SetGlobalFog();
+   }
+
+   void Update()
+   {
+      SetGlobalFog();
+   }
+
+   void Read(ITagFile* file, char* block, int size, const TagVersion* ver)
+   {
+      file->Read(block, size);
+      SetGlobalFog();
+   }
+};
+
+cMissionFogZones g_FogZones;
+
+static sFieldDesc g_aFogZoneField[] =
+{
+   { "global color", kFieldTypeRGBA, FieldLocation(sMissionFogZones, global.color) },
+   { "global dist", kFieldTypeFloat, FieldLocation(sMissionFogZones, global.dist) },
+   { "zone 1 color", kFieldTypeRGBA, FieldLocation(sMissionFogZones, zones[0].color) },
+   { "zone 1 dist", kFieldTypeFloat, FieldLocation(sMissionFogZones, zones[0].dist) },
+   { "zone 2 color", kFieldTypeRGBA, FieldLocation(sMissionFogZones, zones[1].color) },
+   { "zone 2 dist", kFieldTypeFloat, FieldLocation(sMissionFogZones, zones[1].dist) },
+   { "zone 3 color", kFieldTypeRGBA, FieldLocation(sMissionFogZones, zones[2].color) },
+   { "zone 3 dist", kFieldTypeFloat, FieldLocation(sMissionFogZones, zones[2].dist) },
+   { "zone 4 color", kFieldTypeRGBA, FieldLocation(sMissionFogZones, zones[3].color) },
+   { "zone 4 dist", kFieldTypeFloat, FieldLocation(sMissionFogZones, zones[3].dist) },
+   { "zone 5 color", kFieldTypeRGBA, FieldLocation(sMissionFogZones, zones[4].color) },
+   { "zone 5 dist", kFieldTypeFloat, FieldLocation(sMissionFogZones, zones[4].dist) },
+   { "zone 6 color", kFieldTypeRGBA, FieldLocation(sMissionFogZones, zones[5].color) },
+   { "zone 6 dist", kFieldTypeFloat, FieldLocation(sMissionFogZones, zones[5].dist) },
+   { "zone 7 color", kFieldTypeRGBA, FieldLocation(sMissionFogZones, zones[6].color) },
+   { "zone 7 dist", kFieldTypeFloat, FieldLocation(sMissionFogZones, zones[6].dist) },
+   { "zone 8 color", kFieldTypeRGBA, FieldLocation(sMissionFogZones, zones[7].color) },
+   { "zone 8 dist", kFieldTypeFloat, FieldLocation(sMissionFogZones, zones[7].dist) },
+};
+
+static sStructDesc g_FogZoneSDesc = StructDescBuild(sMissionFogZones, kStructFlagNone, g_aFogZoneField);
 
 
 static const char* g_apszPrecipTypeName[] = { "snow", "rain" };
@@ -406,6 +488,8 @@ static inline void SetNumCells()
 // Are there any weather to speak of?
 static void CheckForWeatherCells()
 {
+   if (!g_pWeatherPerCell)
+      return;
    g_bAnyWeatherCells = FALSE;
    for (int i = 0; i < wr_num_cells; ++i)
       if (g_pWeatherPerCell[i]) {
@@ -425,7 +509,7 @@ static void SetDerivedGlobals()
 
    mx_mk_vec(&g_PrecipFall, g_Weather.m_Wind.x, g_Weather.m_Wind.y,
              g_Weather.m_Wind.z - g_Weather.m_fPrecipFallSpeed);
-   g_fPrecipFallSpeed = mx_norm_vec(&g_PrecipFallUnit, &g_PrecipFall) * .001;
+   g_fPrecipFallSpeed = mx_norm_vec_safe(&g_PrecipFallUnit, &g_PrecipFall) * .001;
 
    // We need two unit vectors, perpendicular to the direction in
    // which the precipitation's falling and to each other.
@@ -495,9 +579,11 @@ static void SetDerivedGlobals()
 static inline BOOL TouchedTheSky()
 {
    int iPoly = PortalRaycastFindPolygon();
-   int iTex = (WR_CELL(PortalRaycastCell)->render_list + iPoly)->texture_id;
+   if (iPoly < 0)
+      return FALSE;
 
-   return iTex >= BACKHACK_IDX;
+   int iTex = (WR_CELL(PortalRaycastCell)->render_list + iPoly)->texture_id;
+   return iTex >= BACKHACK_IDX && iTex <= TEXMEM_EXT_FIRST_IDX;
 }
 
 
@@ -561,9 +647,16 @@ static void MakeNewPrecip(mxs_vector *pCamPos, ulong nMillisec)
             sPrecipPos *pNew = g_Precip.AsPointer() + (g_Precip.Size() - 1);
 
             float fFallDist;
-            // Will this one hit any terrain, or just disappear into
-            // the void?
-            if (!PortalRaycast(&StartLoc, &EndLoc, &HitLoc, FALSE)) {
+            BOOL bHit;
+            if (g_bEnhancedPrecipTrace) {
+               ObjID hitObj;
+               bHit = PhysRaycast(StartLoc, EndLoc, &HitLoc, &hitObj, 0,
+                                  kCollideTerrain | kCollideOBB) != 0;
+            } else {
+               bHit = !PortalRaycast(&StartLoc, &EndLoc, &HitLoc, FALSE);
+            }
+
+            if (bHit) {
                pNew->m_bImpact = TRUE;
                pNew->m_Impact = HitLoc.vec;
                fFallDist = mx_dist_vec(&StartPos, &HitLoc.vec);
@@ -579,6 +672,7 @@ static void MakeNewPrecip(mxs_vector *pCamPos, ulong nMillisec)
             } else {
                fFallDist = mx_dist_vec(&StartPos, &EndPos);
                pNew->m_bImpact = FALSE;
+               pNew->m_bSplash = FALSE;
             }
 
             pNew->m_Pos = StartPos;
@@ -775,6 +869,10 @@ void WeatherRender()
    r3_start_block();
    r3_set_polygon_context(R3_PL_POLYGON | R3_PL_TEXTURE);
 
+   int saved_zwrite = lgd3d_is_zwrite_on();
+   int saved_zcompare = lgd3d_is_zcompare_on();
+   int saved_alpha_ref = g_nAlphaTestRef;
+   lgd3d_set_alpha_test_ref(0);
    lgd3d_set_zcompare(TRUE);
    lgd3d_set_zwrite(FALSE);
    lgd3d_set_alpha(g_Weather.m_fAlpha);
@@ -795,6 +893,12 @@ void WeatherRender()
    {
       case kWeatherSnow:
       {
+         int iOldCull = lgd3d_set_cull_mode(0);
+         g_apPt[0] = g_aPt;
+         g_apPt[1] = g_aPt + 1;
+         g_apPt[2] = g_aPt + 2;
+         g_apPt[3] = g_aPt + 3;
+
          for (i = 0; i < 3; ++i) {
             mx_ang2mat(&g_aSnowOrient[i], &g_SnowAngles[i]);
             mx_scaleeq_mat(&g_aSnowOrient[i], g_Weather.m_fRenderRadius);
@@ -841,22 +945,9 @@ void WeatherRender()
             g_aPt[0].grp.v = g_aPt[1].grp.v = fBaseV;
             g_aPt[2].grp.v = g_aPt[3].grp.v = fBaseV + .5;
 
-            // backface check
-            float fNegPlaneConst = mx_dot_vec(&pPos->m_Pos,
-                                              g_apSnowPerp[iFacing]);
-            if (mx_dot_vec(g_apSnowPerp[iFacing], &CamPos) > fNegPlaneConst) {
-               g_apPt[0] = g_aPt;
-               g_apPt[1] = g_aPt + 1;
-               g_apPt[2] = g_aPt + 2;
-               g_apPt[3] = g_aPt + 3;
-            } else {
-               g_apPt[0] = g_aPt + 3;
-               g_apPt[1] = g_aPt + 2;
-               g_apPt[2] = g_aPt + 1;
-               g_apPt[3] = g_aPt;
-            }
             lgd3d_lit_trifan(4, g_apPt);
          }
+         lgd3d_set_cull_mode(iOldCull);
       }
       break;
 
@@ -945,6 +1036,11 @@ void WeatherRender()
 
          // splashes
          if (g_Splash.Size()) {
+            int iOldCull = lgd3d_set_cull_mode(0);
+            g_apPt[0] = g_aPt;
+            g_apPt[1] = g_aPt + 1;
+            g_apPt[2] = g_aPt + 2;
+            g_apPt[3] = g_aPt + 3;
             g_aPt[0].grp.u=g_aPt[2].grp.v=g_aPt[3].grp.u=g_aPt[3].grp.v=.5;
             g_aPt[0].grp.v = g_aPt[1].grp.v = 0;
             g_aPt[1].grp.u = g_aPt[2].grp.u = 1.0;
@@ -981,20 +1077,10 @@ void WeatherRender()
                      fAlpha = kSplashMinAlpha;
                   lgd3d_set_alpha(fAlpha);
 
-                  // to get around backface culling...
-                  g_apPt[0] = g_aPt;
-                  g_apPt[1] = g_aPt + 1;
-                  g_apPt[2] = g_aPt + 2;
-                  g_apPt[3] = g_aPt + 3;
-                  lgd3d_lit_trifan(4, g_apPt);
-
-                  g_apPt[0] = g_aPt + 3;
-                  g_apPt[1] = g_aPt + 2;
-                  g_apPt[2] = g_aPt + 1;
-                  g_apPt[3] = g_aPt;
                   lgd3d_lit_trifan(4, g_apPt);
                }
             }
+            lgd3d_set_cull_mode(iOldCull);
          }
       }
       break;
@@ -1002,6 +1088,9 @@ void WeatherRender()
 
    lgd3d_set_blend(FALSE);
    lgd3d_set_alpha(1.0);
+   lgd3d_set_alpha_test_ref(saved_alpha_ref);
+   lgd3d_set_zwrite(saved_zwrite);
+   lgd3d_set_zcompare(saved_zcompare);
    if (g_iBitmapModelNum != MIDX_INVALID)
       objmodelReleaseBitmapTexture(g_iBitmapModelNum, 0);
 
@@ -1025,10 +1114,11 @@ EXTERN void WeatherInit()
    RoomToWRAddCallback(WeatherRoomToWRCallback, 0);
    RoomToWRAddStartCallback(WeatherRoomToWRStartCallback);
    RoomToWRAddEndCallback(WeatherRoomToWREndCallback);
+#endif // EDITOR
 
    AutoAppIPtr_(StructDescTools, pTools);
    pTools->Register(&g_SDesc);
-#endif // EDITOR
+   pTools->Register(&g_FogZoneSDesc);
 
    g_pfnNextPostRenderCallback = portal_post_render_cback;
    portal_post_render_cback = WeatherRender;
@@ -1128,8 +1218,7 @@ EXTERN void WeatherFrame(ulong nMillisec)
    // they have weather.
    Camera* pCam = PlayerCamera();
    mxs_vector CamPos;
-   mxs_angvec CamAng;
-   CameraGetLocation(pCam, &CamPos, &CamAng);
+   CameraGetLocation(pCam, &CamPos, NULL);
 
    if (mx_dist2_vec(&g_LastSphereCheck, &CamPos) > kSphereCheckDist2) {
       // remember where we snagged from
@@ -1163,30 +1252,28 @@ EXTERN void WeatherFrame(ulong nMillisec)
       mxs_vector MoveUnitZappa;
       mx_sub_vec(&MoveUnitZappa, &CamPos, &g_MakeNewPos);
 
-      BOOL bMoving = MoveUnitZappa.x < -kMoveEpsilon
-                  || MoveUnitZappa.x > kMoveEpsilon
-                  || MoveUnitZappa.y < -kMoveEpsilon
-                  || MoveUnitZappa.y > kMoveEpsilon
-                  || MoveUnitZappa.z < -kMoveEpsilon
-                  || MoveUnitZappa.z > kMoveEpsilon;
+      BOOL bMoving = TRUE;
+      if (!(MoveUnitZappa.x < -kMoveEpsilon || MoveUnitZappa.x > kMoveEpsilon
+         || MoveUnitZappa.y < -kMoveEpsilon || MoveUnitZappa.y > kMoveEpsilon
+         || MoveUnitZappa.z < -kMoveEpsilon || MoveUnitZappa.z > kMoveEpsilon))
+         bMoving = FALSE;
 
-      float fCamSpeed;
+      float fCamSpeed = 0;
 
       if (bMoving) {
-         float fMoveDist = mx_normeq_vec(&MoveUnitZappa);
-         fCamSpeed = fMoveDist / (float) nMillisec;
+         fCamSpeed = mx_normeq_vec(&MoveUnitZappa) / (float) nMillisec;
       }
 
       if (fCamSpeed >= kSphereTeleportSpeed) {
          ForcePrecip(&CamPos);
-      } else if (bMoving) {
-         // anticipate where the camera's heading & make rain there
-         mxs_vector ToPos;
-         mx_scale_add_vec(&ToPos, &CamPos, &MoveUnitZappa,
-            fCamSpeed / g_fPrecipFallSpeed * g_Weather.m_fVisibleDist);
-         MakeNewPrecip(&ToPos, nMillisec);
       } else {
-         MakeNewPrecip(&CamPos, nMillisec);
+         mxs_vector *pMakePos = &CamPos;
+         if (bMoving) {
+            mx_scale_add_vec(&MoveUnitZappa, &CamPos, &MoveUnitZappa,
+               fCamSpeed / g_fPrecipFallSpeed * g_Weather.m_fVisibleDist);
+            pMakePos = &MoveUnitZappa;
+         }
+         MakeNewPrecip(pMakePos, nMillisec);
       }
    }
 
@@ -1194,4 +1281,113 @@ EXTERN void WeatherFrame(ulong nMillisec)
 
    // move our little raindrops/snowflakes
    MovePrecip(nMillisec);
+}
+
+void WeatherGetParams(int *pPrecip, float *pFreq, float *pSpeed, float *pVisDist, float *pRenderRadius,
+                      float *pAlpha, float *pBrightness, float *pSnowJitter, float *pRainLength,
+                      float *pSplashFreq, float *pSplashRadius, float *pSplashHeight, float *pSplashDuration,
+                      char *pszTexture, mxs_vector *pWind)
+{
+   *pPrecip = g_Weather.m_Precip;
+   *pFreq = g_Weather.m_fPrecipFreq;
+   *pSpeed = g_Weather.m_fPrecipFallSpeed;
+   *pVisDist = g_Weather.m_fVisibleDist;
+   *pRenderRadius = g_Weather.m_fRenderRadius;
+   *pAlpha = g_Weather.m_fAlpha;
+   *pBrightness = g_Weather.m_fBrightness;
+   *pSnowJitter = g_Weather.m_fSnowJitter;
+   *pRainLength = g_Weather.m_fRainLength;
+   *pSplashFreq = g_Weather.m_fSplashFreq;
+   *pSplashRadius = g_Weather.m_fSplashRadius;
+   *pSplashHeight = g_Weather.m_fSplashHeight;
+   *pSplashDuration = g_Weather.m_fSplashDuration;
+   strcpy(pszTexture, g_Weather.m_aszTexture);
+   *pWind = g_Weather.m_Wind;
+}
+
+void WeatherSetParams(int precip, float freq, float speed, float visDist, float renderRadius,
+                      float alpha, float brightness, float snowJitter, float rainLength,
+                      float splashFreq, float splashRadius, float splashHeight, float splashDuration,
+                      const char *pszTexture, const mxs_vector *pWind)
+{
+   if (precip != kWeatherSnow && precip != kWeatherRain)
+      return;
+   g_Weather.m_Precip = (ePrecipType)precip;
+   g_Weather.m_fPrecipFreq = freq;
+   g_Weather.m_fPrecipFallSpeed = speed;
+   g_Weather.m_fVisibleDist = visDist;
+   g_Weather.m_fRenderRadius = renderRadius;
+   g_Weather.m_fAlpha = alpha;
+   g_Weather.m_fBrightness = brightness;
+   g_Weather.m_fSnowJitter = snowJitter;
+   g_Weather.m_fRainLength = rainLength;
+   g_Weather.m_fSplashFreq = splashFreq;
+   g_Weather.m_fSplashRadius = splashRadius;
+   g_Weather.m_fSplashHeight = splashHeight;
+   g_Weather.m_fSplashDuration = splashDuration;
+   if (pszTexture)
+      strncpy_s(g_Weather.m_aszTexture, sizeof(g_Weather.m_aszTexture), pszTexture, _TRUNCATE);
+   g_Weather.m_Wind = *pWind;
+   SetDerivedGlobals();
+}
+
+void WeatherGetFog(int *r, int *g, int *b, float *dist)
+{
+   *r = g_FogZones.global.color.r;
+   *g = g_FogZones.global.color.g;
+   *b = g_FogZones.global.color.b;
+   *dist = g_FogZones.global.dist;
+}
+
+void WeatherSetFog(int r, int g, int b, float dist)
+{
+   g_FogZones.global.dist = dist;
+   portal_fog_dist = dist;
+   g_FogZones.global.color.r = r;
+   g_FogZones.global.color.g = g;
+   g_FogZones.global.color.b = b;
+   portal_fog_color[0] = r;
+   portal_fog_color[1] = g;
+   portal_fog_color[2] = b;
+}
+
+void WeatherCopyPortalFog(void)
+{
+   g_FogZones.global.dist = portal_fog_dist;
+   g_FogZones.global.color.r = portal_fog_color[0];
+   g_FogZones.global.color.g = portal_fog_color[1];
+   g_FogZones.global.color.b = portal_fog_color[2];
+}
+
+void WeatherGetZoneFog(int iZone, ulong *pRGB, float *pDist)
+{
+   sFogZone *pZone = &(&g_FogZones.global)[iZone];
+   *pDist = pZone->dist;
+   pRGB[0] = pZone->color.r;
+   pRGB[1] = pZone->color.g;
+   pRGB[2] = pZone->color.b;
+}
+
+void WeatherGetFogZone(int iZone, int *r, int *g, int *b, float *dist)
+{
+   if (iZone >= 1 && iZone <= kNumFogZones)
+   {
+      sFogZone *pZone = &g_FogZones.zones[iZone - 1];
+      *r = pZone->color.r;
+      *g = pZone->color.g;
+      *b = pZone->color.b;
+      *dist = pZone->dist;
+   }
+}
+
+void WeatherSetFogZone(int iZone, int r, int g, int b, float dist)
+{
+   if (iZone >= 1 && iZone <= kNumFogZones)
+   {
+      sFogZone *pZone = &g_FogZones.zones[iZone - 1];
+      pZone->color.r = r;
+      pZone->color.g = g;
+      pZone->color.b = b;
+      pZone->dist = dist;
+   }
 }

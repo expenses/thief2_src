@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 //////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aimove.cpp,v 1.42 2000/02/16 12:07:13 bfarquha Exp $
 //
@@ -489,11 +488,11 @@ STDMETHODIMP cAIMoveEnactor::ResolveSuggestions(const cAIMoveSuggestions & sugge
    // Find the best solution
    //
 
-   int   best = -1, highestBias = 0;
+   int   best = -1, highestBias = INT_MIN;
 
    for (i = 0; i < kMaxSolutionVectors; i++)
    {
-      if (solutionVectors[i].bias > highestBias)
+      if (solutionVectors[i].bias > highestBias && solutionVectors[i].pHighestBiasSuggestion)
       {
          highestBias = solutionVectors[i].bias;
          best = i;
@@ -509,6 +508,9 @@ STDMETHODIMP cAIMoveEnactor::ResolveSuggestions(const cAIMoveSuggestions & sugge
       return S_FALSE;
 
    pSuggestion = solutionVectors[best].pHighestBiasSuggestion;
+
+   if (pSuggestion->bias < 0)
+      return S_FALSE;
 
    if (ppBestSuggestion)
       *ppBestSuggestion = pSuggestion;

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sound/schsamps.cpp,v 1.14 1999/06/22 21:17:45 ccarollo Exp $
 // Schema sample name and frequency storage
 
@@ -25,6 +24,7 @@
 #include <schdb.h>
 
 // Must be last header
+#include <objremap.h>
 #include <dbmem.h>
 
 // Schema sample class
@@ -269,6 +269,7 @@ void SchemaSamplesRead(ITagFile *pFile)
       SchemaSamplesClear();
       while (pFile->Read((char*)&objID, sizeof(objID)))
       {
+         objID = ObjRemapOnLoad(objID);
          pFile->Read((char*)&num, sizeof(int));
          pSchemaSamples = new cSchemaSamples(num);
          for (i=0; i<num; i++)

@@ -19,3 +19,5 @@ void (**g2d_flat8_canvas_table)();
 void (**g2d_flat16_canvas_table)();
 void (**g2d_flat24_canvas_table)();
 void (**g2d_gen_canvas_table)();
+void (**g2d_flat32_canvas_table)();
+void (**g2d_hw2d_canvas_table)();

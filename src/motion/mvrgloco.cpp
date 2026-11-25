@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/motion/mvrgloco.cpp,v 1.39 1999/08/05 17:09:46 Justin Exp $
 // This is the maneuver builder/controller for solid ground locomotions -
 // That is, one's in which the creature is affected by gravity and moving along
@@ -585,6 +584,7 @@ void cGroundLocoManeuver::Execute()
             buttPos.z=desiredZ;
             m_pMotor->SetPosition(&buttPos);
             curLoc.vec.z=desiredZ;
+            UpdateChangedLocation(&curLoc);
          } 
       } 
 
@@ -597,6 +597,7 @@ void cGroundLocoManeuver::Execute()
       if(MvrFindGroundHeight(m_pMotor->GetObjID(),&fromLoc,&groundHeight,&hitObj))
       {
          fromLoc.vec.z=groundHeight+kGroundRaycastOffset;
+         UpdateChangedLocation(&fromLoc);
       }
       mx_add_vec(&newPos,(mxs_vector *)&fromLoc.vec,&m_StrideXlat);
       MakeHintedLocationFromVector(&newLoc,&newPos,&curLoc);
@@ -610,6 +611,7 @@ void cGroundLocoManeuver::Execute()
          // find ground height at just before terrain collision
          // XXX this should not really be fractional, but 'tis simpler
          mx_interpolate_vec(&newLoc.vec,&curLoc.vec,&hitLoc.vec,0.95);
+         UpdateChangedLocation(&newLoc);
          foundGround=MvrFindGroundHeight(m_pMotor->GetObjID(),&newLoc,&groundHeight,&hitObj);
       }
 

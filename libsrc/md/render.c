@@ -14,6 +14,7 @@
 #include <r3d.h>
 #include <lg.h>
 #include <mprintf.h>
+#include <lgd3d.h>
 #include <g2.h> // g2s_point
 
 // These could be legitimately shared between objects recursing...
@@ -45,6 +46,8 @@ r3s_phandle mdd_vlist[64];
 void (*g_fp_md_set_alpha_data)(int on, float alpha) = NULL;
 void (*g_fp_md_unset_alpha_data)(void) = NULL;
 void (*g_fp_md_set_mdf_pgon_cback)(void) = NULL;
+void (*g_fp_md_begin_alpha)(void) = NULL;
+void (*g_fp_md_end_alpha)(void) = NULL;
 int (*g_fp_md_set_mdf_indexedpgon_cback)(int n, r3s_phandle *vpl, void *info, void *bm) = NULL;
 int (*g_fp_md_set_mdf_texchk_cback)(void *bm) = NULL;
 void (*g_fp_md_set_mdf_set_textures_cback)(mds_model *m, mds_mesh *meshes) = NULL;
@@ -60,7 +63,7 @@ ubyte      mdd_type_or=0;   // mask for pgon type at render time
 ulong       mdd_tmap_mode=R3_PL_TEXTURE;  // default to perspective
 
 // global
-uchar mdd_render_b2f = TRUE; //render back to front?
+bool mdd_render_b2f = TRUE; //render back to front?
 
 bool        mdd_rgb_lighting = FALSE; // if true, use RGB lighting
 
@@ -74,9 +77,52 @@ static mdf_subobj_cback mdd_subobj_cback=NULL;
 static mdf_light_setup_cback mdd_light_setup_cback=NULL;
 static mdf_light_cback mdd_light_cback=NULL;
 static mdf_light_obj_cback mdd_light_obj_cback=NULL;
+mds_amat *mdd_last_amat;
 
 // temporary
 static int buff_light_off; // where the light vals start
+
+#define MD_TEMP_BUFF_GRAIN 0x4000
+
+static void *mdd_temp_buff;
+static ulong mdd_temp_buff_size;
+static BOOL mdd_temp_buff_in_use;
+
+static void *md_alloc_temp_buff(ulong size)
+{
+   if (!mdd_temp_buff_in_use)
+   {
+      mdd_temp_buff_in_use = TRUE;
+      if (size > mdd_temp_buff_size)
+      {
+         if (mdd_temp_buff)
+            Free(mdd_temp_buff);
+         size = (size + MD_TEMP_BUFF_GRAIN) & ~(MD_TEMP_BUFF_GRAIN - 1);
+         mdd_temp_buff = Malloc(size);
+         mdd_temp_buff_size = size;
+      }
+      return mdd_temp_buff;
+   }
+   return Malloc(size);
+}
+
+static void md_release_temp_buff(void *buff)
+{
+   if (buff == mdd_temp_buff)
+      mdd_temp_buff_in_use = FALSE;
+   else
+      Free(buff);
+}
+
+void md_free_temp_buff(void)
+{
+   if (mdd_temp_buff)
+   {
+      Free(mdd_temp_buff);
+      mdd_temp_buff = NULL;
+      mdd_temp_buff_size = 0;
+   }
+}
 static int buff_norm_off;  // where the norm values are start
 
 static uchar _use_alpha = TRUE;
@@ -97,6 +143,11 @@ void (*mdd_mesh_light_cback)(int num, float *ivals, mds_light *lights) = md_mesh
 
 EXTERN void stack_init(void);
 EXTERN void stack_transform_o2w(mxs_vector *dst, mxs_vector *src);
+EXTERN void stack_start_object(mxs_vector *v);
+EXTERN void stack_start_object_trans(mxs_trans *t);
+EXTERN void stack_start_object_n(mxs_vector *v, unsigned short ang, int n);
+EXTERN void stack_end_object(void);
+EXTERN mxs_trans *stack_o2w(void);
 
 #ifndef SHIP
    #define TEST_VERSION(fname,model)   \
@@ -118,7 +169,7 @@ ulong *mdd_index_table;  // an array of offsets into the buffer
 
 void update_stride(mds_model *m)
 {
-   static int max_points;
+   static uint max_points;
    static int last_stride;
    BOOL recompute_index = FALSE;
 
@@ -169,11 +220,19 @@ void md_set_globals(mds_model *m)
 }
 
 
+#define MD_FIND_PATH_MAX 32
+static int md_find_id;
+static mxs_trans *md_find_trans;
+static int md_find_path[MD_FIND_PATH_MAX];
+static int md_find_depth;
+
 // Set the 3d stack for this subobj
 // Both rotating and sliding subobjs need to transform into the plane of the
 // axle, then rotate or slide about it
 void md_start_subobj(int i)
 {
+   md_find_path[++md_find_depth] = i;
+
    // this is the root node, already set
    switch(mdd.subs[i].type) {
 
@@ -223,6 +282,8 @@ void md_start_subobj(int i)
 // End the transform stack for this object
 void md_end_subobj(int i)
 {
+   md_find_depth--;
+
    switch(mdd.subs[i].type) {
 
       case MD_SUB_NONE:
@@ -522,43 +583,17 @@ void md_render_model(mds_model *m,mds_parm parms[])
 #line 671
    TEST_VERSION("md_render_model",m);
 
-   if (m->ver == MD_NEW_VER) {
-
-      ushort i;
-
-      // allocate space for the buffer
-      mdd.buff_norms = (float *)Malloc((m->mesh_off - m->norm_off) * sizeof(float));
-
-      r3_start_indexed_block();
-      msh_indexpnts = 0;
-      md_mesh_init(m);
-      g_fp_md_set_mdf_set_textures_cback(m, msh_meshes);
-      md_mesh_transform_only(m, parms);
-      msh_indexpnts = 0;
-      md_mesh_render_only(m, parms);
-      r3_free_indexed_range(0, msh_indexpnts);
-      r3_end_indexed_block();
-      r3_start_block();
-      mesh_render_node((uchar *)mdd.nodes, 0);
-      r3_end_block();
-
-      for (i = 0; i < msh_NumMeshes; i++)
-         Free(msh_meshes[i].ivals);
-      Free(msh_meshes);
-      for (i = 0; i < m->subobjs; i++)
-         if (msh_sml[i].numMeshes > 0)
-            Free(msh_sml[i].subobj);
-      Free(msh_sml);
-      Free(mdd.buff_norms);
-   } else {
-
-      buff = (void *)Malloc(md_buffsize(m));
-      md_set_buff(m,buff);
-      // Now transform points and normals and lights
-      md_transform_only(m,parms);
-      // Now render the bastard
-      md_render_only(m,parms);
-      Free(buff);
+   switch (m->ver) {
+      case MD_CUR_VER:
+      case MD_MAX_VER:
+         buff = md_alloc_temp_buff(md_buffsize(m));
+         md_set_buff(m,buff);
+         // Now transform points and normals and lights
+         md_transform_only(m,parms);
+         // Now render the bastard
+         md_render_only(m,parms);
+         md_release_temp_buff(buff);
+         break;
    }
 }
 
@@ -616,7 +651,7 @@ void md_transform_subobj(int i)
    
    s = &mdd.subs[i];
 
-   if (s->point_num > 0) {
+   if (mdd.subs[i].point_num > 0) {
       // start the block
       r3_start_block();
       // transform into the buffer
@@ -746,12 +781,19 @@ void md_render_only(mds_model *m,mds_parm pm[])
       mdd_light_obj_cback(MD_OBJ_PUSH);
 
    r3_start_block();
+   g_fp_md_begin_alpha();
    
    // render first node of first object
    if (mdd_render_b2f)
       render_node_b2f((uchar *)mdd.nodes);
    else 
       render_node_f2b((uchar *)mdd.nodes);
+
+   if (mdd_last_amat) {
+      g_fp_md_end_alpha();
+      mdd_last_amat = NULL;
+   }
+   lgd3d_set_texture_wrapping(0, TRUE);
 
    r3_end_block();
 
@@ -862,18 +904,7 @@ void md_render_pgon_render_callback(mds_pgon *p)
       bm = 0;
 
 
-   if (mdd.use_alpha) {
-      mds_pgon_aux *aux = (mds_pgon_aux *)&p->verts[(2 + ((type & MD_PGON_PRIM_MASK) == MD_PGON_PRIM_TMAP)) * p->num];
-      mds_amat *amat = md_amat(mdd.model, aux->mat);
-      float trans = amat->trans;
-      int alpha_on = (trans > 0.0f) ? 1 : 0;
-      g_fp_md_set_alpha_data(alpha_on, trans * mdd.alpha_scale);
-   }
-
    render_pgon_callback(p, mdd_vlist, bm, color, type);
-
-   if (mdd.use_alpha)
-      g_fp_md_unset_alpha_data();
 }
 
 mdf_pgon_cback md_set_render_pgon_callback(mdf_render_pgon_cback func)
@@ -1314,23 +1345,24 @@ void md_start_subobj_object(int i)
    uchar type;
 
    type = mdd.subs[i].type;
-   if (type == 0) return;
 
    switch(type) {
+   case 0:
+      return;
    case 1:
    {
       mxs_vector zero;
       mx_mk_vec(&zero, 0.0f, 0.0f, 0.0f);
-      r3_start_object_trans(&mdd.subs[i].trans);
-      r3_start_object_n(&zero, mdd_parms[mdd.subs[i].parm].ang, 0);
+      stack_start_object_trans(&mdd.subs[i].trans);
+      stack_start_object_n(&zero, mdd_parms[mdd.subs[i].parm].ang, 0);
       break;
    }
    case 2:
    {
       mxs_vector v;
-      r3_start_object_trans(&mdd.subs[i].trans);
+      stack_start_object_trans(&mdd.subs[i].trans);
       mx_mk_vec(&v, mdd_parms[mdd.subs[i].parm].slide, 0.0f, 0.0f);
-      r3_start_object(&v);
+      stack_start_object(&v);
       break;
    }
    }
@@ -1342,8 +1374,8 @@ void md_end_subobj_object(int i)
 
    type = mdd.subs[i].type;
    if (type != 0 && type < 3) {
-      r3_end_object();
-      r3_end_object();
+      stack_end_object();
+      stack_end_object();
    }
 }
 
@@ -1360,6 +1392,99 @@ void traverse_subobjs_object(mdf_subrecur cback, int i)
    traverse_subobjs_object(cback, mdd.subs[i].next);
 }
 
+
+
+
+static int md_find_vhot_subobj(int i)
+{
+   int j, e, k, child, next, found;
+
+   md_find_path[md_find_depth++] = i;
+
+   e = mdd.subs[i].vhot_start + mdd.subs[i].vhot_num;
+   for (j = mdd.subs[i].vhot_start; j < e; j++)
+   {
+      mds_vhot *v = mdd.vhots + j;
+      if (v->id == md_find_id)
+      {
+         mxs_trans *o2w = stack_o2w();
+         for (k = 0; k < md_find_depth; k++)
+            md_start_subobj_object(md_find_path[k]);
+         md_find_trans->mat = o2w->mat;
+         mx_mat_mul_vec(&md_find_trans->vec, &o2w->mat, &v->v);
+         mx_add_vec(&md_find_trans->vec, &o2w->vec, &md_find_trans->vec);
+         return TRUE;
+      }
+   }
+
+   child = mdd.subs[i].child;
+   if (child != -1 && md_find_vhot_subobj(child))
+      return TRUE;
+
+   next = mdd.subs[i].next;
+   md_find_depth--;
+   if (next == -1)
+      return FALSE;
+   found = md_find_vhot_subobj(next);
+   return found;
+}
+
+static int md_find_subobj(int i)
+{
+   int k, child, next, found;
+
+   md_find_path[md_find_depth++] = i;
+
+   if (i == md_find_id)
+   {
+      for (k = 0; k < md_find_depth; k++)
+         md_start_subobj_object(md_find_path[k]);
+      *md_find_trans = *stack_o2w();
+      return TRUE;
+   }
+
+   child = mdd.subs[i].child;
+   if (child != -1 && md_find_subobj(child))
+      return TRUE;
+
+   next = mdd.subs[i].next;
+   md_find_depth--;
+   if (next == -1)
+      return FALSE;
+   found = md_find_subobj(next);
+   return found;
+}
+
+int md_get_vhot_trans_object(mds_model *m, int vhot, mds_parm p[], mxs_trans *t)
+{
+   int found;
+
+   stack_init();
+   md_find_id = vhot;
+   md_find_trans = t;
+   mdd_parms = p;
+   md_find_depth = 0;
+   mdd.vhots = md_vhot_list(m);
+   mdd.subs = md_subobj_list(m);
+   found = md_find_vhot_subobj(0);
+   md_find_depth = 0;
+   return found;
+}
+
+int md_get_subobj_trans_object(mds_model *m, int subobj, mds_parm p[], mxs_trans *t)
+{
+   int found;
+
+   stack_init();
+   md_find_id = subobj;
+   md_find_trans = t;
+   md_find_depth = 0;
+   mdd_parms = p;
+   mdd.subs = md_subobj_list(m);
+   found = md_find_subobj(0);
+   md_find_depth = 0;
+   return found;
+}
 
 void md_set_alpha(bool on)
 {

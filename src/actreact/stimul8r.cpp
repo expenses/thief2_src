@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/actreact/stimul8r.cpp,v 1.17 1999/03/11 17:47:08 mahk Exp $
 #include <appagg.h>
 #include <stimul8_.h>
@@ -36,6 +35,10 @@
 #include <propbase.h>
 
 // Must be last header
+EXTERN BOOL g_bDark1;
+extern BOOL g_bRecordRemovedMetaProps;
+extern int g_nRemovedMetaProps;
+
 #include <dbmem.h>
 
 ////////////////////////////////////////////////////////////
@@ -184,6 +187,12 @@ void cStimulator::handle_event(const sStimEvent* event)
    gpObjSys->Lock(); 
    tQueryDate lock = gpLinkMan->Lock(); 
 
+   if (g_bDark1)
+   {
+      g_bRecordRemovedMetaProps = TRUE;
+      g_nRemovedMetaProps = 0;
+   }
+
    // These must be declared *before* the goto abort, or the compiler
    // will hassle us:
    IReceptronQuery *query = NULL;
@@ -263,12 +272,14 @@ void cStimulator::handle_event(const sStimEvent* event)
 
       eReactionResult result = pReactions->React(copytron.effect.kind,&reactevent,&copytron.effect.param); 
 
+#ifdef DBG_ON
       if (SpewOn)
       {
          const sReactionDesc* desc = pReactions->DescribeReaction(copytron.effect.kind);
          ObjID tronobj = pSensors->GetReceptronElems(tronid).obj;
          StimSpew(("Fired %s effect on obj %d.  Result was %d\n",desc->name,tronobj,result));
       }
+#endif
 
       switch (result)
       {
@@ -288,6 +299,8 @@ void cStimulator::handle_event(const sStimEvent* event)
 
    }
 abort:
+   if (g_bDark1)
+      g_bRecordRemovedMetaProps = FALSE;
    gpLinkMan->Unlock(lock); 
    gpObjSys->Unlock(); 
 
@@ -297,8 +310,8 @@ abort:
       if (use_event.flags & kStimDestroySrcObj)
       {
          sObjStimPair pair = pSources->GetSourceElems(event_src); 
-         AutoAppIPtr_(ObjectSystem,pObjSys); 
-         pObjSys->Destroy(pair.obj); 
+         if (pair.obj != OBJ_NULL)
+            gpObjSys->Destroy(pair.obj); 
       }
       else
       {

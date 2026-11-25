@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phmods.cpp,v 1.22 1999/06/15 19:05:11 ccarollo Exp $
 //
@@ -26,6 +25,7 @@
 #include <phmodbsp.h>
 #include <phmodobb.h>
 #include <objedit.h>
+#include <objremap.h>
 
 #include <iobjsys.h>
 #include <appagg.h>
@@ -36,6 +36,14 @@
 #include <dbmem.h>
 
 ///////////////////////////////////////////////////////////////////////////////
+
+void cPhysModels::AddToMovingBack(cPhysModel * pModel)
+{
+   m_activeList.Append(pModel);
+   m_activeTable.Insert(pModel);
+   pModel->SetStationary(FALSE);
+   m_nMovingModels++;
+}
 
 void cPhysModels::Read(PhysReadWrite func, ulong /* partition */ )
 {
@@ -49,6 +57,8 @@ void cPhysModels::Read(PhysReadWrite func, ulong /* partition */ )
 
    //   m_nMovingModels = m_nStationaryModels = m_nInactiveModels = 0;
 
+   BOOL bMovingEmpty = (GetFirstActive() == NULL);
+
    // Moving models
    func(&nMoving, sizeof(int), 1);
    for (i=0; i<nMoving; i++) 
@@ -61,20 +71,29 @@ void cPhysModels::Read(PhysReadWrite func, ulong /* partition */ )
          {
             pCurSphereModel = new cPhysSphereModel(func);
             
-            AddToMoving(pCurSphereModel);
+            if (bMovingEmpty)
+               AddToMovingBack(pCurSphereModel);
+            else
+               AddToMoving(pCurSphereModel);
 
             break;
          }
          case kPMT_BSP:
          {
             pCurBSPModel = new cPhysBSPModel(func);
-            AddToMoving(pCurBSPModel);
+            if (bMovingEmpty)
+               AddToMovingBack(pCurBSPModel);
+            else
+               AddToMoving(pCurBSPModel);
             break;
          }
          case kPMT_OBB:
          {
             pCurOBBModel = new cPhysOBBModel(func);
-            AddToMoving(pCurOBBModel);
+            if (bMovingEmpty)
+               AddToMovingBack(pCurOBBModel);
+            else
+               AddToMoving(pCurOBBModel);
             break;
          }
          default:            
@@ -160,7 +179,10 @@ void cPhysModels::Read(PhysReadWrite func, ulong /* partition */ )
       m_deferredVelocityList.SetSize(nDeferred);
       LGALLOC_POP_CREDIT();
       for (i=0; i<nDeferred; i++)
+      {
          func(&m_deferredVelocityList[i], sizeof(sDeferredVelocity), 1);
+         m_deferredVelocityList[i].objID = ObjRemapOnLoad(m_deferredVelocityList[i].objID);
+      }
    }
    else
       m_deferredVelocityList.SetSize(0);

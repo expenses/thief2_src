@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/hdskprop.cpp,v 1.7 1998/03/26 13:50:27 mahk Exp $
 
 /* ----- /-/-/-/-/-/-/-/-/ <<< (((((( /\ )))))) >>> \-\-\-\-\-\-\-\-\ ----- *\
@@ -30,12 +29,67 @@
 #include <sdesbase.h>
 
 #include <fxdisk.h>
+#include <hdsktex.h>
+#include <gfxprop.h>
+#include <rendprop.h>
+#include <scrnman.h>
+#include <config.h>
+#include <dev2d.h>
+#include <lgd3d.h>
+#include <r3d.h>
 #include <hdskprop.h>
 
 // Must be last header
 #include <dbmem.h>
 
 EXTERN BOOL g_lgd3d;
+EXTERN BOOL g_bD3DDistortionFX;
+EXTERN BOOL r3d_using_g2;
+EXTERN BOOL UseD3DDisplay(void);
+EXTERN BOOL lgd3d_set_effect_param(int nEffect, int nParam, const void *pValue);
+EXTERN BOOL lgd3d_run_effects(int *pEffects, int nEffects);
+EXTERN BOOL lgd3d_begin_effect(int nEffect);
+EXTERN void lgd3d_end_effect(void);
+EXTERN void lgd3d_set_effect_texture(grs_bitmap *pBm);
+
+#define D8_EFFECT_HEATDISK 3
+#define D8_EFFECT_DISTORT 5
+
+static BOOL HeatDisksDisabled()
+{
+   static BOOL bDisabled = -1;
+   if (bDisabled == -1)
+      bDisabled = config_is_defined("d3d_disp_disable_heatdisks");
+   return bDisabled;
+}
+
+static BOOL SoftwareHeatDisksEnabled()
+{
+   static BOOL bEnabled = -1;
+   if (bEnabled == -1)
+      bEnabled = config_is_defined("enable_sw_heatdisks");
+   return bEnabled;
+}
+
+static grs_bitmap *GetHeatDiskBitmap()
+{
+   static grs_bitmap bm;
+   if (!bm.w)
+      gr_init_bitmap(&bm, (uchar *)heat_disk_bits, BMT_FLAT32, 0, 64, 64);
+   return &bm;
+}
+
+static BOOL GetHeatDiskColor(ObjID obj, uchar *rgb)
+{
+   int color;
+   if (!g_pBitmapColorProp->Get(obj, &color))
+      return FALSE;
+   uchar *pBytes = (uchar *)&color;
+   rgb[0] = pBytes[0];
+   rgb[1] = pBytes[1];
+   rgb[2] = pBytes[2];
+   return TRUE;
+}
 
 //
 // Data ops.  This describes how to manipulate HeatDisk data.  
@@ -108,7 +162,10 @@ static sFieldDesc heat_disk_fields [] =
      kFieldTypeInt, FieldLocation(sHeatDiskCluster, num_disks) },
 
    { "height of effects",
-     kFieldTypeFloat, FieldLocation(sHeatDiskCluster, height) }
+     kFieldTypeFloat, FieldLocation(sHeatDiskCluster, height) },
+
+   { "Z-compare",
+     kFieldTypeBool, FieldLocation(sHeatDiskCluster, z_compare) }
 };
 
 static sStructDesc heat_disk_struct
@@ -185,11 +242,13 @@ inline mxs_real RandUnit()
 \* ----- \-\-\-\-\-\-\-\-\ <<< (((((( \/ )))))) >>> /-/-/-/-/-/-/-/-/ ----- */
 extern "C" void ObjHeatDiskRender(ObjID obj, sHeatDiskCluster *cluster)
 {
-   if (g_lgd3d)
+   if (g_lgd3d && !g_bD3DDistortionFX && !SoftwareHeatDisksEnabled())
       return;
 
    Position *p = ObjPosGet(obj);
    mxs_real real_num_effects = (float) cluster->num_effects;
+   BOOL bZBias = FALSE;
+   BOOL bZWrite, bZCompare;
 
 #ifndef SHIP
    if (real_num_effects == 0) {
@@ -197,6 +256,65 @@ extern "C" void ObjHeatDiskRender(ObjID obj, sHeatDiskCluster *cluster)
       return;
    }
 #endif
+
+   if (g_lgd3d && UseD3DDisplay())
+   {
+      if (!g_bD3DDistortionFX)
+         return;
+      if (HeatDisksDisabled())
+         return;
+
+      float fAlpha = 1.0;
+      PROPERTY_GET(gAlphaRenderProp, obj, &fAlpha);
+      ObjApplyDistAlpha(obj, &fAlpha);
+      if (fAlpha <= 0)
+         return;
+      if (fAlpha > 1)
+         fAlpha = 1;
+
+      float fDistort = 1.5;
+      lgd3d_set_effect_param(D8_EFFECT_DISTORT, 0, &fDistort);
+      float aHeatParams[2];
+      aHeatParams[0] = 0.05f;
+      aHeatParams[1] = 0.05 / gr_mode_aspect(grd_mode);
+      lgd3d_set_effect_param(D8_EFFECT_HEATDISK, 0, aHeatParams);
+      int nEffect = D8_EFFECT_HEATDISK;
+      if (!lgd3d_run_effects(&nEffect, 1))
+         return;
+
+      bZWrite = lgd3d_is_zwrite_on();
+      bZCompare = lgd3d_is_zcompare_on();
+      lgd3d_set_zwrite(FALSE);
+      lgd3d_set_zcompare(cluster->z_compare != 0);
+      if (!lgd3d_begin_effect(D8_EFFECT_HEATDISK))
+         return;
+      lgd3d_set_effect_texture(GetHeatDiskBitmap());
+
+      if (cluster->z_compare)
+      {
+         int nZBias = 0;
+         bZBias = ObjGetZBiasProp(obj, &nZBias);
+         if (bZBias)
+            lgd3d_push_zbias_i(nZBias);
+      }
+
+      g_dwDiskVertexColor = (uint)(fAlpha * 255.0) << 24;
+      uchar rgb[4];
+      rgb[0] = rgb[1] = rgb[2] = rgb[3] = 255;
+      if (GetHeatDiskColor(obj, rgb))
+         g_dwDiskVertexColor |= (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
+      else
+         g_dwDiskVertexColor |= 0xffffff;
+   }
+   else
+   {
+      if (g_lgd3d && !SoftwareHeatDisksEnabled())
+         return;
+      if (r3d_using_g2)
+         return;
+      if (g_lgd3d)
+         ScrnLockDrawCanvas();
+   }
 
    mxs_vector bottom, top;
    mxs_vector start, end;
@@ -251,4 +369,15 @@ extern "C" void ObjHeatDiskRender(ObjID obj, sHeatDiskCluster *cluster)
 
       bottom_radius += delta_radius;
    }
+
+   if (g_lgd3d && UseD3DDisplay())
+   {
+      if (bZBias)
+         lgd3d_pop_zbias();
+      lgd3d_end_effect();
+      lgd3d_set_zwrite(bZWrite);
+      lgd3d_set_zcompare(bZCompare);
+   }
+   else if (g_lgd3d)
+      ScrnUnlockDrawCanvas();
 }

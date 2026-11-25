@@ -16,7 +16,10 @@
 #include <matrix.h>
 #include <clip_.h>
 
+#if _MSC_VER < 1500
 #define USE_ASM
+#endif
+
 extern void r3_projectspace_code_points(int, r3s_point *); // HACK HACK HACK
 
 void r3_rotate_block_proj(int n, r3s_point *dst, mxs_vector *src)
@@ -79,27 +82,38 @@ void r3_transform_block_proj(int n, r3s_point *dest, mxs_vector *src)
    if (r3d_clip_mode != R3_NO_CLIP && r3d_num_planes)
       r3_std_code_points(n, dest);
 #else
-   uchar *cur, *last;
+   r3s_point *cur, *last;
+   double w;
 
    TEST_IN_BLOCK("r3_transform_block_proj");
 
-   cur = (uchar *)p_list;
-   last = cur + n * r3d_glob.cur_stride;
+   cur = dest;
+   last = (r3s_point *)((uchar *)dest + n * r3d_glob.cur_stride);
 
-   while (cur < last) {
-      r3s_point *dst = (r3s_point *)cur;
-      double w;
-
-      mx_trans_mul_vec(&dst->p, X2TRANS(&cx.o2c), src++);
-      w = 1.0/dst->p.z; // w is 1/z;
-      dst->grp.sx = (int)(dst->p.x * w) + r3d_glob.x_off;
-      dst->grp.sy = (int)(dst->p.y * w) + r3d_glob.y_off;
-      dst->grp.w = w;
-      cur += r3d_glob.cur_stride;
-   }
-
-   if (r3d_clip_mode != R3_NO_CLIP)
+   if (r3d_clip_mode != R3_CLIP) {
+      for (; cur < last; cur = (r3s_point *)((uchar *)cur + r3d_glob.cur_stride)) {
+         mxs_trans *o2c = X2TRANS(&cx.o2c);
+         mx_mat_mul_vec(&cur->p, &o2c->mat, src++);
+         mx_addeq_vec(&cur->p, &o2c->vec);
+         w = 1.0/cur->p.z;
+         cur->grp.sx = (int)(cur->p.x * w) + r3d_glob.x_off;
+         cur->grp.sy = (int)(cur->p.y * w) + r3d_glob.y_off;
+         cur->grp.w = w;
+      }
+      if (r3d_clip_mode != R3_NO_CLIP && r3d_num_planes)
+         r3_std_code_points(n, dest);
+   } else {
+      for (; cur < last; cur = (r3s_point *)((uchar *)cur + r3d_glob.cur_stride)) {
+         mxs_trans *o2c = X2TRANS(&cx.o2c);
+         mx_mat_mul_vec(&cur->p, &o2c->mat, src++);
+         mx_addeq_vec(&cur->p, &o2c->vec);
+         w = 1.0/cur->p.z;
+         cur->grp.sx = (int)(cur->p.x * w) + r3d_glob.x_off;
+         cur->grp.sy = (int)(cur->p.y * w) + r3d_glob.y_off;
+         cur->grp.w = w;
+      }
       r3_projectspace_code_points(n, dest);
+   }
 #endif
 }
 

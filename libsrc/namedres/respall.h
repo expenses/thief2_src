@@ -9,6 +9,8 @@ enum ePalKind
 	kPalGIF = 0x2,
 	kPalPCX = 0x3,
 	kPalTGA = 0x4,
+	kPalPNG = 0x5,
+	kPalUnused6 = 0x6,
 };
 
 class cPaletteResource : public cResourceBase<IRes, &IID_IRes>

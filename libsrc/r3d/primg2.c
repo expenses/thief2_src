@@ -2,6 +2,7 @@
 #include <r3ds.h>
 #include <g2.h>
 #include <lgd3d.h>
+#include <hw2dapi.h>
 
 #include <prim.h>
 #include <primconv.h>
@@ -74,13 +75,13 @@ texture_manager *r3d_tmgr = NULL;
 // just convert the points and call the poly
 static int g2_convert(int n, r3s_phandle *vp)
 {
-   grs_point *p2[32];
+   grs_point *p2[256];
    int result;
    uchar *hacked_bits;
 
    // This hack is done to avoid problems when a texture
    // needs to be used simultaneously by g2 and lgd3d
-   if (r3d_poly_flags & R3_PL_TEXTURE_MASK) {
+   if ((r3d_poly_flags & R3_PL_TEXTURE_MASK) && r3d_bm) {
       hacked_bits = r3d_bm->bits;
       if ((r3d_tmgr!=NULL)&&(r3d_bm->flags & BMF_LOADED))
          r3d_tmgr->restore_bits(r3d_bm);
@@ -121,12 +122,24 @@ static int do_g2_point(r3s_phandle p)
 }
 
 
+EXTERN void r3_use_hw2d(void);
+EXTERN void md_use_lgd3d(void);
+EXTERN void md_use_hw2d(void);
+
 // use this to return to the default driver (g2)
 void r3_use_g2(void)
 {
+   if (grd_canvas && (grd_canvas->bm.flags & BMF_RELOCATABLE) && g_pHW2D) {
+      r3_use_hw2d();
+      md_use_hw2d();
+      return;
+   }
+   md_use_lgd3d();
    r3_setup_prim_funcs(poly_g2_setup_funcs, g2_convert,
       g2_convert_indexed,
       do_g2_line, do_g2_point);
+   r3d_using_lgd3d = FALSE;
+   r3d_using_g2 = FALSE;
    r3_set_prim();
 }
 

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aiprconv.cpp,v 1.6 1998/11/21 14:19:25 MROWLEY Exp $
 //
@@ -18,6 +17,8 @@
 #include <prophash.h>
 #include <sdesbase.h>
 #include <sdesc.h>
+#include <sdestool.h>
+#include <appagg.h>
 
 #include <linkbase.h>
 #include <relation.h>
@@ -26,6 +27,7 @@
 #include <aiprops.h>
 #include <aipsdscr.h>
 #include <aicnvrse.h>
+#include <aitype.h>
 
 #include <dbmem.h>
 
@@ -147,8 +149,60 @@ void AITermConvActorRelation(void)
 
 ///////////////////////////////////////
 
+const char* _g_AIConversationActorNames[] = 
+{
+   "Unused",
+   "ActorOne",
+   "ActorTwo",
+   "ActorThree",
+   "ActorFour",
+   "ActorFive",
+   "ActorSix",
+};
+
+char *_g_AIConversationFlagBits[] = 
+{
+   "Don't Block",
+};
+
+const char * _g_ppszAIAwareAlertLevels[kAIAL_Num+1] =
+{
+   "(0) Lowers",
+   "(1) Low",
+   "(2) Moderate",
+   "(3) High",
+   "None"
+};
+
+#define AI_CONV_ACTION_FIELDS(s, i) \
+   { "Actor", kFieldTypeEnum, FieldLocation(cAIConversationDesc, steps[s][i].actor),  kFieldFlagNone, -1, \
+      sizeof(_g_AIConversationActorNames)/sizeof(_g_AIConversationActorNames[0])-1, \
+      sizeof(_g_AIConversationActorNames)/sizeof(_g_AIConversationActorNames[0]), \
+      _g_AIConversationActorNames}, \
+   { "Flags", kFieldTypeBits, FieldLocation(cAIConversationDesc, steps[s][i].flags), kFieldFlagNone, 0, 1, 1, _g_AIConversationFlagBits,}, \
+   AIPSDSCR_ARG_FIELD("Conversation: Action " #i, cAIConversationDesc, steps[s][i].act)
+
+#define AI_CONV_STEP_FIELDS(s) \
+   AI_CONV_ACTION_FIELDS(s, 0), AI_CONV_ACTION_FIELDS(s, 1), AI_CONV_ACTION_FIELDS(s, 2), \
+   AI_CONV_ACTION_FIELDS(s, 3), AI_CONV_ACTION_FIELDS(s, 4), AI_CONV_ACTION_FIELDS(s, 5)
+
+static sFieldDesc _g_AIConversationDescFieldDesc[] =
+{
+   AI_CONV_STEP_FIELDS(0), AI_CONV_STEP_FIELDS(1), AI_CONV_STEP_FIELDS(2), AI_CONV_STEP_FIELDS(3),
+   AI_CONV_STEP_FIELDS(4), AI_CONV_STEP_FIELDS(5), AI_CONV_STEP_FIELDS(6), AI_CONV_STEP_FIELDS(7),
+   AI_CONV_STEP_FIELDS(8), AI_CONV_STEP_FIELDS(9), AI_CONV_STEP_FIELDS(10), AI_CONV_STEP_FIELDS(11),
+   { "Abort level", kFieldTypeEnum, FieldLocation(cAIConversationDesc, abortLevel), kFieldFlagNone, 0, FieldNames(_g_ppszAIAwareAlertLevels) },
+   { "Abort priority", kFieldTypeEnum, FieldLocation(cAIConversationDesc, abortPriority), kFieldFlagNone, 0, FieldNames(g_ppszAIPriority) },
+};
+
+static sStructDesc _g_AIConversationDescStructDesc = StructDescBuild(cAIConversationDesc, kStructFlagNone, _g_AIConversationDescFieldDesc);
+
 void AIInitConversationProps(void)
 {
+   {
+      AutoAppIPtr(StructDescTools);
+      pStructDescTools->Register(&_g_AIConversationDescStructDesc);
+   }
    g_pAIConversationProperty = new cAIConversationDescProperty;
    g_pAISaveConversationProperty = CreateBoolProperty(&_g_SaveConversationPropertyDesc,
                                                       kPropertyImplSparseHash);

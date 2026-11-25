@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/tanimprp.cpp,v 1.3 1998/10/31 07:17:00 mahk Exp $
 #include <tanimprp.h>
 #include <propbase.h>
@@ -122,9 +121,13 @@ public:
       if (!fIsRelevant && !gpObjSys->Exists(obj))
          return ;
       const char* name = GetTextureObjName(obj); 
-      IRes* res = mpResMan->Lookup(name,RESTYPE_IMAGE,NULL); 
-      ectsAnimRefresh(res,prop); 
-      SafeRelease(res); 
+      if (name)
+      {
+         IRes* res = mpResMan->Lookup(name,RESTYPE_IMAGE,NULL); 
+         ectsAnimRefresh(res,prop); 
+         def_values.flags |= kAnimTexDirty;
+         SafeRelease(res); 
+      }
    }
 }; 
 

@@ -74,6 +74,8 @@ static limb g_aDefLimbs[2]= {\
    {3,0,1,{BOTMID,BOTTOM}},
 };
 
+static char g_aJointUsesOrient[8];
+
 const sCreatureDesc sCrBowArmDesc = \
 {
      kDATYPE_PlayerBowLimb, // actor type
@@ -94,6 +96,8 @@ const sCreatureDesc sCrBowArmDesc = \
      NULL,     // weapon phys models
      FALSE,    // is always ballistic
      FALSE,    // uses head tracking
+     FALSE,    // special physics
+     g_aJointUsesOrient, // per-joint orient flags
 };
 
 

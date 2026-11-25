@@ -44,6 +44,7 @@ enum _eFieldFlags
    kFieldFlagUIWrap     = (1<<4),   // does the value wrap around at the ends?
    kFieldFlagUnsigned   = (1<<5),   // is this field unsigned?
    kFieldFlagHex        = (1<<6),   // is this field displayed as hex?
+   kFieldFlagRGB        = (1<<7),
 };
 
 // sStructDesc flags
@@ -70,6 +71,11 @@ enum _eFieldType
    kFieldTypeFloat,        // float
    kFieldTypeFix,          // fix (integer interpreted as 16.16)
    kFieldTypeFixVec,       // vector of fixes
+   kFieldTypeDouble,       // double-precision float
+   kFieldTypeRGBA,         // rgba color sRGBA from srgba.h
+   kFieldTypeDoubleVec,    // double precision vector
+   kFieldTypeAng,          // lg angle (0-0xFFFF), shown as degrees
+   kFieldTypeAngVec,       // lg angle vector, shown as degrees heading, pitch, bank (tz,ty,tx)
 };
 
 //

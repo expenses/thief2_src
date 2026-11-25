@@ -293,6 +293,7 @@ enum {
 */
 #define BMT_DEVICE_VIDMEM BMT_TYPES
 #define BMT_DEVICE_VIDMEM_TO_FLAT BMT_TYPES+1
+#define BMT_HW2D32 (BMT_TYPES+2)
 
 /* bitmap flags. */
 enum {
@@ -321,7 +322,7 @@ enum {
 #define BMF_RGB_1232     0x800
 
 #define gr_test_bitmap_format(bm, format) (((bm)->flags&0x7f00) == (format))
-#define gr_set_bitmap_format(bm, format) (bm)->flags = (ushort )(((bm)->flags&0x80ff)|(format))
+#define gr_set_bitmap_format(bm, format) (bm)->flags = (ushort )(((bm)->flags&0xf0ff)|(format))
 
 /* function prototypes for bitmap routines. */
 extern void gr_init_bitmap
@@ -840,7 +841,7 @@ extern void gr_cset_fix_cliprect(grs_canvas* c, fix l, fix t, fix r, fix b);
 #define gr_set_fix_cliprect(l, t, r, b) \
          gr_cset_fix_cliprect(grd_canvas,l,t,r,b)
 
-extern void gr_safe_cset_fix_cliprect(grs_canvas* c, fix l, fix t, fix r, fix b);
+#define gr_safe_cset_fix_cliprect(c, l, t, r, b) gr_cset_fix_cliprect(c, l, t, r, b)
 
 #define gr_safe_cset_cliprect(canv, l, t, r, b)        \
       gr_safe_cset_fix_cliprect(canv,fix_make(l,0),fix_make(t,0),fix_make(r,0),fix_make(b,0))
@@ -1128,6 +1129,7 @@ extern int gd_rect(int x, int y, int x1, int y1);
 extern void gd_ubox(int x, int y, int x1, int y1);
 extern int gd_box(int x, int y, int x1, int y1);
 extern void gd_clear(int c);
+extern void gd_clear_alpha(int c, int alpha);
 
 #ifdef __cplusplus
 };

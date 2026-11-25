@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/editor/convpred.cpp,v 1.4 2000/02/19 12:27:52 toml Exp $
 //
@@ -30,21 +29,8 @@
 //
 // The step struct desc
 //
-static const char* _g_AIConversationActorNames[] = 
-{
-   "Unused",
-   "ActorOne",
-   "ActorTwo",
-   "ActorThree",
-   "ActorFour",
-   "ActorFive",
-   "ActorSix",
-};
-
-static char *_g_AIConversationFlagBits[] = 
-{
-   "Don't Block",
-};
+extern const char* _g_AIConversationActorNames[7];
+extern char *_g_AIConversationFlagBits[1];
 
 #define CONVERSATION_FIELDS(i) \
    { "Actor", kFieldTypeEnum, FieldLocation(cAIConversationDesc, steps[0][i].actor),  kFieldFlagNone, -1, \
@@ -70,14 +56,7 @@ static sStructDesc _g_AIConversationStructDesc = StructDescBuild(cAIConversation
 // The abort conditions struct desc
 //
 
-const char * _g_ppszAIAwareAlertLevels[kAIAL_Num+1] =
-{
-   "(0) Lowers",
-   "(1) Low",
-   "(2) Moderate",
-   "(3) High",
-   "None"
-};
+extern const char * _g_ppszAIAwareAlertLevels[kAIAL_Num+1];
 
 static sFieldDesc _g_AIConvAbortFieldDesc[] =
 {

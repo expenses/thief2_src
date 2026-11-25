@@ -8,5 +8,6 @@
 #pragma once
 
 extern void InitDarkIBVars ();
+extern bool EyeZoomDisabled ();
 
 #endif

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aisound.cpp,v 1.53 2000/03/06 22:36:32 bfarquha Exp $
 //
@@ -150,6 +149,7 @@ struct sAIBroadcastSettings
 {
    BOOL                disabled;
    sAIBroadcastSetting settings[kMaxBroadcastSettings];
+   int                 unknown0;
 };
 
 
@@ -211,6 +211,48 @@ static sPropertyDesc _g_AIBroadcastPropertyDesc =
 };
 
 ///////////////////
+
+EXTERN BOOL g_bDark1;
+
+#define kAIBroadcastDark2Converted 0x80
+#define kAIDark1SoundConcepts 0x26
+
+static int g_aAIDark1ConceptMap[kAIDark1SoundConcepts] =
+{
+   0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+   0x10, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20,
+   0x21, 0x23, 0x24, 0x25, 0x26, 0x28
+};
+
+template<>
+STDMETHODIMP cPropertyStore< cClassDataOps<sAIBroadcastSettings> >::ReadObj(ObjID obj, IDataOpsFile* file, int version)
+{
+   sDatum dat = Create(obj);
+   HRESULT retval = mOps.Read(&dat, file, version);
+   if (SUCCEEDED(retval))
+   {
+      sAIBroadcastSettings *pSettings = (sAIBroadcastSettings *) dat.value;
+      if (version < sizeof(sAIBroadcastSettings) && pSettings)
+      {
+         pSettings->unknown0 = 0;
+         if (g_bDark1)
+         {
+            if (!(pSettings->disabled & kAIBroadcastDark2Converted))
+            {
+               for (int i = 0; i < kMaxBroadcastSettings; i++)
+                  if (pSettings->settings[i].concept < kAIDark1SoundConcepts)
+                     pSettings->settings[i].concept = g_aAIDark1ConceptMap[pSettings->settings[i].concept];
+            }
+            else
+               pSettings->disabled &= ~kAIBroadcastDark2Converted;
+         }
+      }
+      Set(obj, dat);
+   }
+   else
+      Delete(obj);
+   return retval;
+}
 
 typedef cSpecificProperty<IAIBroadcastProperty, &IID_IAIBroadcastProperty, sAIBroadcastSettings *, cHashPropertyStore< cClassDataOps<sAIBroadcastSettings> > > cAIBroadcastPropertyBase;
 

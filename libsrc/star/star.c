@@ -65,7 +65,7 @@
 // pointer to list of stars
 // and color list of stars, and number
 // of them
-#define STAR_MAX_Z 1.0e16
+#define STAR_MAX_Z 1.0e16f
 
 mxs_vector  *std_vec;
 uchar    *std_col;
@@ -100,8 +100,7 @@ static gdgpix_func *gpix_func;
 static gdupix_func *pix_func = NULL;
 
 static tStarRenderCallback star_render_callback = NULL;
-static struct sStarRenderCallbackData star_callback_data;
-static BOOL star_do_default;
+static r3s_point *star_points = NULL;
 
 // This is here because the 2d don't support this mode.
 static void flat16_clut8_upix8(int c8, int x, int y)
@@ -111,6 +110,13 @@ static void flat16_clut8_upix8(int c8, int x, int y)
    ushort *dst = (ushort *)(grd_bm.bits + 2*x + grd_bm.row * y);
    AssertMsg (pal16 != NULL, "NULL pal.");
    *dst = pal16[clut[c8]];
+}
+
+static void flat32_clut8_upix8(int c8, int x, int y)
+{
+   uchar *clut = (uchar *)(grd_gc.fill_parm);
+   uint *dst = (uint *)(grd_bm.bits + 4*x + grd_bm.row * y);
+   *dst = GR_565_TO_8888(grd_pal16_list[0][clut[c8]]);
 }
 
 void StarSetStarRenderCallback(tStarRenderCallback cb)
@@ -136,6 +142,18 @@ void StarSet(int n,mxs_vector *vlist,uchar *clist)
    std_num = n;
    std_vec = vlist;
    std_col = clist;
+   if (vlist)
+   {
+      if (star_points)
+         star_points = (r3s_point *)Realloc(star_points, n * sizeof(r3s_point));
+      else
+         star_points = (r3s_point *)malloc(n * sizeof(r3s_point));
+   }
+   else if (star_points)
+   {
+      free(star_points);
+      star_points = NULL;
+   }
 }
 
 // allocates the necessary space for stars using alloc
@@ -274,7 +292,8 @@ void do_aa_star(fix fx, fix fy, int c)
   } else {
      int x = fix_rint(fx);
      int y = fix_rint(fy);
-     if ((gpix_func == NULL) || (gd_gpix_opt(x,y,gpix_func) == 0))
+     gdgpix_func *pGpix = gpix_func;
+     if ((pGpix == NULL) || (gd_gpix_opt(x,y,pGpix) == 0))
        gd_pix_opt(c,x,y,pix_func);
   }
 }
@@ -338,30 +357,27 @@ void StarRender(void)
    int x,y;
    int x1,y1;
    float old_near_z;
+   struct sStarRenderCallbackData data;
    int anti_alias = grd_bm.w >= std_alias_size;
 
    if (check_bkgnd) {
-      switch (grd_bm.type) {
-         case BMT_FLAT8:
-            gpix_func = gd_ugpix8_expose(0,0);
-            break;
-         case BMT_FLAT16:
-            gpix_func = gd_ugpix16_expose(0,0);
-            break;
-         default:
-            return;
-      }
+      if (grd_bm.type == BMT_FLAT8)
+         gpix_func = gd_ugpix8_expose(0,0);
+      else if ((grd_bm.type == BMT_FLAT16) || (grd_bm.type == BMT_FLAT32))
+         gpix_func = (grd_bm.type == BMT_FLAT32) ? gd_ugpix32_expose(0,0) : gd_ugpix16_expose(0,0);
+      else
+         return;
    } else
       gpix_func = NULL;
 
    if (pix_func == NULL) {
-      if ((grd_bm.type == BMT_FLAT16)&&(gr_get_fill_type() == FILL_CLUT))
-         pix_func = flat16_clut8_upix8;
+      if (((grd_bm.type == BMT_FLAT16)||(grd_bm.type == BMT_FLAT32))&&(gr_get_fill_type() == FILL_CLUT))
+         pix_func = (grd_bm.type == BMT_FLAT32) ? flat32_clut8_upix8 : flat16_clut8_upix8;
       else
          pix_func = gd_upix8_expose(0,0,0);
    }
 
-   if (grd_bm.type == BMT_FLAT16)
+   if ((grd_bm.type == BMT_FLAT16)||(grd_bm.type == BMT_FLAT32))
       pixpal = (void *)grd_pal16_list[0];
 
    #ifdef STAR_SPEW
@@ -394,6 +410,19 @@ void StarRender(void)
    old_near_z = r3_get_near_plane();
    r3_set_near_plane(std_min_z);
 
+   if (star_render_callback && star_points) {
+      r3_transform_block(std_num, star_points, std_vec);
+      data.pVec = std_vec;
+      data.pPoint = star_points;
+      for (i=0;i<std_num;++i) {
+         data.color = std_col[i];
+         star_render_callback(&data);
+         data.pVec++;
+         data.pPoint++;
+      }
+      return;
+   }
+
    for (i=0;i<std_num;++i) {
       // in theory if codes aren't set it's on the screen
 
@@ -401,17 +430,16 @@ void StarRender(void)
       // sometimes you need to transform to clip code...
       r3_transform_point(&s,&std_vec[i]);
  
+      if (star_render_callback) {
+         data.pVec = &std_vec[i];
+         data.pPoint = &s;
+         data.color = std_col[i];
+         if (!star_render_callback(&data))
+            continue;
+      }
+
       // If on screen and z is big enough go for it
       if ((s.p.z > std_min_z) && (s.ccodes == 0)) {
-         star_do_default = TRUE;
-         if (star_render_callback) {
-            star_callback_data.pVec = &std_vec[i];
-            star_callback_data.pPoint = &s;
-            star_callback_data.color = std_col[i];
-            star_do_default = star_render_callback(&star_callback_data);
-            if (!star_do_default)
-               continue;
-         }
          if (std_size <= 1)
          {
             if (anti_alias)

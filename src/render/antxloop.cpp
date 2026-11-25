@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/antxloop.cpp,v 1.3 1998/09/08 13:48:24 mahk Exp $
 
 #include <lg.h>
@@ -141,9 +140,15 @@ void AnimTextureApplyPatches(cTexturePatchTable *pTable)
       polyid = iter.Key() & 0xFF;
       texval = iter.Value();
 
-      pcell = WR_CELL(cellid);
-      ppri = &pcell->render_list[polyid];
-      ppri->texture_id = texval;
+      if ((uint)cellid < (uint)wr_num_cells)
+      {
+         pcell = wr_cell[cellid];
+         if (pcell != NULL && polyid < pcell->num_render_polys)
+         {
+            ppri = &pcell->render_list[polyid];
+            ppri->texture_id = texval;
+         }
+      }
       iter.Next();
    }
 }

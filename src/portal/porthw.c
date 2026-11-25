@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/portal/porthw.c,v 1.24 2000/02/19 13:18:39 toml Exp $
 #include <string.h>
 
@@ -16,18 +15,24 @@
 #include <porthw.h>
 #include <wrdb.h>
 #include <wrdbrend.h>
+#include <wr.h>
+#include <config.h>
+#include <hw2dapi.h>
 
 #include <mprintf.h>
 #include <memall.h>
 #include <dbmem.h>   // must be last header! 
 
 EXTERN BOOL g_lgd3d;
+EXTERN BOOL r3d_using_g2;
+EXTERN BOOL wr_freeing;
 
 // only referenced if _not_ using hardware _and_ 
 // AGGREGATE_LIGHTMAPS_IN_SOFTWARE is defined
 BOOL pt_aggregate_lightmaps = FALSE;
 
 extern void portsurf_update_bits(uchar *bits, int row, PortalLightMap *lt);
+extern void ParticleGroupInitRender(void);
 
 typedef struct porthw_texture porthw_texture;
 typedef struct porthw_strip porthw_strip;
@@ -37,15 +42,15 @@ struct porthw_elem {
    short *ptr;
    int frame;
    int next_elem;
-   char u0, v0;         // offset within texture
-   uchar flags;         // are we dynamic?
-   uchar texture_index;
+   uchar u0, v0;        // offset within texture
+   ushort flags;        // are we dynamic?
+   int texture_index;
 };
 
 struct porthw_strip {
    int elem_index;
    int next_strip;
-   char w, h, v0, pad;
+   uchar w, h, v0, pad;
 };
 
 struct porthw_texture {
@@ -80,10 +85,14 @@ struct porthw_texture {
 #endif
 
 #define TEX_SIZE 64
+#define MAX_ELEMS 0xfffe
+#define LM_MAX_MARGIN 8
 
 #define HWF_DYNAMIC     8     // Dynamic or animated lightmaps only
 #define HWF_UPDATED    16     // Set if any lightmaps have been added or 
                               // updated in the past frame.
+
+#define BMF_DYNAMIC_LM 0x2000
 
 #define START_MAX_ELEMS 2048
 #define START_MAX_TEXTURES 32			// so we have 2*64*64*32 = 256k of texture memory for lightmaps
@@ -106,6 +115,35 @@ static int free_strip_index;
 static int free_elem_index;
 
 static int cur_frame = 0;
+
+static int porthw_lm_init_texmem;
+static int porthw_lm_margin;
+static int porthw_lm_flags;
+
+grs_bitmap porthw_white_lm;
+grs_bitmap porthw_black_lm;
+grs_bitmap porthw_fullbright_lm;
+
+static ulong porthw_black_bits = 0xff000000;
+static ulong porthw_white_bits = 0xffffffff;
+static ulong porthw_fullbright_bits = 0xffffffff;
+
+void porthw_init_fullbright_lm(void)
+{
+   if (!portal_lightmap_32bit || portal_lightmap_shift <= 0)
+      porthw_fullbright_bits = 0xffffffff;
+   else {
+      ulong c = 0xff >> portal_lightmap_shift;
+      porthw_fullbright_bits = 0xff000000 | (c << 16) | (c << 8) | c;
+   }
+
+   if (porthw_fullbright_lm.w == 0)
+      gr_init_bitmap(&porthw_fullbright_lm, (uchar *)&porthw_fullbright_bits, BMT_FLAT32, BMF_MIPMAP | BMF_RGB_8888, 1, 1);
+   else if (porthw_fullbright_lm.flags & BMF_LOADED)
+      lgd3d_unload_texture(&porthw_fullbright_lm);
+   else if (porthw_fullbright_lm.exflags & BMEF_HW2DCACHED)
+      IHW2DRenderer_Invalidate(g_pHW2D, &porthw_fullbright_lm);
+}
 
 #ifndef RGB_LIGHTING
 static int pt_lightmap_pal_index = -1;
@@ -142,44 +180,65 @@ static void free_texture(int texture_index)
         p_tex_index = (int*)&texture->next_texture;
     }
 
-   AssertMsg1(i!=-1, "free_texture(): couldn't find texture %i in texture chain!\n", texture_index);
    texture = &texture_list[texture_index];
 
    // now free strips and elements
-   for (i = texture->strip_index;
-        i != -1;
-        i = strip->next_strip)
-   {
-      int j;
-      porthw_elem *elem;
-
-      strip = &strip_list[i];
-      for (j = strip->elem_index;
-           j != -1;
-           j = elem->next_elem)
+   if (porthw_lm_init_texmem > 1) {
+      for (i = texture->strip_index;
+           i != -1;
+           i = strip->next_strip)
       {
-         elem = &elem_list[j];
-         AssertMsg(elem->ptr != NULL, "free_texture(): element already freed!\n");
-         *(elem->ptr) = 0;
-         elem->ptr = NULL;
+         int j;
+         porthw_elem *elem;
+
+         strip = &strip_list[i];
+         if (strip->elem_index != -1)
+         {
+            memset(texture->bits + strip->v0 * texture->bm->row, 0, strip->h * texture->bm->row);
+            for (j = strip->elem_index;
+                 j != -1;
+                 j = elem->next_elem)
+            {
+               elem = &elem_list[j];
+               *(elem->ptr) = 0;
+               elem->ptr = NULL;
+            }
+         }
+         elem->next_elem = free_elem_index;
+         free_elem_index = strip->elem_index;
       }
-      elem->next_elem = free_elem_index;
-      free_elem_index = strip->elem_index;
+   } else {
+      for (i = texture->strip_index;
+           i != -1;
+           i = strip->next_strip)
+      {
+         int j;
+         porthw_elem *elem;
+
+         strip = &strip_list[i];
+         for (j = strip->elem_index;
+              j != -1;
+              j = elem->next_elem)
+         {
+            elem = &elem_list[j];
+            *(elem->ptr) = 0;
+            elem->ptr = NULL;
+         }
+         elem->next_elem = free_elem_index;
+         free_elem_index = strip->elem_index;
+      }
    }
    strip->next_strip = free_strip_index;
    free_strip_index = texture->strip_index;
 }
 
-static porthw_texture *init_texture(int texture_index)
+static __declspec(noinline) porthw_texture *init_texture(int texture_index)
 {
    porthw_texture *texture = &texture_list[texture_index];
-   texture->bm = gr_alloc_bitmap(LM_BITMAP_TYPE, LM_FLAGS, TEX_SIZE, TEX_SIZE);
+   texture->bm = gr_alloc_bitmap(portal_lightmap_32bit ? BMT_FLAT32 : LM_BITMAP_TYPE, porthw_lm_flags, TEX_SIZE, TEX_SIZE);
    texture->bits = texture->bm->bits;
-#ifndef RGB_LIGHTING
-   if (pt_lightmap_pal_index < 0)
-      pt_init_lightmap_pal();
-   texture->bm->align = pt_lightmap_pal_index;
-#endif
+   if (porthw_lm_init_texmem)
+      memset(texture->bits, 0, LIGHTMAP_ENTRY_SIZE * TEX_SIZE * TEX_SIZE);
    return texture;
 }
 
@@ -240,6 +299,7 @@ static porthw_texture *alloc_texture(void)
    texture->next_texture = base_texture;
    texture->h = TEX_SIZE;
    texture->strip_index = -1;
+   texture->frame = 0;
 
    base_texture = texture_index;
    return texture;
@@ -286,7 +346,8 @@ static porthw_elem *alloc_elem(porthw_texture *texture, int texture_index, porth
    } else {
       if (num_elems >= max_elems) {
          max_elems += max_elems>>2;
-         Warning(("porthw.c  alloc_elem(): growing elem_list to %i entries...\n", max_elems));
+         if (max_elems > MAX_ELEMS)
+            max_elems = MAX_ELEMS;
          elem_list = (porthw_elem *)Realloc(elem_list, max_elems * sizeof(porthw_elem));
       }
       elem_index = num_elems++;
@@ -298,7 +359,8 @@ static porthw_elem *alloc_elem(porthw_texture *texture, int texture_index, porth
    elem->v0 = strip->v0;
    elem->texture_index = texture_index;
    elem->ptr = ptr;
-   strip->elem_index = *ptr = elem_index;
+   strip->elem_index = elem_index;
+   *ptr = elem_index;
    strip->w -= w;
    return elem;
 }
@@ -314,9 +376,13 @@ static void porthw_alloc_lightmap(PortalLightMap *lt, short *ptr)
 
    w = lt->w;
    h = lt->h;
-   if ((w > LM_MAX_SIZE) || (h > LM_MAX_SIZE)) {
-      Warning(("Lightmap size out of range: w=%i h=%i\n",w,h));
+   if ((w > LM_MAX_SIZE) || (h > LM_MAX_SIZE) || num_elems >= MAX_ELEMS)
       return;
+   if (porthw_lm_margin) {
+      if (porthw_lm_margin + w < TEX_SIZE)
+         w += porthw_lm_margin;
+      if (porthw_lm_margin + h < TEX_SIZE)
+         h += porthw_lm_margin;
    }
    if (h<32)
       h = (h+3) & (~3);
@@ -356,10 +422,14 @@ static void porthw_alloc_lightmap(PortalLightMap *lt, short *ptr)
       strip = alloc_strip(texture, h);
    }
    elem = alloc_elem(texture, texture_index, strip, w, ptr);
-   bits = texture->bits + elem->u0 * sizeof(LightmapEntry) + elem->v0 * texture->bm->row;
+   bits = texture->bits + elem->u0 * LIGHTMAP_ENTRY_SIZE + elem->v0 * texture->bm->row;
    portsurf_update_bits(bits, texture->bm->row, lt);
    texture->flags |= HWF_UPDATED;
    elem->flags = lt->dynamic_light ? HWF_DYNAMIC : 0;
+   if (lt->dynamic_light)
+      texture->bm->flags |= BMF_DYNAMIC_LM;
+   else
+      texture->bm->flags &= ~BMF_DYNAMIC_LM;
 }
 
 // what is says...
@@ -417,15 +487,79 @@ void porthw_end_frame(void)
    last_multitexture = portal_multitexture;
 }
 
+// reload any textures that have been modified this frame
+void porthw_end_frame_hw2d(void)
+{
+   extern BOOL portal_multitexture;
+   static BOOL last_multitexture=0;
+   int i;
+
+   if (last_multitexture != portal_multitexture)
+      for (i=0; i<num_textures; i++) {
+         porthw_texture *tex = &texture_list[i];
+         if (tex->bm->exflags & BMEF_HW2DCACHED)
+            IHW2DRenderer_Invalidate(g_pHW2D, tex->bm);
+         tex->flags |= HWF_UPDATED;
+      }
+
+   for (i=0; i<num_textures; i++) {
+      porthw_texture *tex = &texture_list[i];
+
+      if (!(tex->flags & HWF_UPDATED))
+         continue;
+
+      if (tex->bm->exflags & BMEF_HW2DCACHED)
+         IHW2DRenderer_Invalidate(g_pHW2D, tex->bm);
+
+      tex->flags &= ~HWF_UPDATED;
+   }
+   last_multitexture = portal_multitexture;
+}
+
+void porthw_setup_lm_flags(void)
+{
+   int mode, cnt;
+
+   porthw_lm_flags = (portal_lightmap_32bit ? BMF_RGB_8888 : BMF_RGB_555) | BMF_MIPMAP | BMF_DYNAMIC;
+   cnt = 1;
+   if (config_get_value("lm_mipmap_mode", CONFIG_INT_TYPE, &mode, &cnt) && cnt > 0 && mode == 0)
+      porthw_lm_flags &= ~BMF_MIPMAP;
+}
+
 // call after lgd3d_init()
 void porthw_init(void)
 {
-   if (!g_lgd3d)
+   int cnt;
+
+   ParticleGroupInitRender();
+
+   if (porthw_black_lm.w == 0)
+      gr_init_bitmap(&porthw_black_lm, (uchar *)&porthw_black_bits, BMT_FLAT32, BMF_MIPMAP | BMF_RGB_888, 1, 1);
+   if (porthw_white_lm.w == 0)
+      gr_init_bitmap(&porthw_white_lm, (uchar *)&porthw_white_bits, BMT_FLAT32, BMF_MIPMAP | BMF_RGB_888, 1, 1);
+   if (porthw_fullbright_lm.w == 0)
+      porthw_init_fullbright_lm();
+
+   if (!g_lgd3d && !r3d_using_g2)
       return;
 
-   if (elem_list != NULL) {
-      Warning(("porthw_init(): already initialized!\n"));
+   if (elem_list != NULL)
       return;
+
+   porthw_setup_lm_flags();
+
+   porthw_lm_init_texmem = 0;
+   cnt = 1;
+   config_get_value("lm_init_texmem", CONFIG_INT_TYPE, &porthw_lm_init_texmem, &cnt);
+   porthw_lm_margin = 0;
+   if (porthw_lm_init_texmem > 1) {
+      cnt = 1;
+      if (config_get_value("lm_filter_margin", CONFIG_INT_TYPE, &porthw_lm_margin, &cnt) && cnt > 0) {
+         if (porthw_lm_margin < 0)
+            porthw_lm_margin = 0;
+         else if (porthw_lm_margin > LM_MAX_MARGIN)
+            porthw_lm_margin = LM_MAX_MARGIN;
+      }
    }
 
    max_elems = START_MAX_ELEMS;
@@ -447,16 +581,21 @@ void porthw_init(void)
    clear_surface_cache();
 }
 
+static void porthw_free_lm_bitmap(grs_bitmap *bm)
+{
+   if (bm) {
+      gr_close_bitmap(bm);
+      gr_free(bm);
+   }
+}
+
 // call before lgd3d_shutdown()
 void porthw_shutdown(void)
 {
    int i;
 
-   if (elem_list == NULL) {
-      if (g_lgd3d)
-         Warning(("porthw_shutdown(): Already shutdown!\n"));
+   if (elem_list == NULL)
       return;
-   }
 
    // clear cache
    for (i=1; i<num_elems; i++)
@@ -469,7 +608,7 @@ void porthw_shutdown(void)
    for (i=0; i<num_textures; i++) {
       porthw_texture *tex = &texture_list[i];
       lgd3d_unload_texture(tex->bm);
-      gr_free(tex->bm);
+      porthw_free_lm_bitmap(tex->bm);
    }
 
    num_elems = 1;
@@ -488,6 +627,45 @@ void porthw_shutdown(void)
 
    Free(texture_list);
    texture_list = NULL;
+}
+
+// drop every cached lightmap but keep the lists
+void porthw_flush(void)
+{
+   int i, j;
+
+   if (elem_list == NULL)
+      return;
+
+   for (i=1; i<num_elems; i++)
+   {
+      if ((elem_list[i].ptr != NULL) && (*(elem_list[i].ptr) == i))
+         *(elem_list[i].ptr) = 0;
+   }
+
+   for (i=0; i<num_textures; i++) {
+      porthw_texture *tex = &texture_list[i];
+      lgd3d_unload_texture(tex->bm);
+      porthw_free_lm_bitmap(tex->bm);
+   }
+
+   num_elems = 1;
+   num_strips = 0;
+   num_textures = 0;
+
+   base_texture = -1;
+   free_strip_index = -1;
+   free_elem_index = -1;
+
+   if (!wr_freeing)
+      for (i=0; i<wr_num_cells; i++) {
+         PortalCell *cell = wr_cell[i];
+         if (cell) {
+            PortalPolygonRenderInfo *render = cell->render_list;
+            for (j=0; j<cell->num_render_polys; j++, render++)
+               render->cached_surface = 0;
+         }
+      }
 }
 
 
@@ -516,6 +694,8 @@ void porthw_preload_lightmap(
 
    if (render->cached_surface == 0) {
       porthw_alloc_lightmap(lt, &render->cached_surface);
+      if (render->cached_surface == 0)
+         return;
       elem = &elem_list[render->cached_surface];
    } else {
       elem = &elem_list[render->cached_surface];
@@ -525,12 +705,15 @@ void porthw_preload_lightmap(
       {
          porthw_texture *tex = &texture_list[elem->texture_index];
          tex->flags |= HWF_UPDATED;
-         if (lt->dynamic_light)
+         if (lt->dynamic_light) {
             elem->flags |= HWF_DYNAMIC;
-         else
+            tex->bm->flags |= BMF_DYNAMIC_LM;
+         } else {
             elem->flags &= ~HWF_DYNAMIC;
+            tex->bm->flags &= ~BMF_DYNAMIC_LM;
+         }
 
-         portsurf_update_bits(tex->bits + elem->u0*sizeof(LightmapEntry)
+         portsurf_update_bits(tex->bits + elem->u0*LIGHTMAP_ENTRY_SIZE
                          + elem->v0 * tex->bm->row, tex->bm->row, lt);
       }
    }
@@ -538,7 +721,7 @@ void porthw_preload_lightmap(
 }
 
 
-bool punt_hardware_lighting=FALSE;
+BOOL punt_hardware_lighting=FALSE;
 
 // Main entry point.  Allocates lightmaps and textures as 
 // appropriate.  Sets hw->lm, hw->lm_u0, and hw->lm_v0.
@@ -546,12 +729,9 @@ void porthw_get_cached_lightmap(hw_render_info *hw,
       PortalPolygonRenderInfo *render,
       PortalLightMap *lt)
 {
-   if ((punt_hardware_lighting)||(elem_list==NULL)) {
+   if ((elem_list==NULL) || (0==render->cached_surface))
       hw->lm = NULL;
-   } else if (render->cached_surface==0) {
-      Warning(("porthw_get_cached_lightmap(): Found unpreloaded lightmap!\n"));
-      hw->lm = NULL;
-   } else {
+   else {
       porthw_elem *elem = &elem_list[render->cached_surface];
       hw->lm = texture_list[elem->texture_index].bm;
       hw->lm_u0 = elem->u0 + 0.5;

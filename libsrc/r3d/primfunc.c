@@ -121,11 +121,14 @@ static int clip_flags[] =
    R3_CLIP_UV | R3_CLIP_RGBA | R3_CLIP_SPEC,
 };
 
+BOOL r3d_using_lgd3d;
+BOOL r3d_using_g2;
+
   // internal function to set up function pointers
 #ifdef DBG_ON
  void r3_compute_prim_funcs(int funcs, char *name)
 #else
- void r3_compute_prim_funcs(int funcs)
+ __forceinline void r3_compute_prim_funcs(int funcs)
 #endif
 {
    int poly_mode;
@@ -159,10 +162,10 @@ static int clip_flags[] =
    }
 
    if (funcs & R3FUNC_2D_POLY) {
-      r3_2d_poly_setup_func = poly_setup_funcs[6 * ((r3d_poly_flags & R3_PL_TEXTURE_MASK) >> 15)
-         + (r3d_clip_2d != 0) + ((r3d_poly_flags & R3_PL_LIGHT_MASK) >> 7)];
-      r3d_clip_flags = clip_flags[6 * ((r3d_poly_flags & R3_PL_TEXTURE_MASK) >> 16)
-         + ((r3d_poly_flags & R3_PL_LIGHT_MASK) >> 8)];
+      int mode = ((r3d_poly_flags & R3_PL_LIGHT_MASK) >> 8)
+         + 6 * ((r3d_poly_flags & R3_PL_TEXTURE_MASK) >> 16);
+      r3_2d_poly_setup_func = poly_setup_funcs[2 * mode + (r3d_clip_2d != 0)];
+      r3d_clip_flags = clip_flags[mode];
       r3d_do_setup = TRUE;
    }
    if (funcs & R3FUNC_2D_LINE) {

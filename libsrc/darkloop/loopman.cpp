@@ -96,7 +96,7 @@ cLoopManager::cLoopManager(IUnknown* pOuterUnknown, unsigned nMaxModes)
 		this,
 		IID_ILoop,
 		&m_Loop,
-		kPriorityLibrary - 1,
+		kPriorityLibrary,
 		NULL);
 }
 
@@ -156,15 +156,12 @@ HRESULT cLoopManager::AddMode(const sLoopModeDesc* pDesc)
 ILoopMode* cLoopManager::GetMode(tLoopModeID* pID)
 {
 	cInterfaceInfo* pLoopModeInfo = m_nLoopModes.Search(pID);
-	if (pLoopModeInfo)
-	{
-		ILoopMode* pLoopMode;
-		pLoopModeInfo->pUnknown->QueryInterface(IID_ILoopMode, (void**)&pLoopMode);
+	if (!pLoopModeInfo)
+		return NULL;
 
-		return pLoopMode;
-	}
-
-	return NULL;
+	ILoopMode* pLoopMode = NULL;
+	pLoopModeInfo->pUnknown->QueryInterface(IID_ILoopMode, (void**)&pLoopMode);
+	return pLoopMode;
 }
 
 HRESULT cLoopManager::RemoveMode(tLoopModeID* pID)
@@ -172,18 +169,13 @@ HRESULT cLoopManager::RemoveMode(tLoopModeID* pID)
 	cInterfaceInfo* pLoopModeInfo = m_nLoopModes.Search(pID);
 #line 237
 	AssertMsg(pLoopModeInfo != NULL, "Attempted to remove mode that was never added");
-	if (pLoopModeInfo)
-	{
-		m_nLoopModes.Remove(pLoopModeInfo);
+	if (!pLoopModeInfo)
+		return E_FAIL;
 
-		SafeRelease(pLoopModeInfo->pUnknown);
-
-		delete pLoopModeInfo;
-
-		return S_OK;
-	}
-
-	return E_FAIL;
+	pLoopModeInfo->pUnknown->Release();
+	m_nLoopModes.Remove(pLoopModeInfo);
+	delete pLoopModeInfo;
+	return S_OK;
 }
 
 HRESULT cLoopManager::SetBaseMode(tLoopModeID* pID)
@@ -193,16 +185,11 @@ HRESULT cLoopManager::SetBaseMode(tLoopModeID* pID)
 
 
 	AssertMsg(pInfo != NULL, "Attempted to set a base mode that was never added");
-	if (pInfo)
-	{
-		m_pBaseMode = pID;
+	if (!pInfo)
+		return E_FAIL;
 
-		return S_OK;
-	}
-
-	m_pBaseMode = NULL;
-
-	return E_FAIL;
+	m_pBaseMode = pID;
+	return S_OK;
 }
 
 ILoopMode* cLoopManager::GetBaseMode()
@@ -218,11 +205,6 @@ HRESULT cLoopManager::End()
 	m_Factory.ReleaseAll();
 	m_nLoopModes.ReleaseAll(TRUE);
 	return S_OK;
-}
-
-inline sModeData::sModeData(const sModeData& d)
-{
-	*this = d;
 }
 
 IMPLEMENT_DELEGATION(cLoopManager::cLoop);
@@ -250,19 +232,13 @@ ILoopDispatch* cLoopManager::cLoop::GetCurrentDispatch()
 int cLoopManager::cLoop::Go(sLoopInstantiator* loop)
 {
 	sLoopTransition trans;
-	tLoopModeID* pID = loop->pID;
-	int minorMode = loop->minorMode;
-	sLoopModeInitParmList init = loop->init;
-
-	trans.from.pID = &GUID_NULL;
-	trans.to = *loop;
 
 	m_pLoopStack->Push(sModeData(m_pCurrentDispatch, m_FrameInfo, kLoopResume));
 	cLoopModeStack* oldstack = m_pLoopStack;
 
 	m_pLoopStack = new cLoopModeStack();
 
-	ILoopMode* pMode = m_pLoopManager->GetMode(pID);
+	ILoopMode* pMode = m_pLoopManager->GetMode(loop->pID);
 	if (!pMode)
 	{
 #ifndef SHIP
@@ -272,33 +248,40 @@ int cLoopManager::cLoop::Go(sLoopInstantiator* loop)
 		return E_FAIL;
 	}
 
-	pMode->CreateDispatch(init, &m_pNextDispatch);
+	pMode->CreateDispatch(loop->init, &m_pNextDispatch);
 	SafeRelease(pMode);
 
-	static bool DoneAtExit = false;
+	static BOOL DoneAtExit = FALSE;
 	if (!DoneAtExit)
 	{
 		atexit(cLoop::OnExit);
-		DoneAtExit = true;
+		DoneAtExit = TRUE;
 	}
 
-	m_fNewMinorMode = minorMode;
+	m_fNewMinorMode = loop->minorMode;
 	m_fState |= kLoopNewMinorMode;
+
+	trans.from.pID = &GUID_NULL;
+	trans.to = *loop;
 
 	AutoAppIPtr(GameShell);
 
 	eLoopMessage frameMessage = kMsgNormalFrame;
+	unsigned __int64 tickRemainder = 0;
 
 	m_fState |= kLoopNewMode | kLoopRunning;
 	while (m_fState & kLoopRunning)
 	{
 		if (m_fState & kLoopNewMode)
 		{
-			eLoopMessage inmsg = kMsgEnterMode;
-			if (m_fState & kLoopResume)
-				inmsg = kMsgResumeMode;
-			else
+			eLoopMessage inmsg;
+			if (!(m_fState & kLoopResume))
+			{
 				m_pNextDispatch->ProcessQueue();
+				inmsg = kMsgEnterMode;
+			}
+			else
+				inmsg = kMsgResumeMode;
 
 			m_pCurrentDispatch = m_pNextDispatch;
 			m_pNextDispatch = NULL;
@@ -309,8 +292,11 @@ int cLoopManager::cLoop::Go(sLoopInstantiator* loop)
 			m_pCurrentDispatch->SendMessage(inmsg, reinterpret_cast<tLoopMessageData>(&trans), 1);
 			
 			m_fState &= ~(kLoopResume | kLoopSuspend | kLoopNewMode);
-			m_FrameInfo.nTicks = tm_get_millisec();
+			m_FrameInfo.nTicks64 = tm_get_timer_tick_unrecorded();
+			m_FrameInfo.dTicks64 = 0;
+			m_FrameInfo.nTicks = (unsigned long)(m_FrameInfo.nTicks64 / 1000);
 			m_FrameInfo.dTicks = 0;
+			tickRemainder = 0;
 		}
 
 		if (m_fState & kLoopNewMinorMode)
@@ -338,9 +324,19 @@ int cLoopManager::cLoop::Go(sLoopInstantiator* loop)
 
 		++m_FrameInfo.nCount;
 
-		long ticks = tm_get_millisec();
-		m_FrameInfo.dTicks = ticks - m_FrameInfo.nTicks;
-		m_FrameInfo.nTicks = ticks;
+		unsigned __int64 ticks = tm_get_timer_tick_unrecorded();
+		m_FrameInfo.dTicks64 = ticks - m_FrameInfo.nTicks64;
+		m_FrameInfo.nTicks64 = ticks;
+		unsigned long dms = (unsigned long)(m_FrameInfo.dTicks64 / 1000);
+		m_FrameInfo.dTicks = dms;
+		m_FrameInfo.nTicks = (unsigned long)(ticks / 1000);
+		tickRemainder += m_FrameInfo.dTicks64 - (unsigned __int64)dms * 1000;
+		if (tickRemainder >= 1000)
+		{
+			unsigned long extra = (unsigned long)(tickRemainder / 1000);
+			m_FrameInfo.dTicks = dms + extra;
+			tickRemainder -= (unsigned __int64)extra * 1000;
+		}
 
 		if (m_fState & (kLoopUnpauseRequest | kLoopPauseRequest))
 		{
@@ -355,9 +351,7 @@ int cLoopManager::cLoop::Go(sLoopInstantiator* loop)
 
 		if ((m_fState & kLoopNewMode) || !(m_fState & kLoopRunning))
 		{
-			eLoopMessage outmsg = kMsgExitMode;
-			if (m_fState & kLoopSuspend)
-				outmsg = kMsgSuspendMode;
+			eLoopMessage outmsg = (m_fState & kLoopSuspend) ? kMsgSuspendMode : kMsgExitMode;
 
 			trans.from.pID = m_pCurrentDispatch->Describe(&trans.from.init)->pID;
 			trans.from.minorMode = m_FrameInfo.fMinorMode;
@@ -393,9 +387,9 @@ int cLoopManager::cLoop::Go(sLoopInstantiator* loop)
 	return m_fGoReturn;
 }
 
-void cLoopModeStack::Push(sModeData data)
+void cLoopModeStack::Push(const sModeData& data)
 {
-	cLoopModeElem* pElem = new cLoopModeElem(&data);
+	cLoopModeElem* pElem = new cLoopModeElem(data);
 	Prepend(pElem);
 }
 
@@ -406,11 +400,12 @@ HRESULT cLoopManager::cLoop::EndAllModes(int goRetVal)
 
 	m_fGoReturn = goRetVal;
 
-	sModeData mode;
-	mode = m_pLoopStack->Pop();
-
-	while (mode.dispatch)
+	for (;;)
 	{
+		sModeData mode = m_pLoopStack->Pop();
+		if (!mode.dispatch)
+			break;
+
 		sLoopTransition trans;
 
 		trans.from.pID = mode.dispatch->Describe(&trans.from.init)->pID;
@@ -419,8 +414,6 @@ HRESULT cLoopManager::cLoop::EndAllModes(int goRetVal)
 
 		mode.dispatch->SendMessage(kMsgExitMode, reinterpret_cast<tLoopMessageData>(&trans), 2);
 		mode.dispatch->Release();
-
-		mode = m_pLoopStack->Pop();
 	}
 
 	m_fState &= ~kLoopRunning;
@@ -460,56 +453,49 @@ HRESULT cLoopManager::cLoop::ChangeMode(eLoopModeChangeKind kind, sLoopInstantia
 
 	ILoopMode* next = m_pLoopManager->GetMode(loop->pID);
 	AssertMsg(next, "Change to unknown loopmode");
-	ILoopDispatch* dispatch = NULL;
 
 	if (m_fState & kLoopNewMode)
 	{
-		if (!m_pNextDispatch || *loop->pID == *m_pNextDispatch->Describe(NULL)->pID)
+		if (*loop->pID == *m_pNextDispatch->Describe(NULL)->pID)
 			return S_FALSE;
 	}
 
 	if (!kind && (m_fState & (kLoopResume | kLoopNewMode)) == (kLoopResume | kLoopNewMode))
 		return E_FAIL;
 
-	if (m_fState & kLoopNewMode)
+	if ((m_fState & kLoopNewMode) && !kind)
 	{
-		if (!kind)
+		m_pLoopStack->Push(sModeData(m_pNextDispatch, m_FrameInfo, 0));
+
+		kind = kLoopModeSwitch;
+	}
+	else
+	{
+		if (m_fState & kLoopSuspend)
 		{
-			sLoopFrameInfo push_info = m_FrameInfo;
-			push_info.fMinorMode = m_fNewMinorMode;
-
-			m_pLoopStack->Push(sModeData(m_pNextDispatch, push_info, 0));
-
-			kind = kLoopModeSwitch;
+			sModeData result = m_pLoopStack->Pop();
+			m_fState &= ~kLoopSuspend;
 		}
-		else
-		{
-			if (m_fState & kLoopSuspend)
-			{
-				sModeData result = m_pLoopStack->Pop();
-				m_fState &= ~kLoopSuspend;
-			}
 
-			SafeRelease(m_pNextDispatch);
-		}
+		SafeRelease(m_pNextDispatch);
 	}
 
+	ILoopDispatch* dispatch = NULL;
 
 	if (kind == kLoopModeUnwindTo)
 	{
-		sModeData mode;
 		sLoopTransition trans;
 		trans.to.pID = next->GetName()->pID;
 		trans.to.minorMode = 0;
 		trans.to.init = NULL;
 
-		mode = m_pLoopStack->Pop();
+		sModeData mode = m_pLoopStack->Pop();
 
 		while (mode.dispatch)
 		{
 			trans.from.pID = mode.dispatch->Describe(&trans.from.init)->pID;
 
-			if (*trans.from.pID == *trans.to.pID)
+			if (*trans.to.pID == *trans.from.pID)
 			{
 				dispatch = mode.dispatch;
 
@@ -589,14 +575,12 @@ BOOL cLoopManager::cLoop::IsPaused(void)
 
 HRESULT cLoopManager::cLoop::ChangeMinorMode(int minorMode)
 {
-	if (minorMode != m_FrameInfo.fMinorMode)
-	{
-		m_fNewMinorMode = minorMode;
-		m_fState |= kLoopNewMinorMode;
-		return S_OK;
-	}
+	if (minorMode == m_FrameInfo.fMinorMode)
+		return S_FALSE;
 
-	return S_FALSE;
+	m_fNewMinorMode = minorMode;
+	m_fState |= kLoopNewMinorMode;
+	return S_OK;
 }
 
 int cLoopManager::cLoop::GetMinorMode(void)
@@ -609,8 +593,8 @@ HRESULT cLoopManager::cLoop::SendMessage(eLoopMessage message, tLoopMessageData 
 	if (m_pCurrentDispatch)
 	{
 		HRESULT result = m_pCurrentDispatch->SendMessage(message, hData, flags);
-		if (!result)
-			return result;
+		if (SUCCEEDED(result))
+			return S_OK;
 	}
 #line 794
 	AssertMsg(m_pCurrentDispatch, "Cannot dispatch messages: no loop mode");
@@ -622,8 +606,8 @@ HRESULT cLoopManager::cLoop::SendSimpleMessage(eLoopMessage message)
 	if (m_pCurrentDispatch)
 	{
 		HRESULT result = m_pCurrentDispatch->SendSimpleMessage(message);
-		if (!result)
-			return result;
+		if (SUCCEEDED(result))
+			return S_OK;
 	}
 #line 803
 	AssertMsg(m_pCurrentDispatch, "Cannot dispatch messages: no loop mode");
@@ -635,8 +619,8 @@ HRESULT cLoopManager::cLoop::PostMessage(eLoopMessage message, tLoopMessageData 
 	if (m_pCurrentDispatch)
 	{
 		HRESULT result = m_pCurrentDispatch->PostMessage(message, hData, flags);
-		if (!result)
-			return result;
+		if (SUCCEEDED(result))
+			return S_OK;
 	}
 #line 812
 	AssertMsg(m_pCurrentDispatch, "Cannot dispatch messages: no loop mode");
@@ -648,8 +632,8 @@ HRESULT cLoopManager::cLoop::PostSimpleMessage(eLoopMessage message)
 	if (m_pCurrentDispatch)
 	{
 		HRESULT result = m_pCurrentDispatch->PostSimpleMessage(message);
-		if (!result)
-			return result;
+		if (SUCCEEDED(result))
+			return S_OK;
 	}
 #line 821
 	AssertMsg(m_pCurrentDispatch, "Cannot dispatch messages: no loop mode");
@@ -661,8 +645,8 @@ HRESULT cLoopManager::cLoop::ProcessQueue(void)
 	if (m_pCurrentDispatch)
 	{
 		HRESULT result = m_pCurrentDispatch->ProcessQueue();
-		if (!result)
-			return result;
+		if (SUCCEEDED(result))
+			return S_OK;
 	}
 #line 830
 	AssertMsg(m_pCurrentDispatch, "Cannot dispatch messages: no loop mode");

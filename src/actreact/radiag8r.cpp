@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/actreact/radiag8r.cpp,v 1.5 2000/02/24 23:39:32 mahk Exp $
 #include <appagg.h>
 
@@ -192,6 +191,9 @@ void cRadiusPropagator::GenerateOneEvent(tStimTimeStamp t, StimSourceID srcid, c
       }
       break; 
 
+      case kDisperseQuartic:
+         evdata.intensity = desc->level * (1.0 - (distsq*distsq)/(radsq*radsq)); 
+         break; 
    }
 
    sStimEvent event(&evdata); 
@@ -217,7 +219,7 @@ void cRadiusPropagator::GenerateEvents(tStimTimeStamp t, StimSourceID srcid, con
    int n = portal_cells_intersecting_sphere(&pos->loc,shape.radius,cells); 
 
    // if you thought that array was decadent, check out this one 
-   bool visited[HACK_MAX_OBJ]; 
+   uint visited[HACK_MAX_OBJ / 32];
    memset(visited,0,sizeof(visited));
 
    for (int c = 0; c < n; c++)
@@ -227,14 +229,14 @@ void cRadiusPropagator::GenerateEvents(tStimTimeStamp t, StimSourceID srcid, con
       while (id)
       {
          ObjRef* r = OBJREFID_TO_PTR(id); 
-         ObjID obj = r->obj; 
+         uint obj = r->obj; 
          
-         if (!visited[obj])
+         if (!(visited[obj >> 5] & (1 << (obj & 31))))
          {
             StimSensorID sensid = mpSensors->LookupSensor(obj,elems.stim);
             if (sensid)
                GenerateOneEvent(t,srcid,desc,elems,obj,sensid,flags); 
-            visited[obj] = TRUE; 
+            visited[obj >> 5] |= 1 << (obj & 31);
          }
          id = r->next_in_bin; 
       }

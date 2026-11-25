@@ -45,6 +45,9 @@ typedef BOOL (* tPhyscastObjTest)(ObjID obj, const cPhysModel* pPhysModel, void*
 EXTERN int PhysRaycast(Location &start, Location &end, Location *hit, ObjID *hit_obj, 
                        mxs_real radius, int filter = kCollideAll);
 
+EXTERN int PhysRaycastEx(Location &start, Location &end, Location *hit, mxs_real *hit_time, ObjID *hit_obj,
+                         mxs_vector *hit_normal, mxs_real radius, int filter);
+
 EXTERN void PhysRaycastSetObjlist(ObjID *obj_list, int num_objects);
 EXTERN void PhysRaycastClearObjlist();
 

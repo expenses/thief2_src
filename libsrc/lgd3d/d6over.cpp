@@ -10,6 +10,7 @@
 #include <lglog.h>
 #include <lgassert.h>
 
+extern "C" float g_f2DOverlayAlpha;
 extern "C" int lgd3d_is_zwrite_on(void);
 extern "C" int lgd3d_is_zcompare_on(void);
 
@@ -24,16 +25,17 @@ struct sBaseOverData
 class cD6AlphaOverlay : public cD6OvelayType
 {
 public:
+    sBaseOverData m_sOverData;
+    _D3DTLVERTEX m_saVertices[4];
     int m_bAlphaBlend;
     int m_bTextureLoaded;
     int m_nTexID;
     grs_bitmap* m_psBitmap;
-    sBaseOverData m_sOverData;
-    _D3DTLVERTEX m_saVertices[4];
+    BOOL m_bTexWrap;
 
     cD6AlphaOverlay():
         m_bAlphaBlend(0), m_bTextureLoaded(0),
-        m_nTexID(0xffffffff), m_psBitmap(NULL)
+        m_nTexID(0xffffffff), m_psBitmap(NULL), m_bTexWrap(0)
     {
     }
     virtual ~cD6AlphaOverlay();
@@ -63,25 +65,28 @@ unsigned long cD6OverlayHandler::s_dwIdGenerator = 0;
 
 inline HLGD3DOVERLAY cD6OverlayHandler::MakeNewOverlayHandle(cD6OvelayType* pcOver)
 {
+    pcOver->m_dwID = ++s_dwIdGenerator;
     s_dwIdGenerator++;
-    pcOver->m_dwID = s_dwIdGenerator;
     return pcOver->m_dwID;
 }
 
 extern "C" {
 HRESULT lgd3d_aol_add(sLGD3DOverlayInfo* psOverInfo, HLGD3DOVERLAY* phOver)
 {
+    cD6AlphaOverlay* pOver;
+    HRESULT hr = E_LGD3DOEC_ALLOCATION;
 #line 71
     AssertMsg(psOverInfo, "psOverInfo == NULL");
     AssertMsg(phOver, "phOver == NULL");
     if (!pcOverlayHandler)
         pcOverlayHandler = new cD6OverlayHandler;
-    cD6AlphaOverlay* pOver = new cD6AlphaOverlay;
-    if (!pOver)
-        return E_LGD3DOEC_ALLOCATION;
-    pcOverlayHandler->AddOverlay(pOver, phOver);
-    pOver->SetOverlayBaseData(psOverInfo);
-    return pOver->PrepareOverlay();
+    pOver = new cD6AlphaOverlay;
+    if (pOver) {
+        pcOverlayHandler->AddOverlay(pOver, phOver);
+        pOver->SetOverlayBaseData(psOverInfo);
+        hr = pOver->PrepareOverlay();
+    }
+    return hr;
 }
 HRESULT lgd3d_aol_insert(sLGD3DOverlayInfo* psOverInfo, HLGD3DOVERLAY hAfterMe, HLGD3DOVERLAY* phOver)
 {
@@ -208,8 +213,6 @@ HRESULT lgd3d_aol_set_position(HLGD3DOVERLAY hOver, float fScreenX, float fScree
 
 
 
-    AssertMsg(pcOverlayHandler, "pcOverlayHandler == NULL");
-    AssertMsg(hOver, "hOver == 0");
     cD6AlphaOverlay* pOver = NULL;
     if (pcOverlayHandler->AlphaOverlayFromHandle(hOver, &pOver) != 0)
     {
@@ -261,10 +264,6 @@ HRESULT lgd3d_aol_set_color(HLGD3DOVERLAY hOver, int nRed, int nGreen, int nBlue
 }
 HRESULT lgd3d_aol_set_alpha(HLGD3DOVERLAY hOver, int nAlpha)
 {
-#line 305
-    AssertMsg(pcOverlayHandler, "pcOverlayHandler == NULL");
-    AssertMsg(hOver, "hOver == 0");
-    AssertMsg((int)nAlpha >= 0 && (int)nAlpha < 0x100, "nAlpha out of range");
     cD6AlphaOverlay* pOver = NULL;
     if (pcOverlayHandler->AlphaOverlayFromHandle(hOver, &pOver) != 0)
     {
@@ -292,6 +291,12 @@ void lgd3d_aol_get_clip_rect(sOverRectangle* psOutRect)
     AssertMsg(psOutRect, "psOutRect == NULL");
     pcOverlayHandler->GetClipViewport(psOutRect);
 }
+
+BOOL lgd3d_aol_is_valid(HLGD3DOVERLAY hOver)
+{
+    cD6OvelayType* pOver;
+    return pcOverlayHandler->OverlayFromHandle(hOver, &pOver);
+}
 }
 
 cD6AlphaOverlay::~cD6AlphaOverlay()
@@ -305,46 +310,42 @@ cD6AlphaOverlay::~cD6AlphaOverlay()
 
 void cD6AlphaOverlay::SetOverlayBaseData(sLGD3DOverlayInfo* psOverInfo)
 {
-    DWORD dwFlags;
     m_sOverData.fX0 = psOverInfo->fX0;
     m_sOverData.fY0 = psOverInfo->fY0;
     m_psBitmap = psOverInfo->pBitmap;
-    dwFlags = psOverInfo->dwFlags;
-    if (dwFlags & LGD3DOI_LOWER_RIGHT_CORNER)
+    if (psOverInfo->dwFlags & LGD3DOI_LOWER_RIGHT_CORNER)
     {
         m_sOverData.fX1 = psOverInfo->fX1;
         m_sOverData.fY1 = psOverInfo->fY1;
     }
     else
     {
-        int iWidth = 1 << m_psBitmap->wlog;
-        float width = (float)iWidth;
-        int iHeight = 1 << m_psBitmap->hlog;
-        float height = (float)iHeight;
-        m_sOverData.fX1 = width + psOverInfo->fX0;
-        m_sOverData.fY1 = height + psOverInfo->fY0;
+        m_sOverData.fX1 = (float)(1 << m_psBitmap->wlog) + psOverInfo->fX0;
+        m_sOverData.fY1 = (float)(1 << m_psBitmap->hlog) + psOverInfo->fY0;
     }
-    if (dwFlags & LGD3DOI_TEXTURE_COORDINATES)
+    if (psOverInfo->dwFlags & LGD3DOI_TEXTURE_COORDINATES)
     {
         m_sOverData.fU0 = psOverInfo->tu0;
         m_sOverData.fU1 = psOverInfo->tu1;
         m_sOverData.fV0 = psOverInfo->tv0;
         m_sOverData.fV1 = psOverInfo->tv1;
+        m_bTexWrap = TRUE;
     }
     else
     {
+        m_bTexWrap = FALSE;
         m_sOverData.fU0 = 0.0f;
         m_sOverData.fV0 = 0.0f;
         m_sOverData.fU1 = 1.0f;
         m_sOverData.fV1 = 1.0f;
     }
     int alpha;
-    if (dwFlags & LGD3DOI_ALPHA)
+    if (psOverInfo->dwFlags & LGD3DOI_ALPHA)
         alpha = psOverInfo->nAlpha;
     else
         alpha = 0xff;
     m_bAlphaBlend = (uint)(alpha < 0xff);
-    if (dwFlags & LGD3DOI_RGB)
+    if (psOverInfo->dwFlags & LGD3DOI_RGB)
         m_sOverData.dwColor = (alpha << 24) | (psOverInfo->nRed << 16) | (psOverInfo->nGreen << 8) | psOverInfo->nBlue;
     else
         m_sOverData.dwColor = (alpha << 24) | 0xffffff;
@@ -365,6 +366,7 @@ void cD6AlphaOverlay::UpdateOverlayBaseData(sLGD3DOverlayInfo* psOverInfo)
     }
     if (dwFlags & LGD3DOI_TEXTURE_COORDINATES)
     {
+        m_bTexWrap = TRUE;
         m_sOverData.fU0 = psOverInfo->tu0;
         m_sOverData.fU1 = psOverInfo->tu1;
         m_sOverData.fV0 = psOverInfo->tv0;
@@ -372,22 +374,26 @@ void cD6AlphaOverlay::UpdateOverlayBaseData(sLGD3DOverlayInfo* psOverInfo)
     }
     if (dwFlags & (LGD3DOI_ALPHA | LGD3DOI_RGB))
     {
-        int nAlpha;
+        uint nAlpha;
         if (dwFlags & LGD3DOI_ALPHA)
-            nAlpha = (int)(psOverInfo->nAlpha >> 24);
+            nAlpha = psOverInfo->nAlpha << 24;
         else
-            nAlpha = (int)(m_sOverData.dwColor & 0xff000000);
+            nAlpha = m_sOverData.dwColor & 0xff000000;
         if (dwFlags & LGD3DOI_RGB)
-            m_sOverData.dwColor = (psOverInfo->nRed << 16) | (psOverInfo->nGreen << 8) | psOverInfo->nBlue;
+        {
+            m_sOverData.dwColor = (((((nAlpha << 8) | psOverInfo->nRed) << 8) | psOverInfo->nGreen) << 8) | psOverInfo->nBlue;
+        }
         else
-            m_sOverData.dwColor = m_sOverData.dwColor & 0x00ffffff;
-        m_sOverData.dwColor = m_sOverData.dwColor | nAlpha;
-        m_bAlphaBlend = (uint)((int)nAlpha < (int)0xFF000000);
+        {
+            m_sOverData.dwColor = (m_sOverData.dwColor & 0x00ffffff) | nAlpha;
+        }
+        m_bAlphaBlend = (nAlpha < 0xff000000);
     }
 }
 
 int cD6AlphaOverlay::PrepareOverlay()
 {
+    sOverRectangle clipRect = m_pcParent->m_viewRect;
     // Compute screen coordinates with offset
     float fX0 = g_XOffset + m_sOverData.fX0;
     float fY0 = g_YOffset + m_sOverData.fY0;
@@ -400,17 +406,12 @@ int cD6AlphaOverlay::PrepareOverlay()
 
     m_bVisible = 0;
 
-    sOverRectangle clipRect;
-    m_pcParent->GetClipViewport(&clipRect);
-
-    // Check if fully clipped
     if (fX1 < clipRect.fX0 || fX0 > clipRect.fX1 ||
         fY1 < clipRect.fY0 || fY0 > clipRect.fY1)
     {
         return S_LGD3DOEC_INVISIBLE;
     }
 
-    // Determine which edges need clipping
     int clipFlags = 0;
     if (fX0 < clipRect.fX0) clipFlags |= 1;
     if (fX1 > clipRect.fX1) clipFlags |= 4;
@@ -419,42 +420,41 @@ int cD6AlphaOverlay::PrepareOverlay()
 
     if (clipFlags != 0)
     {
-        float du_dx = (fU1 - fU0) / (fX1 - fX0);
-        float dv_dy = (fV1 - fV0) / (fY1 - fY0);
-
         if (clipFlags & 1)
         {
-            float fDelta = clipRect.fX0 - fX0;
+            fU0 = ((fU1 - fU0) * (clipRect.fX0 - fX0)) / (fX1 - fX0) + fU0;
             fX0 = clipRect.fX0;
-            fU0 = fDelta * du_dx + fU0;
         }
         if (clipFlags & 4)
         {
-            float fDelta = fX1 - clipRect.fX1;
+            fU1 = fU1 - ((fU1 - fU0) * (fX1 - clipRect.fX1)) / (fX1 - fX0);
             fX1 = clipRect.fX1;
-            fU1 = fU1 - fDelta * du_dx;
         }
         if (clipFlags & 2)
         {
-            float fDelta = clipRect.fY0 - fY0;
+            fV0 = ((fV1 - fV0) * (clipRect.fY0 - fY0)) / (fY1 - fY0) + fV0;
             fY0 = clipRect.fY0;
-            fV0 = fDelta * dv_dy + fV0;
         }
         if (clipFlags & 8)
         {
-            float fDelta = fY1 - clipRect.fY1;
+            fV1 = fV1 - ((fV1 - fV0) * (fY1 - clipRect.fY1)) / (fY1 - fY0);
             fY1 = clipRect.fY1;
-            fV1 = fV1 - fDelta * dv_dy;
         }
+    }
+
+    DWORD dwColor = m_sOverData.dwColor;
+    if (g_f2DOverlayAlpha != 1.0)
+    {
+        dwColor = (dwColor & 0xffffff) | ((int)((dwColor >> 24) * g_f2DOverlayAlpha) << 24);
     }
 
     // Set vertices
     _D3DTLVERTEX* pv = m_saVertices;
     pv->sx = fX0;
     pv->sy = fY0;
-    pv->sz = 0.01f;
+    pv->sz = 0.0f;
     pv->rhw = 100.0f;
-    pv->color = m_sOverData.dwColor;
+    pv->color = dwColor;
     pv->specular = 0xFF000000;
     pv->tu = fU0;
     pv->tv = fV0;
@@ -462,9 +462,9 @@ int cD6AlphaOverlay::PrepareOverlay()
     pv = pv + 1;
     pv->sx = fX1;
     pv->sy = fY0;
-    pv->sz = 0.01f;
+    pv->sz = 0.0f;
     pv->rhw = 100.0f;
-    pv->color = m_sOverData.dwColor;
+    pv->color = dwColor;
     pv->specular = 0xFF000000;
     pv->tu = fU1;
     pv->tv = fV0;
@@ -472,9 +472,9 @@ int cD6AlphaOverlay::PrepareOverlay()
     pv = pv + 1;
     pv->sx = fX1;
     pv->sy = fY1;
-    pv->sz = 0.01f;
+    pv->sz = 0.0f;
     pv->rhw = 100.0f;
-    pv->color = m_sOverData.dwColor;
+    pv->color = dwColor;
     pv->specular = 0xFF000000;
     pv->tu = fU1;
     pv->tv = fV1;
@@ -482,9 +482,9 @@ int cD6AlphaOverlay::PrepareOverlay()
     pv = pv + 1;
     pv->sx = fX0;
     pv->sy = fY1;
-    pv->sz = 0.01f;
+    pv->sz = 0.0f;
     pv->rhw = 100.0f;
-    pv->color = m_sOverData.dwColor;
+    pv->color = dwColor;
     pv->specular = 0xFF000000;
     pv->tu = fU0;
     pv->tv = fV1;
@@ -497,28 +497,24 @@ int cD6AlphaOverlay::LockAndGetBitmap(grs_bitmap** ppsBitmap)
 {
     if (m_nTexID != -1)
         return E_LGD3DOEC_BITMAP_LOCKED;
-    if (m_bTextureLoaded != 0)
-    {
-        m_nTexID = (int)m_psBitmap->bits;
-        g_tmgr->restore_bits(m_psBitmap);
-        *ppsBitmap = m_psBitmap;
-        return 0;
-    }
-    return E_LGD3DOEC_BITMAP_MIA;
+    if (m_bTextureLoaded == 0)
+        return E_LGD3DOEC_BITMAP_MIA;
+    m_nTexID = (int)m_psBitmap->bits;
+    g_tmgr->restore_bits(m_psBitmap);
+    *ppsBitmap = m_psBitmap;
+    return 0;
 }
 
 int cD6AlphaOverlay::UnLockAndReload()
 {
     if (m_nTexID == -1)
         return E_LGD3DOEC_BITMAP_UNLOCKED;
-    if (m_bTextureLoaded != 0)
-    {
-        m_psBitmap->bits = (uchar*)m_nTexID;
-        g_tmgr->reload_texture(m_psBitmap);
-        m_nTexID = -1;
-        return 0;
-    }
-    return E_LGD3DOEC_BITMAP_MIA;
+    if (m_bTextureLoaded == 0)
+        return E_LGD3DOEC_BITMAP_MIA;
+    m_psBitmap->bits = (uchar*)m_nTexID;
+    g_tmgr->reload_texture(m_psBitmap);
+    m_nTexID = -1;
+    return 0;
 }
 
 void cD6AlphaOverlay::DrawOverlay()
@@ -539,11 +535,11 @@ void cD6AlphaOverlay::DrawOverlay()
     {
         g_tmgr->set_texture(m_psBitmap);
     }
+    lgd3d_set_texture_wrapping(0, m_bTexWrap);
     m_bTextureLoaded = 1;
     if (pcStates->EnableMTMode(0) != 0)
     {
-        ((LPDIRECT3DDEVICE3)g_lpD3Ddevice)->DrawPrimitive(
-            D3DPT_TRIANGLEFAN, D3DFVF_TLVERTEX, m_saVertices, 4, D3DDP_DONOTCLIP | D3DDP_DONOTUPDATEEXTENTS);
+        pcRenderBuffer->DrawTLVertices(4, m_saVertices);
     }
 }
 
@@ -569,12 +565,17 @@ void cD6AlphaOverlay::SetAlpha(int nAlpha)
     m_bAlphaBlend = (nAlpha < 0xFF);
 }
 
+static void SetDefaultViewRect(cD6OverlayHandler* pHandler)
+{
+    pHandler->m_viewRect.fX0 = 0.0f - g_fTexelCenterX;
+    pHandler->m_viewRect.fY0 = 0.0f - g_fTexelCenterY;
+    pHandler->m_viewRect.fX1 = (float)g_dwScreenWidth - g_fTexelCenterX;
+    pHandler->m_viewRect.fY1 = (float)g_dwScreenHeight - g_fTexelCenterY;
+}
+
 cD6OverlayHandler::cD6OverlayHandler()
 {
-    m_viewRect.fX0 = 0.0f;
-    m_viewRect.fY0 = 0.0f;
-    m_viewRect.fX1 = (float)g_dwScreenWidth;
-    m_viewRect.fY1 = (float)g_dwScreenHeight;
+    SetDefaultViewRect(this);
     m_cListHead.m_pcParent = NULL;
     m_cListHead.m_pcNext = NULL;
     m_cListHead.m_pcPrevious = NULL;
@@ -588,12 +589,13 @@ cD6OverlayHandler::~cD6OverlayHandler()
 void cD6OverlayHandler::AddOverlay(cD6OvelayType* pcNewOver, HLGD3DOVERLAY* phOver)
 {
     cD6OvelayType* pCurrent = &m_cListHead;
-    while (pCurrent->m_pcNext)
-        pCurrent = pCurrent->m_pcNext;
+    cD6OvelayType* pNext;
+    for (pNext = pCurrent->m_pcNext; pNext; pNext = pCurrent->m_pcNext)
+        pCurrent = pNext;
     pCurrent->m_pcNext = pcNewOver;
+    pcNewOver->m_pcParent = this;
     pcNewOver->m_pcNext = NULL;
     pcNewOver->m_pcPrevious = pCurrent;
-    pcNewOver->m_pcParent = this;
     *phOver = MakeNewOverlayHandle(pcNewOver);
 }
 
@@ -676,8 +678,11 @@ void cD6OverlayHandler::DrawOverlays()
     cD6OvelayType* pOver = m_cListHead.m_pcNext;
     if (pOver)
     {
+        BOOL bWrap;
         int varA = lgd3d_is_zwrite_on();
         int varB = lgd3d_is_zcompare_on();
+        int nOldRef = lgd3d_set_alpha_test_ref(0);
+        bWrap = pcStates ? pcStates->GetTexWrapping(0) : FALSE;
         lgd3d_blend_normal();
         if (varA)
             lgd3d_set_zwrite(0);
@@ -691,7 +696,9 @@ void cD6OverlayHandler::DrawOverlays()
             lgd3d_set_zwrite(1);
         if (varB)
             lgd3d_set_zcompare(1);
+        lgd3d_set_alpha_test_ref(nOldRef);
         lgd3d_set_blend(0);
+        lgd3d_set_texture_wrapping(0, bWrap);
     }
 }
 

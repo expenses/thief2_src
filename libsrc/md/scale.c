@@ -79,6 +79,9 @@ mds_model *md_scale_model(mds_model *dst,mds_model *src,mxs_vector *s,bool light
    sn.x = s->y*s->z;
    sn.y = s->z*s->x;
    sn.z = s->x*s->y;
+   if (sn.x == 0) sn.x = 1;
+   if (sn.y == 0) sn.y = 1;
+   if (sn.z == 0) sn.z = 1;
 
    sd = s->x*s->y*s->z;
 
@@ -111,7 +114,9 @@ mds_model *md_scale_model(mds_model *dst,mds_model *src,mxs_vector *s,bool light
    // Scale the points
    pt = md_point_list(dst);
    for (i=dst->verts;i>0;--i) {
-      mx_elmuleq_vec(pt,s);
+      pt->x = s->x * pt->x;
+      pt->y = s->y * pt->y;
+      pt->z = s->z * pt->z;
       pt++;
    }
 
@@ -187,7 +192,7 @@ mds_model *md_scale_model(mds_model *dst,mds_model *src,mxs_vector *s,bool light
             case MD_NODE_SPLIT:
             {
                mds_node_split *node = (mds_node_split *)n;
-               node->d *= sd;
+               node->d = sd * node->d;
                n = (char *)(node+1);
                n += (node->pgons_before+node->pgons_after)*sizeof(short);
                break;

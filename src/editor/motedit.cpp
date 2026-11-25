@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/editor/motedit.cpp,v 1.6 2000/02/19 13:11:06 toml Exp $
 // XXX @TODO: reset globals on startup
 
@@ -201,7 +200,7 @@ void MotEditFinishMotionEdit()
 {
    char fullname[30],spew[30];
    Datapath path;
-   FILE *f;
+   LGFILE *f;
 
    if(!g_MotEditMotionName || !g_MotEditMotion)
       return;
@@ -220,10 +219,10 @@ void MotEditFinishMotionEdit()
 
       tmpMot.components=NULL;
       tmpMot.flags=NULL;
-      fwrite(&tmpMot,1,sizeof(tmpMot),f);
-      fwrite(g_MotEditMotion->components,tmpMot.num_components,sizeof(mps_comp_motion),f);
-      fwrite(g_MotEditMotion->flags,tmpMot.num_flags,sizeof(mps_motion_flag),f);
-      fclose(f);
+      lg_fwrite(&tmpMot,1,sizeof(tmpMot),f);
+      lg_fwrite(g_MotEditMotion->components,tmpMot.num_components,sizeof(mps_comp_motion),f);
+      lg_fwrite(g_MotEditMotion->flags,tmpMot.num_flags,sizeof(mps_motion_flag),f);
+      lg_fclose(f);
       sprintf(spew,"%s saved",g_MotEditMotionName);
    } else
    {

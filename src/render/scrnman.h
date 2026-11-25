@@ -55,6 +55,12 @@ typedef enum {
 EXTERN ScrnMode ScrnFindModeFlags(short w, short h, ubyte bitdepth, ulong flags);
 #define ScrnFindMode(w,h,d) ScrnFindModeFlags(w,h,d,0)
 
+enum eScrnFindFlags
+{
+   kScrnFindDefault = 1,
+   kScrnFindNoCheck = 8,
+};
+
 enum eScrnFlags
 {
    kScrnPreservePal = (1 << 9), // preserve the palette 
@@ -67,6 +73,7 @@ EXTERN int ScrnSetDisplay(int kind, int flags, GUID *pDDrawGuid);
 // palette or not
 // returns TRUE for success
 EXTERN BOOL ScrnSetRes(ScrnMode mode,ulong flags);
+EXTERN BOOL g_bScrnForceSetRes;
 
 EXTERN void ScrnUnsetRes(void); 
 
@@ -98,6 +105,7 @@ EXTERN void ScrnClear(void);
 
 // call the background callback if present
 EXTERN void ScrnStartFrame(void);
+EXTERN bool _in_frame;
 
 // blit or page flip, transparently, woo woo.
 EXTERN void ScrnEndFrame(void);

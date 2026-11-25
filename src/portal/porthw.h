@@ -27,9 +27,13 @@ typedef struct hw_render_info {
 
 // True when lightmap aggregation enabled
 extern BOOL pt_aggregate_lightmaps;
+extern BOOL punt_hardware_lighting;
 
 // invalidate a lightmap (e.g., when we want to animate)
 extern void porthw_uncache_lightmap(PortalPolygonRenderInfo *render);
+EXTERN void porthw_setup_lm_flags(void);
+EXTERN void porthw_init_fullbright_lm(void);
+EXTERN void porthw_flush(void);
 
 extern void porthw_preload_lightmap(PortalPolygonRenderInfo *render,
       PortalLightMap *lt);

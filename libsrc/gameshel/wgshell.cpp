@@ -6,6 +6,7 @@
 //
 
 #include <windows.h>
+#include <shellapi.h>
 #include <lg.h>
 #include <comtools.h>
 
@@ -22,8 +23,12 @@
 
 #include <wgshell.h>
 #include <winput.h>
+extern "C" void InputBinderOnActivate(BOOL fActive);
 
 #include <filespec.h>
+#include <config.h>
+#include <mmsystem.h>
+EXTERN void SetScreenDump(const char* filename);
 
 #ifdef DEBUG_KEYBOARD
 #undef DEBUG_KEYBOARD
@@ -102,6 +107,11 @@ cWinGameShell * cWinGameShell::gm_pWinGameShell;
 // Construct an instance...
 //
 
+EXTERN int g_nVSyncMode;
+#define kVSyncDefault 3
+
+static UINT gm_uTimerPeriod;
+
 cWinGameShell::cWinGameShell(int fFlags, IUnknown * pOuterUnknown)
   : m_WinInputDevices(this, pOuterUnknown),
     m_hWnd(NULL),
@@ -122,8 +132,33 @@ cWinGameShell::cWinGameShell(int fFlags, IUnknown * pOuterUnknown)
     AssertMsg(!gm_pWinGameShell, "Only one instance of game shell allowed");
     gm_pWinGameShell = this;
 
-    if (GetPrivateProfileInt("WinShell", "ShowCursor", FALSE, "lg.ini"))
+    if (GetPrivateProfileInt("WinShell", "ShowCursor", FALSE, ".\\lg.ini"))
         m_fCreateFlags |= kShowNativeCursor;
+
+    m_fLegacyTimer = !config_is_defined("use_hi_res_timer");
+
+    g_nVSyncMode = kVSyncDefault;
+    if (config_get_int("vsync_mode", &g_nVSyncMode))
+        g_nVSyncMode &= 0xf;
+
+    if (!gm_uTimerPeriod)
+    {
+        TIMECAPS tc;
+        if (timeGetDevCaps(&tc, sizeof(tc)) == TIMERR_NOERROR)
+        {
+            gm_uTimerPeriod = tc.wPeriodMin;
+            timeBeginPeriod(tc.wPeriodMin);
+        }
+    }
+
+    if (m_fLegacyTimer)
+        m_ulStartTime = timeGetTime();
+    else
+    {
+        QueryPerformanceCounter(&m_PerfStart);
+        QueryPerformanceFrequency(&m_PerfFreq);
+        m_PerfElapsed = 0;
+    }
 }
 
 ///////////////////////////////////////
@@ -134,6 +169,11 @@ cWinGameShell::cWinGameShell(int fFlags, IUnknown * pOuterUnknown)
 cWinGameShell::~cWinGameShell()
 {
     gm_pWinGameShell = NULL;
+    if (gm_uTimerPeriod)
+    {
+        timeEndPeriod(gm_uTimerPeriod);
+        gm_uTimerPeriod = 0;
+    }
 }
 
 ///////////////////////////////////////
@@ -311,10 +351,27 @@ STDMETHODIMP_(void) cWinGameShell::DisplayFlush()
 // Get the present tick count, in msec since initialization or timer restart
 //
 
-STDMETHODIMP_(unsigned long) cWinGameShell::GetTimerTick()
+STDMETHODIMP_(unsigned __int64) cWinGameShell::GetTimerTick()
 {
     // @TBD (toml 05-06-96): This should be moved to a proper timer library thing
-    return WindowsTimeToGameTime(timeGetTime());
+    if (m_fLegacyTimer)
+        return (unsigned __int64)WindowsTimeToGameTime(timeGetTime()) * 1000;
+
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+
+    LARGE_INTEGER start = m_PerfStart;
+    unsigned __int64 ticks = now.QuadPart - start.QuadPart;
+    unsigned __int64 usec = ticks * 1000000 / m_PerfFreq.QuadPart;
+    ticks -= usec * m_PerfFreq.QuadPart / 1000000;
+
+    m_PerfElapsed += ticks;
+    unsigned __int64 usecElapsed = m_PerfElapsed * 1000000 / m_PerfFreq.QuadPart;
+    m_PerfElapsed -= usecElapsed * m_PerfFreq.QuadPart / 1000000;
+
+    m_ulTimeOffset += usec + usecElapsed;
+    m_PerfStart = now;
+    return m_ulTimeOffset;
 }
 
 ///////////////////////////////////////
@@ -324,8 +381,15 @@ STDMETHODIMP_(unsigned long) cWinGameShell::GetTimerTick()
 
 STDMETHODIMP_(void) cWinGameShell::SetTimer(unsigned long ulTimeOffset)
 {
-    m_ulTimeOffset = ulTimeOffset;
-    m_ulStartTime = timeGetTime();
+    if (m_fLegacyTimer)
+    {
+        m_ulTimeOffset = ulTimeOffset;
+        m_ulStartTime = timeGetTime();
+        return;
+    }
+    m_ulTimeOffset = (unsigned __int64)ulTimeOffset * 1000;
+    QueryPerformanceCounter(&m_PerfStart);
+    m_PerfElapsed = 0;
 }
 
 ///////////////////////////////////////
@@ -452,10 +516,17 @@ HRESULT cWinGameShell::Init()
     // Start by assuming we're active
     m_flags |= kActive;
 
-    if (!GetPrivateProfileInt("WinShell", "DisableInactiveBlock", FALSE, "lg.ini"))
+    if (!GetPrivateProfileInt("WinShell", "DisableInactiveBlock", FALSE, ".\\lg.ini"))
         m_flags |= kBlockInactive;
 
-    m_ulStartTime = timeGetTime();
+    if (m_fLegacyTimer)
+        m_ulStartTime = timeGetTime();
+    else
+    {
+        QueryPerformanceCounter(&m_PerfStart);
+        QueryPerformanceFrequency(&m_PerfFreq);
+        m_PerfElapsed = 0;
+    }
 
     return NOERROR;
 
@@ -508,7 +579,7 @@ void cWinGameShell::CreateGameWindow()
     wndClass.cbClsExtra     = 0;
     wndClass.cbWndExtra     = 0;
     wndClass.hInstance      = hInst;
-    wndClass.hIcon          = LoadIcon(hInst, MAKEINTRESOURCE(IDI_APPICON));
+    wndClass.hIcon          = LoadIcon(hInst, "APPICON");
     wndClass.hCursor        = (m_fCreateFlags & kShowNativeCursor) ? LoadCursor(NULL, IDC_ARROW) : NULL;
     wndClass.hbrBackground  = (HBRUSH) NULL;
     wndClass.lpszClassName  = pszWndClass;
@@ -531,12 +602,14 @@ void cWinGameShell::CreateGameWindow()
 
     AutoAppIPtr(Application);
 
-    const DWORD kDefaultStyle = WS_OVERLAPPED | WS_CLIPCHILDREN | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    DWORD style = WS_OVERLAPPED | WS_CLIPCHILDREN | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    if (GetPrivateProfileInt("WinShell", "NoBorder", 0, ".\\lg.ini"))
+        style = WS_POPUP | WS_CLIPCHILDREN;
 
-    CreateWindowEx(0,
+    CreateWindowEx(WS_EX_APPWINDOW,
                    pszWndClass,
                    pApplication->GetCaption(),
-                   kDefaultStyle,
+                   style,
                    0, 0,
                    GetSystemMetrics( SM_CXSCREEN ) / 2,
                    GetSystemMetrics( SM_CYSCREEN ) / 2,
@@ -734,11 +807,12 @@ BOOL cWinGameShell::PreTranslateMessage(MSG * pMsg)
                             // "kindly" shoved into it (we need that memory!)
 
                             // @TBD (toml 05-07-96): Golf wants windows clipboard, flight doesn't -- must resolve
-                            if (GetPrivateProfileInt("WinShell", "DisableWindowsPrintScreen", TRUE, "lg.ini") && OpenClipboard(NULL))
+                            if (GetPrivateProfileInt("WinShell", "DisableWindowsPrintScreen", TRUE, ".\\lg.ini") && OpenClipboard(NULL))
                             {
                                 EmptyClipboard();
                                 CloseClipboard();
                             }
+                            SetScreenDump(NULL);
                             DebugMsg("Posting (WM_COMMAND, ID_PRINTSCREEN)");
                             PostMessage(m_hWnd, WM_COMMAND, ID_PRINTSCREEN, 0);
                         }
@@ -785,6 +859,15 @@ long cWinGameShell::WndProc(UINT msg, WPARAM wParam, LPARAM lParam)
             OnActivateApp(!!wParam);
 
             DebugMsg1("Receved WM_ACTIVATEAPP (%d)", !!IsActive());
+            break;
+        }
+
+        case WM_DROPFILES:
+        {
+            char szFile[2 * MAX_PATH];
+            if (DragQueryFile((HDROP) wParam, 0xFFFFFFFF, NULL, 0) == 1)
+                DragQueryFile((HDROP) wParam, 0, szFile, sizeof(szFile));
+            DragFinish((HDROP) wParam);
             break;
         }
 
@@ -889,6 +972,10 @@ long cWinGameShell::WndProc(UINT msg, WPARAM wParam, LPARAM lParam)
 
             return FALSE;
         }
+
+        case WM_ACTIVATE:
+            InputBinderOnActivate(wParam != 0);
+            break;
     }
 
     return DefWindowProc(m_hWnd, msg, wParam, lParam);

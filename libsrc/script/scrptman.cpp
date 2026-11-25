@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/libsrc/script/scrptman.cpp,v 1.42 2000/02/22 19:49:46 toml Exp $
 //
@@ -18,6 +17,10 @@
 #include <scrptsrv.h>
 #include <nullsrv.h>
 #include <appagg.h>
+#include "../../src/object/objtype.h"
+#include "../../src/object/iobjsys.h"
+#include "../../src/object/objnotif.h"
+#include "../../src/framewrk/dbasemsg.h"
 
 #include <initguid.h>
 #include <scrguid.h>
@@ -41,7 +44,69 @@ cScrStr NULL_STRING;
 
 ///////////////////////////////////////////////////////////////////////////////
 
+IObjectSystem * g_pObjectSystem;
 cScriptMan * g_pScriptMan;
+
+class cDark1ScriptMan
+{
+public:
+   STDMETHOD(QueryInterface)(REFIID id, void ** ppReturn) { return static_cast<IScriptMan *>(g_pScriptMan)->QueryInterface(id, ppReturn); }
+   STDMETHOD_(ULONG, AddRef)() { return static_cast<IScriptMan *>(g_pScriptMan)->AddRef(); }
+   STDMETHOD_(ULONG, Release)() { return static_cast<IScriptMan *>(g_pScriptMan)->Release(); }
+
+   STDMETHOD (GameInit)() { return g_pScriptMan->GameInit(); }
+   STDMETHOD (GameEnd)() { return g_pScriptMan->GameEnd(); }
+   STDMETHOD (BeginScripts)() { return g_pScriptMan->BeginScripts(); }
+   STDMETHOD (EndScripts)() { return g_pScriptMan->EndScripts(); }
+   STDMETHOD (SetModuleDatapath)(const Datapath * pDatapath) { return g_pScriptMan->SetModuleDatapath(pDatapath); }
+   STDMETHOD (AddModule)(const char * pszModule) { return g_pScriptMan->AddModule(pszModule); }
+   STDMETHOD (RemoveModule)(const char * pszModule) { return g_pScriptMan->RemoveModule(pszModule); }
+   STDMETHOD (ClearModules)() { return g_pScriptMan->ClearModules(); }
+   STDMETHOD (ExposeService)(IUnknown * pService, const GUID * pGuid) { return g_pScriptMan->ExposeService(pService, pGuid); }
+   STDMETHOD_(IUnknown *, GetService)(const GUID * pGuid) { return g_pScriptMan->GetService(pGuid); }
+   STDMETHOD_(const sScrClassDesc *, GetFirstClass)(tScrIter * pIter) { return g_pScriptMan->GetFirstClass(pIter); }
+   STDMETHOD_(const sScrClassDesc *, GetNextClass)(tScrIter * pIter) { return g_pScriptMan->GetNextClass(pIter); }
+   STDMETHOD_(void, EndClassIter)(tScrIter * pIter) { g_pScriptMan->EndClassIter(pIter); }
+   STDMETHOD_(const sScrClassDesc *, GetClass)(const char * pszClass) { return g_pScriptMan->GetClass(pszClass); }
+   STDMETHOD (SetObjScripts)(ObjID obj, const char ** ppszScripts, unsigned n) { return g_pScriptMan->SetObjScripts(obj, ppszScripts, n); }
+   STDMETHOD (ForgetObj)(ObjID obj) { return g_pScriptMan->ForgetObj(obj); }
+   STDMETHOD (ForgetAllObjs)() { return g_pScriptMan->ForgetAllObjs(); }
+   STDMETHOD_(BOOL, WantsMessage)(ObjID obj, const char * pszMessage) { return g_pScriptMan->WantsMessage(obj, pszMessage); }
+   STDMETHOD (SendMessage)(sScrMsg * pMsg, sMultiParm * pReply) { return g_pScriptMan->SendMessage(pMsg, pReply); }
+   STDMETHOD_(void, KillTimedMessage)(tScrTimer timer) { g_pScriptMan->KillTimedMessage(timer); }
+   STDMETHOD_(int, PumpMessages)() { return g_pScriptMan->PumpMessages(); }
+   STDMETHOD_(void, PostMessage)(sScrMsg * pMsg) { g_pScriptMan->PostMessage(pMsg); }
+   STDMETHOD_(tScrTimer, SetTimedMessage)(sScrMsg * pMsg, ulong time, eScrTimedMsgKind kind) { return g_pScriptMan->SetTimedMessage(pMsg, time, kind); }
+   STDMETHOD_(cMultiParm, SendMessage2)(ObjID from, ObjID to, const char * pszMessage, const cMultiParm & data, const cMultiParm & data2, const cMultiParm & data3)
+   {
+      return g_pScriptMan->SendMessage2(from, to, pszMessage, data, data2, data3);
+   }
+   STDMETHOD_(void, PostMessage2)(ObjID from, ObjID to, const char * pszMessage, const cMultiParm & data, const cMultiParm & data2, const cMultiParm & data3)
+   {
+      g_pScriptMan->PostMessage2(from, to, pszMessage, data, data2, data3, 0);
+   }
+   STDMETHOD_(tScrTimer, SetTimedMessage2)(ObjID to, const char * pszName, ulong time, eScrTimedMsgKind kind, const cMultiParm & data)
+   {
+      return g_pScriptMan->SetTimedMessage2(to, pszName, time, kind, data);
+   }
+   STDMETHOD_(BOOL, IsScriptDataSet)(const sScrDatumTag * pTag) { return g_pScriptMan->IsScriptDataSet(pTag); }
+   STDMETHOD (GetScriptData)(const sScrDatumTag * pTag, sMultiParm * pParm) { return g_pScriptMan->GetScriptData(pTag, pParm); }
+   STDMETHOD (SetScriptData)(const sScrDatumTag * pTag, const sMultiParm * pParm) { return g_pScriptMan->SetScriptData(pTag, pParm); }
+   STDMETHOD (ClearScriptData)(const sScrDatumTag * pTag, sMultiParm * pParm) { return g_pScriptMan->ClearScriptData(pTag, pParm); }
+   STDMETHOD (AddTrace)(ObjID Object, char * pszMessage, eScrTraceAction ScrTraceAction, int iTraceLine) { return g_pScriptMan->AddTrace(Object, pszMessage, ScrTraceAction, iTraceLine); }
+   STDMETHOD (RemoveTrace)(ObjID Object, char * pszMessage) { return g_pScriptMan->RemoveTrace(Object, pszMessage); }
+   STDMETHOD_(BOOL, GetTraceLine)(int iTraceLine) { return g_pScriptMan->GetTraceLine(iTraceLine); }
+   STDMETHOD_(void, SetTraceLine)(int iTraceLine, BOOL bStatus) { g_pScriptMan->SetTraceLine(iTraceLine, bStatus); }
+   STDMETHOD_(int, GetTraceLineMask)() { return g_pScriptMan->GetTraceLineMask(); }
+   STDMETHOD_(void, SetTraceLineMask)(int iTraceLineMask) { g_pScriptMan->SetTraceLineMask(iTraceLineMask); }
+   STDMETHOD_(const cScrTrace *, GetFirstTrace)(tScrIter * pIter) { return g_pScriptMan->GetFirstTrace(pIter); }
+   STDMETHOD_(const cScrTrace *, GetNextTrace)(tScrIter * pIter) { return g_pScriptMan->GetNextTrace(pIter); }
+   STDMETHOD_(void, EndTraceIter)(tScrIter * pIter) { g_pScriptMan->EndTraceIter(pIter); }
+   STDMETHOD (SaveLoad)(tPersistIOFunc pfnIO, void * pContextIO, BOOL fLoading) { return g_pScriptMan->SaveLoad(pfnIO, pContextIO, fLoading); }
+   STDMETHOD_(void, PostLoad)() { g_pScriptMan->PostLoad(); }
+};
+
+cDark1ScriptMan * g_pDark1ScriptMan;
 
 ///////////////////////////////////////
 
@@ -98,12 +163,15 @@ cScriptMan::cScriptMan(IUnknown * pOuter, tScrTimeFunc pfnTime,
 {
    MI_INIT_AGGREGATION_1(pOuter, IScriptMan, kPriorityLibrary, NULL);
    DatapathClear(&m_Datapath);
+   g_pDark1ScriptMan = new cDark1ScriptMan;
 }
 
 ///////////////////////////////////////
 
 cScriptMan::~cScriptMan()
 {
+   delete g_pDark1ScriptMan;
+   g_pDark1ScriptMan = NULL;
 }
 
 ///////////////////////////////////////
@@ -191,7 +259,7 @@ STDMETHODIMP cScriptMan::AddModule(const char * pszModule)
    m_ClassDescs.SetEmpty();
 
    cFileSpec      fsModule(pszModule);
-   sScrModuleInfo moduleInfo;
+   sScrModuleInfo moduleInfo = { NULL, NULL };
    
    fsModule.SetFileExtension("osm");
 
@@ -333,6 +401,159 @@ STDMETHODIMP_(const sScrClassDesc *) cScriptMan::GetNextClass(tScrIter * pIter)
 STDMETHODIMP_(void) cScriptMan::EndClassIter(tScrIter * pIter)
 {
    delete ((tHashSetHandle *)(*pIter));
+   *pIter = NULL;
+}
+
+///////////////////////////////////////
+
+STDMETHODIMP_(int) cScriptMan::GetPostedMsgCount()
+{
+   return m_PostedMsgs.Size();
+}
+
+///////////////////////////////////////
+
+STDMETHODIMP_(sScrMsg *) cScriptMan::GetPostedMsg(int i)
+{
+   return m_PostedMsgs[i].pMsg;
+}
+
+///////////////////////////////////////
+
+STDMETHODIMP_(void) cScriptMan::RemovePostedMsg(int i)
+{
+   if (i < (int)m_PostedMsgs.Size())
+   {
+      m_PostedMsgs[i].pMsg->Release();
+      m_PostedMsgs.DeleteItem(i);
+   }
+}
+
+///////////////////////////////////////
+
+STDMETHODIMP_(int) cScriptMan::GetTimedMsgCount()
+{
+   return m_TimedMsgs.Size();
+}
+
+///////////////////////////////////////
+
+STDMETHODIMP_(sScrMsg *) cScriptMan::GetTimedMsg(int i, ulong * pPeriod, ulong * pNextTime, ulong * pId)
+{
+   sScrTimedMsg * pTimed = m_TimedMsgs[i];
+   if (!pTimed)
+      return NULL;
+   if (pNextTime)
+      *pNextTime = pTimed->nextTime;
+   if (pPeriod)
+      *pPeriod = pTimed->period;
+   if (pId)
+      *pId = pTimed->id;
+   return pTimed->pMsg;
+}
+
+///////////////////////////////////////
+
+STDMETHODIMP_(const sScrDatumTag *) cScriptMan::GetFirstScriptData(tScrIter * pIter, sMultiParm ** ppValue)
+{
+   tHashSetHandle * pHandle = new tHashSetHandle;
+   *pIter = (tScrIter)pHandle;
+   sScrDatum * pDatum = m_ScriptsData.GetFirst(*pHandle);
+   if (pDatum)
+   {
+      if (ppValue)
+         *ppValue = &pDatum->value;
+      return pDatum;
+   }
+   return NULL;
+}
+
+///////////////////////////////////////
+
+STDMETHODIMP_(const sScrDatumTag *) cScriptMan::GetNextScriptData(tScrIter * pIter, sMultiParm ** ppValue)
+{
+   sScrDatum * pDatum = m_ScriptsData.GetNext(*((tHashSetHandle *)(*pIter)));
+   if (pDatum)
+   {
+      if (ppValue)
+         *ppValue = &pDatum->value;
+      return pDatum;
+   }
+   return NULL;
+}
+
+///////////////////////////////////////
+
+STDMETHODIMP_(void) cScriptMan::EndScriptDataIter(tScrIter * pIter)
+{
+   delete ((tHashSetHandle *)(*pIter));
+   *pIter = NULL;
+}
+
+///////////////////////////////////////
+
+struct sScrObjScriptIter
+{
+   tHashSetHandle   handle;
+   cScrScriptInfo * pInfo;
+   ObjID            obj;
+};
+
+static const char * __stdcall NextObjScript(cScrObjsTable & table, sScrObjScriptIter * pIt, ObjID * pObj)
+{
+   for (;;)
+   {
+      if (pIt->pInfo)
+      {
+         pIt->pInfo = pIt->pInfo->GetNext();
+         if (pIt->pInfo)
+            break;
+      }
+      cScrObj * pScrObj = table.GetNext(pIt->handle);
+      if (!pScrObj)
+         return NULL;
+      pIt->obj = pScrObj->GetObjID();
+      pIt->pInfo = pScrObj->GetFirst();
+      if (pIt->pInfo)
+      {
+         if (pObj)
+            *pObj = pIt->obj;
+         return pIt->pInfo->className;
+      }
+   }
+   if (pObj)
+      *pObj = pIt->obj;
+   return pIt->pInfo->className;
+}
+
+STDMETHODIMP_(const char *) cScriptMan::GetFirstObjScript(tScrIter * pIter, ObjID * pObj)
+{
+   sScrObjScriptIter * pIt = new sScrObjScriptIter;
+   *pIter = (tScrIter)pIt;
+   cScrObj * pScrObj = m_ActiveObjs.GetFirst(pIt->handle);
+   if (!pScrObj)
+      return NULL;
+   pIt->pInfo = pScrObj->GetFirst();
+   pIt->obj = pScrObj->GetObjID();
+   if (!pIt->pInfo)
+      return NextObjScript(m_ActiveObjs, pIt, pObj);
+   if (pObj)
+      *pObj = pScrObj->GetObjID();
+   return pIt->pInfo->className;
+}
+
+///////////////////////////////////////
+
+STDMETHODIMP_(const char *) cScriptMan::GetNextObjScript(tScrIter * pIter, ObjID * pObj)
+{
+   return NextObjScript(m_ActiveObjs, (sScrObjScriptIter *)(*pIter), pObj);
+}
+
+///////////////////////////////////////
+
+STDMETHODIMP_(void) cScriptMan::EndObjScriptIter(tScrIter * pIter)
+{
+   delete ((sScrObjScriptIter *)(*pIter));
    *pIter = NULL;
 }
 
@@ -540,8 +761,6 @@ STDMETHODIMP cScriptMan::ForgetAllObjs()
       pScrObj = m_ActiveObjs.GetNext(iter);
    }
 
-   // recycle timer ids 
-   m_NextTimerID = 1; 
 
    return S_OK;
 }
@@ -706,6 +925,8 @@ STDMETHODIMP_(tScrTimer) cScriptMan::SetTimedMessage(sScrMsg * pMsg,
    pTimedMsg->period      = (kind == kSTM_Periodic) ? time : 0;
    // We could theoretically run out of these...
    pTimedMsg->id          = m_NextTimerID++; 
+   if (!m_NextTimerID)
+      m_NextTimerID = 1;
 
    m_TimedMsgs.Append(pTimedMsg);
 
@@ -860,7 +1081,8 @@ STDMETHODIMP cScriptMan::ClearScriptData(const sScrDatumTag * pTag,
 
    if (pDatum)
    {
-      CopyParm(pParm, &pDatum->value);
+      if (pParm)
+         CopyParm(pParm, &pDatum->value);
       delete m_ScriptsData.Remove(pDatum);
       return S_OK;
    }
@@ -1018,6 +1240,9 @@ STDMETHODIMP cScriptMan::SaveLoad(tPersistIOFunc pfnIO,
    int i, iNumElements;
    tHashSetHandle iter;
 
+   if ((unsigned)fLoading > 1)
+      return SaveLoadPartition(pfnIO, pContextIO, fLoading > 0);
+
    if (fLoading)
       ForgetAllObjs();
 
@@ -1114,6 +1339,8 @@ STDMETHODIMP cScriptMan::SaveLoad(tPersistIOFunc pfnIO,
 
          pfnIO(pContextIO, aClassName, sizeof(aClassName));
          pfnIO(pContextIO, &obj, sizeof(obj));
+         if (g_pfnPersistObjRemap)
+            obj = (*g_pfnPersistObjRemap)(obj);
 
          {
             sScrObjFilterTag filterTag(aClassName, obj);
@@ -1127,6 +1354,156 @@ STDMETHODIMP cScriptMan::SaveLoad(tPersistIOFunc pfnIO,
    pfnIO(pContextIO, &m_fSendBeginMessages, sizeof(m_fSendBeginMessages)); 
 
 #endif // SAVE_BEGIN_SCRIPTS
+
+   return S_OK;
+}
+
+///////////////////////////////////////
+
+HRESULT cScriptMan::SaveLoadPartition(tPersistIOFunc pfnIO, 
+                                      void * pContextIO, 
+                                      BOOL fLoading)
+{
+   int i, iNumElements;
+   tHashSetHandle iter;
+   AutoAppIPtr(ObjectSystem);
+   g_pObjectSystem = pObjectSystem;
+
+   iNumElements = m_PostedMsgs.Size();
+   pfnIO(pContextIO, &iNumElements, sizeof(iNumElements));
+
+   if (fLoading)
+   {
+      m_PostedMsgs.SetSize(iNumElements);
+      for (i = 0; i < iNumElements; ++i)
+         m_PostedMsgs[i].pMsg
+           = (sScrMsg *) PersistReadWrite(m_PostedMsgs[i].pMsg,
+                                          pfnIO, pContextIO, fLoading);
+   }
+   else
+   {
+      for (i = 0; i < m_PostedMsgs.Size(); ++i)
+      {
+         sScrMsg * pMsg = m_PostedMsgs[i].pMsg;
+         if (pObjectSystem->IsObjSavePartition(pMsg->to, kScrSavePartition) &&
+             (!pMsg->from || pObjectSystem->IsObjSavePartition(pMsg->from, kScrSavePartition)))
+            m_PostedMsgs[i].pMsg
+              = (sScrMsg *) PersistReadWrite(pMsg, pfnIO, pContextIO, fLoading);
+      }
+   }
+
+   iNumElements = 0;
+   if (!fLoading)
+   {
+      for (i = 0; i < m_TimedMsgs.Size(); ++i)
+         if (pObjectSystem->IsObjSavePartition(m_TimedMsgs[i]->pMsg->to, kScrSavePartition))
+            iNumElements++;
+   }
+   pfnIO(pContextIO, &iNumElements, sizeof(iNumElements));
+
+   if (fLoading)
+   {
+      m_TimedMsgs.SetSize(iNumElements);
+      for (i = 0; i < iNumElements; ++i)
+      {
+         m_TimedMsgs[i] = new sScrTimedMsg;
+
+         pfnIO(pContextIO, &m_TimedMsgs[i]->nextTime, 
+               sizeof(m_TimedMsgs[i]->nextTime));
+         pfnIO(pContextIO, &m_TimedMsgs[i]->period, 
+               sizeof(m_TimedMsgs[i]->period));
+         m_TimedMsgs[i]->pMsg
+           = (sScrMsg *) PersistReadWrite(m_TimedMsgs[i]->pMsg,
+                                          pfnIO, pContextIO, fLoading);
+         pfnIO(pContextIO, &m_TimedMsgs[i]->id, 
+               sizeof(m_TimedMsgs[i]->id)); 
+
+         for (int j = 0; j < i; ++j)
+         {
+            if (m_TimedMsgs[i]->id == m_TimedMsgs[j]->id)
+            {
+               m_TimedMsgs[i]->id = m_NextTimerID++;
+               if (m_NextTimerID == 0)
+                  m_NextTimerID = 1;
+            }
+         }
+
+         if (m_TimedMsgs[i]->id >= m_NextTimerID)
+            m_NextTimerID = m_TimedMsgs[i]->id + 1; 
+      }
+   }
+   else
+   {
+      for (i = 0; i < m_TimedMsgs.Size(); ++i)
+      {
+         sScrTimedMsg * pTimed = m_TimedMsgs[i];
+         if (pObjectSystem->IsObjSavePartition(pTimed->pMsg->to, kScrSavePartition))
+         {
+            pfnIO(pContextIO, &pTimed->nextTime, sizeof(pTimed->nextTime));
+            pfnIO(pContextIO, &pTimed->period, sizeof(pTimed->period));
+            PersistReadWrite(pTimed->pMsg, pfnIO, pContextIO, fLoading);
+            pfnIO(pContextIO, &pTimed->id, sizeof(pTimed->id)); 
+         }
+      }
+   }
+
+   iNumElements = 0;
+   sScrDatum *pDatum;
+   sScrDatumTag tempTag = { 0, "", "" };
+
+   if (!fLoading)
+   {
+      pDatum = m_ScriptsData.GetFirst(iter);
+      while (pDatum)
+      {
+         if (pObjectSystem->IsObjSavePartition(pDatum->objId, kScrSavePartition))
+            iNumElements++;
+         pDatum = m_ScriptsData.GetNext(iter);
+      }
+   }
+   pfnIO(pContextIO, &iNumElements, sizeof(iNumElements));
+
+   if (fLoading)
+   {
+      for (i = 0; i < iNumElements; ++i)
+      {
+         pDatum = new sScrDatum(&tempTag);
+         pDatum->ReadWrite(pfnIO, pContextIO, fLoading);
+         m_ScriptsData.Insert(pDatum);
+      }
+   }
+   else 
+   {
+      pDatum = m_ScriptsData.GetFirst(iter);
+      while (pDatum)
+      {
+         if (pObjectSystem->IsObjSavePartition(pDatum->objId, kScrSavePartition))
+            pDatum->ReadWrite(pfnIO, pContextIO, fLoading);
+         pDatum = m_ScriptsData.GetNext(iter);
+      }
+      iNumElements = m_ActiveObjs.CountUninitializedInPartition();
+   }
+   pfnIO(pContextIO, &iNumElements, sizeof(iNumElements));
+
+   if (fLoading)
+   {
+      for (i = 0; i < iNumElements; ++i)
+      {
+         char aClassName[kScrMaxClassName + 1];
+         ObjID obj;
+
+         pfnIO(pContextIO, aClassName, sizeof(aClassName));
+         pfnIO(pContextIO, &obj, sizeof(obj));
+         if (g_pfnPersistObjRemap)
+            obj = (*g_pfnPersistObjRemap)(obj);
+
+         cScrObj * pScrObj = m_ActiveObjs.Search(obj);
+         if (pScrObj)
+            pScrObj->SetInfoFlags(kSIF_SentBegin);
+      }
+   }
+   else
+      m_ActiveObjs.SaveScrInfoInPartition(pfnIO, pContextIO);
 
    return S_OK;
 }

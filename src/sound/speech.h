@@ -28,6 +28,9 @@ extern void SpeechNotifyTextParseEnd();
 // sym name.
 extern int SpeechVoiceIndexFromName(Label *pVoiceName);
 
+extern ObjID SpeechGetVoiceLink(ObjID AIObjID);
+extern void SpeechSetVoiceLink(ObjID AIObjID, ObjID voiceID);
+
 // choose and say a piece of speech corresponding to concept
 // choose a voice if not already chosen
 

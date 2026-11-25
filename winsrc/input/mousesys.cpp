@@ -20,6 +20,7 @@
 // @Note (toml 10-15-96): If/when the timer library is reworked, this dependency should also
 #include <gshelapi.h>
 #include <wappapi.h>
+#include <wdispapi.h>
 #include <inpcompo.h>
 
 #include <stdlib.h>
@@ -111,7 +112,7 @@ ulong volatile *mouse_ticks = &default_mouse_ticks;     // Place to get mouse ti
 ulong default_mouse_ticks()
 {
     if (g_pInputGameShell)
-        return g_pInputGameShell->GetTimerTick();
+        return g_pInputGameShell->GetTimerTick() / 1000;
     else
         return 0;
 }
@@ -187,6 +188,33 @@ errtype mouse_init(short xsize, short ysize)
         mouseInstantX = xsize / 2;
         mouseInstantY = ysize / 2;
         mouseInstantButts = 0;
+
+        IWinApp *pWinApp = AppGetObj(IWinApp);
+        if (pWinApp)
+        {
+            HWND hWnd = pWinApp->GetMainWnd();
+            POINT pt;
+            RECT rect;
+            unsigned width, height;
+
+            pWinApp->Release();
+            if (hWnd && GetCursorPos(&pt) && ScreenToClient(hWnd, &pt))
+            {
+                IWinDisplayDevice *pWinDisplayDevice = AppGetObj(IWinDisplayDevice);
+                if (pWinDisplayDevice)
+                {
+                    long x = pt.x, y = pt.y;
+                    pWinDisplayDevice->GetWidthHeight(&width, &height);
+                    GetClientRect(hWnd, &rect);
+                    if (rect.right && rect.bottom)
+                    {
+                        mouseInstantX = x * (int)width / rect.right;
+                        mouseInstantY = y * (int)height / rect.bottom;
+                    }
+                    pWinDisplayDevice->Release();
+                }
+            }
+        }
         // Do the sensitivity scaling thang.
         mouse_set_screensize(xsize, ysize);
     }
@@ -297,6 +325,17 @@ errtype _mouse_get_xy(short *x, short *y)
     *y = mouseInstantY;
 
     Spew(DSRC_MOUSE_GetXY, ("_mouse_get_xy(): *x = %d, *y = %d\n", *x, *y));
+    return OK;
+}
+errtype _mouse_get_xy_f(float *x, float *y)
+{
+    if (!mouse_installed)
+        return ERR_NODEV;
+
+    *x = mouseInstantX;
+    *y = mouseInstantY;
+    if (g_pInputDevices)
+        IInputDevices_GetMousePosF(g_pInputDevices, x, y);
     return OK;
 }
 // Set the mouse position

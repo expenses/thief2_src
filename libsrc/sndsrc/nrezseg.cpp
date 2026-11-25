@@ -12,10 +12,8 @@ cNRezSegment::~cNRezSegment()
 
 void cNRezSegment::Init(IRes *pIRes, unsigned long offset, sSndAttribs *pAttribs, int doDouble)
 {
-   (void)pIRes;
-   (void)offset;
-   (void)pAttribs;
-   (void)doDouble;
+   mpIRes = pIRes;
+   InitBase(offset, pAttribs, doDouble);
 }
 
 void *cNRezSegment::GetRawData(void *pDst, unsigned long nBytes)

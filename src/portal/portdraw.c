@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 //  $Header: r:/t2repos/thief2/src/portal/portdraw.c,v 1.119 2000/02/19 13:18:57 toml Exp $
 //
 //  PORTAL
@@ -30,6 +29,7 @@
 #include <wrdbrend.h>
 
 #include <profile.h>
+#include <rendobj.h>
 
 #ifdef DBG_ON
   #define STATIC
@@ -39,8 +39,6 @@
 
 extern mxs_vector portal_camera_loc;
 extern bool show_lightmap;
-
-#define STATS_ON
 
 #ifdef DBG_ON
   #ifndef STATS_ON
@@ -57,6 +55,7 @@ extern bool show_lightmap;
 // Here's the current placement of textures applied to medium
 // boundaries:
 PortalCellMotion portal_cell_motion[MAX_CELL_MOTION];
+float portal_motion_proj_thresh = DEFAULT_MOTION_PROJ_THRESH;
 
 // We can fiddle this up and down to vary the level of detail.
 // Higher means more texels.  Right now it only affects MIP mapping.
@@ -177,11 +176,11 @@ float light_mapping[256];
 float light_mapping_dithered[256];
 #endif
 extern int dither;
-int max_draw_polys = 1024;
+int max_draw_polys = 20480;
 
 extern grs_bitmap *get_cached_surface(PortalPolygonRenderInfo *render,
                                       PortalLightMap *lt, grs_bitmap *texture,
-                                      int MIP_level);
+                                      int MIP_level, int *new_MIP_level);
 
 #ifndef SHIP
 
@@ -499,8 +498,8 @@ void compute_tmapping(PortalPolygonRenderInfo *render, uchar not_light,
    mxs_vector u_vec, v_vec, pt;
    mxs_real usc, vsc;
 
-   usc = ((float) render->u_base) * 1.0 / (16.0*256.0); // u translation
-   vsc = ((float) render->v_base) * 1.0 / (16.0*256.0); // v translation
+   usc = render->u_base; // u translation
+   vsc = render->v_base; // v translation
 
    if (!not_light) {
       usc -= ((float) lt->base_u) * 0.25;
@@ -615,8 +614,9 @@ bool draw_surface(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
                   PortalLightMap *lt, int voff, void *clip)
 {
    int i, n,n2,n3, sc;
-   int desired_mip, mip_level;
-   r3s_texture texture;
+   int desired_mip, mip_level, new_mip_level;
+   double scale;
+   r3s_texture texture, base_texture;
    grs_bitmap *tex=0;
    fix corner_u_offset, corner_v_offset;
    uchar not_light;
@@ -624,10 +624,12 @@ bool draw_surface(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
    r3s_phandle vlist[MAX_VERT], *valid3d, *final;
 
    // get the raw, unlit texture
-   texture = portal_get_texture(render->texture_id);
+   base_texture = texture = portal_get_texture(render->texture_id);
    // It is our impression (wsf) that this only happens for the sky hack:
    if (!texture && !bRenderNewSky) {
       n = poly->num_vertices;
+      if (n > MAX_VERT)
+         n = MAX_VERT;
       for (i=0; i < n; ++i)
          vlist[i] = &cur_ph[r_vertex_list[voff + i]];
 
@@ -636,25 +638,20 @@ bool draw_surface(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
       if (n2 <= 2) { END_PROF; return TRUE; }
       STAT(++stat_num_poly_considered;)
 
-      if (portal_clip_poly) {
-           // clip against the portal
-         n3 = portclip_clip_polygon(n2, valid3d, &final, clip);
-         if (n3 <= 2) { END_PROF; return TRUE; }
-      } else {
-         n3 = n2;
-         final = valid3d;
-      }
+      n3 = portclip_clip_polygon(n2, valid3d, &final, clip);
+      if (n3 <= 2) { END_PROF; return TRUE; }
 
       if (n3)
          draw_background_hack(n3, final);
       return FALSE;  // an invisible portal, or background hack
    }
 
-   not_light = (lt == NULL) || (poly->flags & RENDER_DOESNT_LIGHT);
+   not_light = (lt == NULL) || (poly->flags & (RENDER_DOESNT_LIGHT | PORTAL_SPLITS_OBJECT));
 
    // prepare the vertex list
    n = poly->num_vertices;
-   if (n > MAX_VERT) Error(1, "draw_surface: too many vertices.\n");
+   if (n > MAX_VERT)
+      n = MAX_VERT;
 
    for (i=0; i < n; ++i)
       vlist[i] = &cur_ph[r_vertex_list[voff + i]];
@@ -664,14 +661,8 @@ bool draw_surface(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
    if (n2 <= 2) { END_PROF; return TRUE; }
    STAT(++stat_num_poly_considered;)
 
-   if (portal_clip_poly) {
-        // clip against the portal
-      n3 = portclip_clip_polygon(n2, valid3d, &final, clip);
-      if (n3 <= 2) { END_PROF; return TRUE; }
-   } else {
-      n3 = n2;
-      final = valid3d;
-   }
+   n3 = portclip_clip_polygon(n2, valid3d, &final, clip);
+   if (n3 <= 2) { END_PROF; return TRUE; }
 
    if (portal_clip_num) {  // only true if it's the sky
       n3 = portbg_clip_sky(n3, final, &final);
@@ -707,25 +698,21 @@ bool draw_surface(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
       Error(1, "Texture non-power-of-two in h!\n");
 #endif
 
+   scale = sc;
+
    if ((poly->motion_index)
     && (portal_cell_motion[poly->motion_index].in_motion)) {
       mxs_vector u_vec, v_vec, pt;
 
       portal_position_portal_texture(&u_vec, &v_vec, &pt,
-             &(cur_pool[r_vertex_list[voff + render->texture_anchor]]),
+             &(cur_pool[r_vertex_list[voff]]),
              render, &cur_cell->plane_list[poly->planeid],
              &portal_cell_motion[poly->motion_index]);
 
       g2pt_calc_uvw_deltas(&pt, &u_vec, &v_vec);
       position_from_motion = TRUE;
    } else
-      compute_tmapping(render, not_light, lt, vlist[render->texture_anchor]);
-
-     // rescale based on mipmap scaling
-   for(i=0; i < 3; ++i) {
-      g2pt_tmap_data[3*i  ] *= sc;
-      g2pt_tmap_data[3*i+1] *= sc;
-   }
+      compute_tmapping(render, not_light, lt, vlist[0]);
 
    // bug: if not lighting, don't deref 'lt'!!!
    if (not_light) {
@@ -734,17 +721,37 @@ bool draw_surface(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
    } else {
       corner_u_offset = corner_v_offset = fix_make(2, 0);
       // go get it from surface cache or light it or whatever
-      tex = get_cached_surface(render, lt, texture, mip_level);
+      tex = get_cached_surface(render, lt, texture, mip_level, &new_mip_level);
 
-#ifdef EDITOR
-      // This should only happen if the lightmap is too big, which
-      // should only happen when someone's fiddling with the texture
-      // scale in the editor.
       if (!tex) {
+         if (!(poly->motion_index && portal_cell_motion[poly->motion_index].in_motion))
+            compute_tmapping(render, TRUE, lt, vlist[0]);
          corner_u_offset = corner_v_offset = 0;
          tex = texture;
+      } else if (new_mip_level != mip_level)
+         scale = 64 >> new_mip_level;
+   }
+
+     // rescale based on mipmap scaling
+   if (tex == texture
+    && (base_texture->w != base_texture->w0 || base_texture->h != base_texture->h0 || g_lm_res_scaled)) {
+      double scale_u = ((double)base_texture->w / base_texture->w0) * scale;
+      double scale_v = ((double)base_texture->h / base_texture->h0) * scale;
+
+      if (!portal_clip_num
+       && !(poly->motion_index && portal_cell_motion[poly->motion_index].in_motion)) {
+         scale_u *= g_lm_scale;
+         scale_v *= g_lm_scale;
       }
-#endif // EDITOR
+      for(i=0; i < 9; i+=3) {
+         g2pt_tmap_data[i  ] *= scale_u;
+         g2pt_tmap_data[i+1] *= scale_v;
+      }
+   } else {
+      for(i=0; i < 9; i+=3) {
+         g2pt_tmap_data[i  ] *= scale;
+         g2pt_tmap_data[i+1] *= scale;
+      }
    }
 
 
@@ -882,6 +889,23 @@ void portal_preload_lightmaps(int cell)
    r_vertex_list = r->vertex_list;
    light_bitmask = r->changed_anim_light_bitmask;
 
+   if (r->flags & CELL_FOGGED_OUT) {
+      while (n--) {
+         if (light->anim_light_bitmask & light_bitmask)
+            porthw_uncache_lightmap(render);
+
+         if (!(poly->flags & RENDER_DOESNT_LIGHT))
+            porthw_preload_lightmap(render, light);
+
+         ++poly;
+         ++render;
+         ++light;
+      }
+      r->changed_anim_light_bitmask = 0;
+      END_PROF;
+      return;
+   }
+
    while (n--) {
       if (light->anim_light_bitmask & light_bitmask)
          porthw_uncache_lightmap(render);
@@ -904,21 +928,34 @@ extern void draw_surface_lgd3d(
       PortalPolygonRenderInfo *render,
       PortalLightMap *lt,
       int voff,
-      void *clip);
+      void *clip,
+      int cell);
 
 BOOL portal_draw_lgd3d = TRUE;
 BOOL portal_punt_draw_surface = FALSE;
 
-static void check_and_draw_surface(
+extern void draw_surface_g2(
       PortalPolygonCore *poly,
       PortalPolygonRenderInfo *render,
       PortalLightMap *light,
       int voff,
-      PortalCell *r)
+      void *clip,
+      int cell);
+EXTERN BOOL r3d_using_g2;
+
+static __declspec(noinline) void check_and_draw_surface(
+      PortalPolygonCore *poly,
+      PortalPolygonRenderInfo *render,
+      PortalLightMap *light,
+      int voff,
+      PortalCell *r,
+      int cell)
 {
    if ((!portal_punt_draw_surface) && check_surface_visible(r, poly, voff))
       if (g_lgd3d)
-         draw_surface_lgd3d(poly, render, light, voff, CLIP_DATA(r));
+         draw_surface_lgd3d(poly, render, light, voff, CLIP_DATA(r), cell);
+      else if (r3d_using_g2)
+         draw_surface_g2(poly, render, light, voff, CLIP_DATA(r), cell);
       else
          draw_surface(poly, render, light, voff, CLIP_DATA(r));
 }
@@ -960,43 +997,14 @@ void draw_region(int cell)
 
    r_clip = CLIP_DATA(r);
 
-   // if we end in water, then we have to do a clut for
-   // this water which we haven't already added to our clut list
-   // note that you probably need to read the clut tree document
-   // to understand what's going on here.
-
-   if (r->medium == 255)
-      g2pt_clut = pt_clut_list[255]; // background?
-   else {
-
-      int mot = r->motion_index;
-      clut = 0;
-
-      if (mot > 0)
-         clut = pt_motion_haze_clut[mot];
-
-      if (!clut)
-         clut = pt_medium_haze_clut[r->medium];
-
-      if (clut) {
-         temp.clut_id = clut + compute_water_clut(ZWATER(r), DIST(r));
-         temp.clut_id2 = 0;
-         // this is a bit bogus, we shoud really do per-poly not per-cell
-         temp.next = CLUT(r).clut_id ? &CLUT(r) : 0;
-         g2pt_clut = pt_get_clut(&temp);
-      } else if (CLUT(r).clut_id) {
-         g2pt_clut = pt_get_clut(&CLUT(r));
-      } else {
-         g2pt_clut = 0;
-      }
-   }
+   g2pt_clut = 0;
 
    // if span clipping, draw the objects first
    if (g2pt_span_clip && OBJECTS(r) >= 0)
       // at least one object
       draw_many_objects();
 
-   if (!n && !(r->flags & CELL_OBSCURED)) goto skip_poly_draw;
+   if (!n && !(r->flags & CELL_BLOCKS_VISION)) goto skip_poly_draw;
 
 #ifdef STATS_ON
    stat_num_poly_raw += n;
@@ -1038,32 +1046,65 @@ void draw_region(int cell)
          lgd3d_set_fog_enable(!!(CELL_FLAGS(r) & CELL_FOG));
    }
 
-   if (light) {
-      uint light_bitmask = r->changed_anim_light_bitmask;
+   if (r->flags & CELL_FOGGED_OUT) {
+      if (!portal_punt_draw_surface) {
+         if (light) {
+            uint light_bitmask = r->changed_anim_light_bitmask;
 
-      while (n--) {
-         if (light->anim_light_bitmask & light_bitmask)
-            uncache_surface(render);
+            while (n--) {
+               if (light->anim_light_bitmask & light_bitmask)
+                  uncache_surface(render);
 
-         check_and_draw_surface(poly, render, light, voff, r);
-         voff += poly->num_vertices;
-         ++poly;
-         ++render;
-         ++light;
+               if (g_lgd3d)
+                  draw_surface_lgd3d(poly, render, light, voff, CLIP_DATA(r), cell);
+               else
+                  draw_surface(poly, render, light, voff, CLIP_DATA(r));
+               voff += poly->num_vertices;
+               ++poly;
+               ++render;
+               ++light;
+            }
+            r->changed_anim_light_bitmask = 0;
+         } else {
+            while (n--) {
+               if (g_lgd3d)
+                  draw_surface_lgd3d(poly, render, NULL, voff, CLIP_DATA(r), cell);
+               else
+                  draw_surface(poly, render, NULL, voff, CLIP_DATA(r));
+               voff += poly->num_vertices;
+               ++poly;
+               ++render;
+            }
+         }
       }
-      r->changed_anim_light_bitmask = 0;
    } else {
-      while (n--) {
-         check_and_draw_surface(poly, render, NULL, voff, r);
-         voff += poly->num_vertices;
-         ++poly;
-         ++render;
+      if (light) {
+         uint light_bitmask = r->changed_anim_light_bitmask;
+
+         while (n--) {
+            if (light->anim_light_bitmask & light_bitmask)
+               uncache_surface(render);
+
+            check_and_draw_surface(poly, render, light, voff, r, cell);
+            voff += poly->num_vertices;
+            ++poly;
+            ++render;
+            ++light;
+         }
+         r->changed_anim_light_bitmask = 0;
+      } else {
+         while (n--) {
+            check_and_draw_surface(poly, render, NULL, voff, r, cell);
+            voff += poly->num_vertices;
+            ++poly;
+            ++render;
+         }
       }
    }
 
    // In hardware, if we're not going to draw terrain here then we
    // need to set the z for this cell the old-fashioned way.
-   if (g_lgd3d && (r->flags & CELL_OBSCURED)) {
+   if (g_lgd3d && (r->flags & CELL_BLOCKS_VISION)) {
       r3s_phandle vlist[MAX_VERT];
       int i, num_vertices;
 
@@ -1088,10 +1129,11 @@ void draw_region(int cell)
          num_vertices = poly->num_vertices;
 
          if (check_surface_visible(r, poly, voff)) {
-            for (i = 0; i < num_vertices; ++i)
+            int nv = (num_vertices > MAX_VERT) ? MAX_VERT : num_vertices;
+            for (i = 0; i < nv; ++i)
                vlist[i] = &cur_ph[r_vertex_list[voff + i]];
 
-            r3_draw_poly(num_vertices, vlist);
+            r3_draw_poly(nv, vlist);
          }
 
          voff += num_vertices;
@@ -1127,7 +1169,8 @@ extern void draw_surface_multitexture(
       PortalPolygonRenderInfo *render,
       PortalLightMap *lt,
       int voff,
-      void *clip);
+      void *clip,
+      int cell);
 
 extern void draw_surface_lightmap_only(
       PortalPolygonCore *poly,
@@ -1140,10 +1183,16 @@ extern void draw_surface_texture_only(
       PortalPolygonCore *poly,
       PortalPolygonRenderInfo *render,
       int voff,
-      void *clip);
+      void *clip,
+      int cell);
 
 BOOL portal_multitexture = FALSE;
-extern bool punt_hardware_lighting;
+extern BOOL punt_hardware_lighting;
+
+extern void zfill_surface(PortalPolygonCore *poly, int voff);
+EXTERN int g_nAlphaTestMode;
+extern int water_lm_mode;
+EXTERN BOOL rqd_order_reverse;
 
 void draw_region_lgd3d(int cell)
 {  PROF
@@ -1154,6 +1203,8 @@ void draw_region_lgd3d(int cell)
    PortalPolygonCore *poly = r->poly_list;
    PortalPolygonRenderInfo *render = r->render_list;
    PortalLightMap *light = r->light_list;
+   int old_alpha_test, old_lm_mode;
+   int num_vertices;
 
    // copy common data into globals for efficient communicating
    // someday we should inline the function "draw_surface" and
@@ -1166,7 +1217,13 @@ void draw_region_lgd3d(int cell)
 
    r_clip = CLIP_DATA(r);
 
-   if (!n && !(r->flags & CELL_OBSCURED)) goto skip_poly_draw1;
+   if (rqd_order_reverse && OBJECTS(r) >= 0) {
+      if (portal_fog_on)
+         lgd3d_set_fog_enable(!!(CELL_FLAGS(r) & CELL_FOG));
+      draw_many_objects();
+   }
+
+   if (!n && !(r->flags & CELL_BLOCKS_VISION)) goto skip_poly_draw1;
 
 #ifdef STATS_ON
    stat_num_poly_raw += n;
@@ -1202,72 +1259,148 @@ void draw_region_lgd3d(int cell)
    r3_start_block();
    r3_set_clipmode(NEED_CLIP(r) ? R3_CLIP : R3_NO_CLIP);
 
-   if (n)
+   if (r->flags & CELL_FOGGED_OUT)
    {
-      r3_set_polygon_context(R3_PL_POLYGON | R3_PL_TEXTURE | R3_PL_UNLIT);
-      if (portal_fog_on)
-         lgd3d_set_fog_enable(!!(CELL_FLAGS(r) & CELL_FOG));
-      if (portal_multitexture)
-      { // we're doing single pass, multi-texturing!
-         while (n--)
+      if (n)
+      {
+         old_alpha_test = g_nAlphaTestMode;
+         g_nAlphaTestMode = 1;
+         r3_set_polygon_context(R3_PL_POLYGON | R3_PL_TEXTURE | R3_PL_UNLIT);
+         if (portal_fog_on)
+            lgd3d_set_fog_enable(!!(CELL_FLAGS(r) & CELL_FOG));
+         if (portal_multitexture)
          {
-            if (check_surface_visible(r, poly, voff))
-               draw_surface_multitexture(poly, render, light, voff, CLIP_DATA(r));
-
-            voff += poly->num_vertices;
-            ++poly;
-            ++render;
-            ++light;
-         }
-      } else
-      { // two pass, texture first
-         while (n--) {
-            if ((!portal_punt_draw_surface) && check_surface_visible(r, poly, voff))
-               draw_surface_texture_only(poly, render, voff, CLIP_DATA(r));
-            voff += poly->num_vertices;
-            ++poly;
-            ++render;
-         }
-
-         // if we're not zbuffering, we need to do lightmaps immediately;
-         // otherwise they get done in a completely seperate pass
-         // (see draw_region_lightmap_only())
-         if ((!g_zbuffer)&&(!punt_hardware_lighting))
-         {
-            n = r->num_render_polys;
-            poly = r->poly_list;
-            render = r->render_list;
-            voff = 0;
-
-            lgd3d_blend_multiply(portal_hack_blend);
-            lgd3d_set_blend(TRUE);
-#ifdef RGB_LIGHTING
-            lgd3d_set_alpha(0.5);
-#endif
-            while (n--) {
-               if (!(poly->flags & RENDER_DOESNT_LIGHT))
-                  if (check_surface_visible(r, poly, voff))
-                     draw_surface_lightmap_only(poly, render, light, voff, CLIP_DATA(r));
+            old_lm_mode = water_lm_mode;
+            water_lm_mode = LGD3D_MULTITEXTURE_FOGGED_OUT;
+            while (n--)
+            {
+               draw_surface_multitexture(poly, render, light, voff, CLIP_DATA(r), cell);
 
                voff += poly->num_vertices;
                ++poly;
                ++render;
                ++light;
             }
-            lgd3d_blend_normal();
-            lgd3d_set_blend(FALSE);
+            water_lm_mode = old_lm_mode;
+         } else
+         {
+            while (n--) {
+               if (!portal_punt_draw_surface)
+                  draw_surface_texture_only(poly, render, voff, CLIP_DATA(r), cell);
+               voff += poly->num_vertices;
+               ++poly;
+               ++render;
+            }
+
+            if ((!g_zbuffer)&&(!punt_hardware_lighting))
+            {
+               n = r->num_render_polys;
+               poly = r->poly_list;
+               render = r->render_list;
+               voff = 0;
+
+               lgd3d_blend_multiply(portal_hack_blend);
+               lgd3d_set_alpha(0.5);
+               while (n--) {
+                  if (!(poly->flags & RENDER_DOESNT_LIGHT))
+                     draw_surface_lightmap_only(poly, render, light, voff, CLIP_DATA(r));
+
+                  voff += poly->num_vertices;
+                  ++poly;
+                  ++render;
+                  ++light;
+               }
+               lgd3d_blend_normal();
+               lgd3d_set_alpha(1.0);
+            }
+         }
+         g_nAlphaTestMode = old_alpha_test;
+      }
+   }
+   else
+   {
+      if (n)
+      {
+         r3_set_polygon_context(R3_PL_POLYGON | R3_PL_TEXTURE | R3_PL_UNLIT);
+         if (portal_fog_on)
+            lgd3d_set_fog_enable(!!(CELL_FLAGS(r) & CELL_FOG));
+         if (portal_multitexture)
+         { // we're doing single pass, multi-texturing!
+            while (n--)
+            {
+               if (check_surface_visible(r, poly, voff))
+                  draw_surface_multitexture(poly, render, light, voff, CLIP_DATA(r), cell);
+
+               voff += poly->num_vertices;
+               ++poly;
+               ++render;
+               ++light;
+            }
+         } else
+         { // two pass, texture first
+            while (n--) {
+               if ((!portal_punt_draw_surface) && check_surface_visible(r, poly, voff))
+                  draw_surface_texture_only(poly, render, voff, CLIP_DATA(r), cell);
+               voff += poly->num_vertices;
+               ++poly;
+               ++render;
+            }
+
+            // if we're not zbuffering, we need to do lightmaps immediately;
+            // otherwise they get done in a completely seperate pass
+            // (see draw_region_lightmap_only())
+            if ((!g_zbuffer)&&(!punt_hardware_lighting))
+            {
+               n = r->num_render_polys;
+               poly = r->poly_list;
+               render = r->render_list;
+               voff = 0;
+
+               lgd3d_blend_multiply(portal_hack_blend);
+               lgd3d_set_blend(TRUE);
 #ifdef RGB_LIGHTING
-            lgd3d_set_alpha(1.0);
+               lgd3d_set_alpha(0.5);
 #endif
+               while (n--) {
+                  if (!(poly->flags & RENDER_DOESNT_LIGHT))
+                     if (check_surface_visible(r, poly, voff))
+                        draw_surface_lightmap_only(poly, render, light, voff, CLIP_DATA(r));
+
+                  voff += poly->num_vertices;
+                  ++poly;
+                  ++render;
+                  ++light;
+               }
+               lgd3d_blend_normal();
+               lgd3d_set_blend(FALSE);
+#ifdef RGB_LIGHTING
+               lgd3d_set_alpha(1.0);
+#endif
+            }
          }
       }
    }
 
    // In hardware, if we're not going to draw terrain here then we
    // need to set the z for this portal the old-fashioned way.
-   if (g_lgd3d && (r->flags & CELL_OBSCURED)) {
+   if (g_lgd3d && (r->flags & CELL_BLOCKS_VISION)) {
+   if (portal_multitexture) {
+      voff = r->portal_vertex_list;
+      poly = r->portal_poly_list;
+      n = r->num_portal_polys;
+
+      while (n--) {
+         num_vertices = poly->num_vertices;
+
+         if (check_surface_visible(r, poly, voff))
+            zfill_surface(poly, voff);
+
+         voff += num_vertices;
+         ++poly;
+      }
+   } else {
       r3s_phandle vlist[MAX_VERT];
-      int i, num_vertices;
+      int i;
 
       ulong color = 0;
       /*//zb
@@ -1291,10 +1424,11 @@ void draw_region_lgd3d(int cell)
          num_vertices = poly->num_vertices;
 
          if (check_surface_visible(r, poly, voff)) {
-            for (i = 0; i < num_vertices; ++i)
+            int nv = (num_vertices > MAX_VERT) ? MAX_VERT : num_vertices;
+            for (i = 0; i < nv; ++i)
                vlist[i] = &cur_ph[r_vertex_list[voff + i]];
 
-            r3_draw_poly(num_vertices, vlist);
+            r3_draw_poly(nv, vlist);
          }
 
          voff += num_vertices;
@@ -1302,6 +1436,7 @@ void draw_region_lgd3d(int cell)
       }
 
       lgd3d_enable_palette();
+   }
    }
 
    r3_end_block();
@@ -1316,8 +1451,11 @@ skip_poly_draw1:
    }
 #endif // ~SHIP
 
-   if (OBJECTS(r) >= 0)
+   if (!rqd_order_reverse && OBJECTS(r) >= 0) {
+      if (portal_fog_on)
+         lgd3d_set_fog_enable(!!(CELL_FLAGS(r) & CELL_FOG));
       draw_many_objects();
+   }
 
    if (r->flags & 128)
       portal_sfx_callback(cell);
@@ -1381,8 +1519,92 @@ void draw_region_lightmap_only(int cell)
 }
 
 
+extern void draw_surface_multitexture_g2(
+      PortalPolygonCore *poly,
+      PortalPolygonRenderInfo *render,
+      PortalLightMap *light,
+      int voff,
+      void *clip,
+      int cell);
+
+void draw_region_g2(int cell)
+{  PROF
+
+   PortalCell *r = WR_CELL(cell);
+   int n = r->num_render_polys;
+   int voff=0;
+   PortalPolygonCore *poly = r->poly_list;
+   PortalPolygonRenderInfo *render = r->render_list;
+   PortalLightMap *light = r->light_list;
+
+   cur_ph = POINTS(r);
+   cur_pool = r->vpool;
+   cur_cell = r;
+   r_vertex_list = r->vertex_list;
+
+   r_clip = CLIP_DATA(r);
+
+   if (!n && !(r->flags & CELL_BLOCKS_VISION)) goto skip_poly_draw2;
+
+   r3_set_clip_flags(0);
+
+   r3_start_block();
+   r3_set_clipmode(NEED_CLIP(r) ? R3_CLIP : R3_NO_CLIP);
+
+   if (r->flags & CELL_FOGGED_OUT)
+   {
+      if (n)
+      {
+         int old_alpha_test = g_nAlphaTestMode;
+         int old_lm_mode;
+
+         g_nAlphaTestMode = 1;
+         r3_set_polygon_context(R3_PL_POLYGON | R3_PL_TEXTURE | R3_PL_UNLIT);
+         old_lm_mode = water_lm_mode;
+         water_lm_mode = LGD3D_MULTITEXTURE_FOGGED_OUT;
+         while (n--)
+         {
+            draw_surface_multitexture_g2(poly, render, light, voff, CLIP_DATA(r), cell);
+
+            voff += poly->num_vertices;
+            ++poly;
+            ++render;
+            ++light;
+         }
+         water_lm_mode = old_lm_mode;
+         g_nAlphaTestMode = old_alpha_test;
+      }
+   }
+   else if (n)
+   {
+      r3_set_polygon_context(R3_PL_POLYGON | R3_PL_TEXTURE | R3_PL_UNLIT);
+      while (n--)
+      {
+         if (check_surface_visible(r, poly, voff))
+            draw_surface_multitexture_g2(poly, render, light, voff, CLIP_DATA(r), cell);
+
+         voff += poly->num_vertices;
+         ++poly;
+         ++render;
+         ++light;
+      }
+   }
+
+   r3_end_block();
+
+skip_poly_draw2:
+
+   if (OBJECTS(r) >= 0)
+      draw_many_objects();
+
+   if (r->flags & 128)
+      portal_sfx_callback(cell);
+
+   END_PROF;
+}
+
+
 // can't be bigger than 64 due to sorting limitation!
-// see sBlockedBits below!
 #define MAX_SORTED_OBJS 64
 
 Position* portal_object_pos_default(ObjID obj)
@@ -1417,48 +1639,19 @@ typedef struct sBlockedBits
    ulong Bits[2];
 } sBlockedBits;
 
-// nByte !! yields 0 or 1:
-// nSetBit is nBit shifted by 32 if nByte is 1, else not shifted
-#define SetBlockedBit(bits, nBit) \
-      nByte = !!(nBit>>32); \
-      nSetBit = nBit>>(nByte<<5); \
-      bits.Bits[nByte] |= nSetBit
-
-// Assumes bit is set:
-#define ResetBlockedBit(bits, nBit) \
-      nByte = !!(nBit>>32); \
-      nSetBit = nBit>>(nByte<<5); \
-      bits.Bits[nByte] ^= nSetBit
-
-// Just stuff a 0 there.
-#define ZeroBlockedBit(bits, nBit) \
-      nByte = !!(nBit>>32); \
-      nSetBit = nBit>>(nByte<<5); \
-      bits.Bits[nByte] &= ~nSetBit
-
-// Returns last rvalue in sequence, and performs operations first to last:
-#define IsBitSet(bits, nBit) \
-      (nByte = !!(nBit>>32), \
-       nSetBit = nBit>>(nByte<<5), \
-       bits.Bits[nByte] & nSetBit)
+#define BLOCKED_LO(nBit) ((ulong)(nBit))
+#define BLOCKED_HI(nBit) ((ulong)((nBit) >> 32))
 
 void topological_sort(ObjVisibleID *obj_list, int n)
 {
-//   int x,y, i,j, b;
    int x,y, i,j;
 
-   ulong nByte; // Helper for macros
-   ulong nSetBit; // Helper for macros
-   ulong nVal;
+   unsigned __int64 nVal;
    sBlockedBits blocked[MAX_SORTED_OBJS];
    sBlockedBits b;
-
-   // used to be this, which gave us at most 32 objects we could sort:
-   // ulong blocked[MAX_SORTED_OBJS];
+   sBlockedBits *pBlocked = blocked;
 
    ObjVisibleID my_list[MAX_SORTED_OBJS];
-
-   // we should special case 2 (and maybe 3) objects!
 
    if (n > MAX_SORTED_OBJS) n = MAX_SORTED_OBJS;
 
@@ -1466,49 +1659,33 @@ void topological_sort(ObjVisibleID *obj_list, int n)
 
    memset(blocked, 0, sizeof(sBlockedBits)*MAX_SORTED_OBJS);
 
-   // Well, it turns out player is always in way of camera. Because we're hardware, we only
-   // really need to sort objects that are alpha, yet this sorter sorts ALL objects, which is
-   // unnecessary. We should move sorting into rendobj level, and only sort alpha objects.
-   //
-
-   // collect all n^2 comparison data
    for (x=0; x < n; ++x) {
       b.Bits[0] = b.Bits[1] = 0;
       for (y=0; y < n; ++y) {
          if (x != y && portal_object_blocks(vis_objs[obj_list[y]].obj,
                                   vis_objs[obj_list[x]].obj)) {
-            // check if they form a cycle
-//            if (y < x && (blocked[y] & (1 << x))) {
-            if (y < x && IsBitSet(blocked[y], (1<<x))) {
-               // they do, so they're too close to each other...
-               // compare their centers:   dist-x > dist-y  ???
+            if (y < x && ((blocked[y].Bits[0] & BLOCKED_LO(nVal = (unsigned __int64)1 << x)) | (blocked[y].Bits[1] & BLOCKED_HI(nVal)))) {
                if (obj_compare(obj_list[x],obj_list[y]) > 0) {
-                  // y is closer, so no x blocks y
-                  ResetBlockedBit(blocked[y],(1<<x));
-                  SetBlockedBit(b, (1<<y));
-//                  blocked[y] ^= 1 << x;
-//                  b |= 1 << y;  // yes y blocks x
+                  blocked[y].Bits[0] ^= BLOCKED_LO(nVal);
+                  blocked[y].Bits[1] ^= BLOCKED_HI(nVal);
+                  nVal = (unsigned __int64)1 << y;
+                  b.Bits[0] |= BLOCKED_LO(nVal);
+                  b.Bits[1] |= BLOCKED_HI(nVal);
                }
-               // else say x blocks y (already coded), and no y blocks x
-            } else
-               // no cycle, so y blocks x
-               SetBlockedBit(b, (1<<y));
-               // b |= 1 << y;
+            } else {
+               nVal = (unsigned __int64)1 << y;
+               b.Bits[0] |= BLOCKED_LO(nVal);
+               b.Bits[1] |= BLOCKED_HI(nVal);
+            }
          }
       }
-      blocked[x] = b;
+      *pBlocked++ = b;
    }
 
-   // ok, now we know everything.  search for somebody who is
-   // unblocked
    for (i=0; i < n; ++i) {
-      // find guy #n
       for (j=0; j < n; ++j)
          if (my_list[j] != VISOBJ_NULL && !blocked[j].Bits[0] && !blocked[j].Bits[1])
-//         if (my_list[j] != VISOBJ_NULL && !blocked[j])
             goto use_j;
-      // nobody is unblocked... oops... must break cycle
-      // we should use farthest guy, but let's just hack it
 #ifndef SHIP
 //      mprintf("Breaking object-sorting cycle.\n");
 #endif
@@ -1522,14 +1699,11 @@ void topological_sort(ObjVisibleID *obj_list, int n)
       obj_list[i] = my_list[j];
       my_list[j] = VISOBJ_NULL;
       blocked[j].Bits[0] = blocked[j].Bits[1] = 0;
-//      blocked[j] = 0;
-      // unblock anybody this guy blocked
-      nVal = 1 << j;
-//      b = 1 << j;
-      for (j=0; j < n; ++j)
-         ZeroBlockedBit(blocked[j], nVal);
-//         if (blocked[j] & b)
-//            blocked[j] ^= b;
+      nVal = (unsigned __int64)1 << j;
+      for (j=0; j < n; ++j) {
+         blocked[j].Bits[0] &= ~BLOCKED_LO(nVal);
+         blocked[j].Bits[1] &= ~BLOCKED_HI(nVal);
+      }
    }
 }
 
@@ -1538,7 +1712,11 @@ extern bool obj_hide[];   // HACK
 void core_render_object(ObjVisibleID id, uchar *clut)
 {
    if (!obj_hide[vis_objs[id].obj])
+   {
+      if (g_lgd3d)
+         ObjUpdateModelLod(vis_objs[id].obj);
       portal_render_object(vis_objs[id].obj, clut, vis_objs[id].fragment);
+   }
    obj_dealt[vis_objs[id].obj] = 0;
 }
 
@@ -1601,8 +1779,16 @@ static void draw_many_objects(void)
          topological_sort(obj_list, num);
 
       // the order of drawing should depend on render_back_to_front-ness
-      for (i=num-1; i >= 0; --i)
-         core_render_object(obj_list[i], clut);
+      if (rqd_order_reverse)
+      {
+         for (i=0; i < num; ++i)
+            core_render_object(obj_list[i], clut);
+      }
+      else
+      {
+         for (i=num-1; i >= 0; --i)
+            core_render_object(obj_list[i], clut);
+      }
    }
 
 #ifdef STATS_ON

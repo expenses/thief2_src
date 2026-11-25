@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sim/plyrloop.cpp,v 1.81 2000/01/25 23:19:52 adurant Exp $
 
 #include <lg.h>
@@ -35,11 +34,13 @@
 
 #include <viewmgr.h>
 #include <camera.h>
+#include <wrfunc.h>
 #include <wr.h>
 
 #include <gamecam.h>
 #include <matrix.h>
 #include <tagfile.h>
+#include <objremap.h>
 #include <vernum.h>
 
 #include <simman.h>
@@ -47,6 +48,7 @@
 #include <dspchdef.h>
 
 #include <command.h>
+#include <lglog.h>
 
 #include <dlistsim.h>
 #include <dlisttem.h>
@@ -69,6 +71,7 @@
 
 ObjID gPlayerObj = OBJ_NULL;
 Camera* gPlayerCam = NULL;
+extern BOOL g_bCameraQuietAttach;
 static PlayerCreateFunc create_hook = NULL;
 
 static IRelation* gpFactoryRel = NULL;
@@ -153,6 +156,26 @@ void HookPlayerFactory(PlayerFactoryObjFunc func)
 ////////////////////////////////////////
 
 
+EXTERN void PortalMovePointInsideCell(Location *loc);
+
+static Position gPlayerEyePos;
+
+Position *PlayerEyePosition(void)
+{
+   if (gPlayerCam && gPlayerCam->mode == FIRST_PERSON)
+   {
+      mxs_vector pos = gPlayerCam->pos;
+      mxs_angvec ang = gPlayerCam->ang;
+      MakePositionFromVectors(&gPlayerEyePos, &pos, &ang);
+      if (ComputeCellForLocation(&gPlayerEyePos.loc) != CELL_INVALID)
+         PortalMovePointInsideCell(&gPlayerEyePos.loc);
+      return &gPlayerEyePos;
+   }
+   if (gPlayerObj != OBJ_NULL)
+      return ObjPosGet(gPlayerObj);
+   return NULL;
+}
+
 ////////////////////////////////////////////////////////////
 // INITIALIZING THE PLAYER
 //
@@ -176,36 +199,42 @@ static void create_player_cam(void)
 static void destroy_player_cam(void)
 {
    if (gPlayerCam != NULL)
+   {
       CameraDestroy(gPlayerCam); 
+      gPlayerCam = NULL;
+   }
 }
 
 static void init_player_cam(void)
 {
    if ((gPlayerObj != OBJ_NULL) && (!CameraIsRemote(gPlayerCam)))
    {
+      g_bCameraQuietAttach = TRUE;
       CameraAttach(gPlayerCam,gPlayerObj); 
       CameraUpdate(gPlayerCam); 
+      g_bCameraQuietAttach = FALSE;
    }
    else
      CameraReAttach(gPlayerCam); //make sure everything is kosher.
 }
 
-static void load_player_cam_info(ITagFile *pFile)
+static void load_player_cam_info(ITagFile *pFile, ulong size)
 {
   char cam[sizeof(Camera)/sizeof(char)];
-  int readresult;
 
   AssertMsg(gPlayerCam != NULL, "Trying to load cam info into NULL camera!");
 
-//checking version info already done by setup_tagfile
-
-  readresult = pFile->Read(cam, sizeof(Camera));
-  AssertMsg(readresult==sizeof(Camera),"Read invalid block size trying to load player camera info!");
+  if (size < sizeof(Camera))
+  {
+    memset(cam, 0, sizeof(cam));
+    pFile->Read(cam, size);
+  }
+  else
+    pFile->Read(cam, sizeof(Camera));
 
   memcpy(gPlayerCam,cam,sizeof(Camera));
-
-//closing done by cleanup_tagfile
-
+  if (gPlayerCam->objid)
+    gPlayerCam->objid = ObjRemapOnLoad(gPlayerCam->objid);
 }
 
 static void save_player_cam_info(ITagFile *pFile)
@@ -544,7 +573,7 @@ static void db_message(DispatchData* msg)
             }
 	    if (setup_tagfile(data.load,MyCamTag,MyCamVersion))
 	      {
-		load_player_cam_info(data.load);
+		load_player_cam_info(data.load, data.load->BlockSize(&MyCamTag));
 		cleanup_tagfile(data.load);
 	      }
 	    else
@@ -630,11 +659,7 @@ static void init_obj_message(void)
    SafeRelease(pObjSys); 
 }
 
-#ifdef PLAYTEST
 void register_player_commands(void);
-#else
-#define register_player_commands()
-#endif
 
 ////////////////////////////////////////
 //
@@ -736,11 +761,11 @@ sLoopClientDesc PlayerLoopClientDesc =
    }
 };
 
-#ifdef PLAYTEST
 ////////////////////////////////////////////////////////////
 // COMMANDS
 //
 
+#ifdef PLAYTEST
 //////////////////////////////
 //
 // Move game mode camera
@@ -765,16 +790,33 @@ void move_game_cam_str (char *args)
 
 ////////////////////////////////////////
 
+#endif
+
+static void log_player_pos(char *pComment)
+{
+   Position *pPos = PlayerPosition();
+
+   if (pPos != NULL)
+   {
+      if (pComment != NULL && *pComment != '\0')
+         LogMsg4("PLAYER POS: %g %g %g ; %s", pPos->loc.vec.x, pPos->loc.vec.y, pPos->loc.vec.z, pComment);
+      else
+         LogMsg3("PLAYER POS: %g %g %g", pPos->loc.vec.x, pPos->loc.vec.y, pPos->loc.vec.z);
+   }
+}
+
 Command PlayerCommands[] =
 {
+#ifdef PLAYTEST
    { "move_game_camera", FUNC_STRING, move_game_cam_str, "teleport game camera" },
 #ifdef EDITOR
    { "persistent_player_pos", TOGGLE_BOOL, &persistent_player_pos, "Toggle whether the player comes back to game mode" },
 #endif
+#endif
+   { "log_player_pos", FUNC_STRING, log_player_pos, "dump current player pos to log (optionally supply comment)" },
 };
 
 void register_player_commands(void)
 {
    COMMANDS(PlayerCommands,HK_ALL);
 }
-#endif

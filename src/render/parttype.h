@@ -37,6 +37,8 @@ struct st_ParticleList {
    fix *time_info;
    int *cell;
    uchar *render_data;   // special per-renderer data
+   int *nd_data4;
+   uchar *nd_data1;
 };
 
 enum ParticleLaunchType
@@ -103,6 +105,7 @@ enum ParticleRenderTypes
    PRT_VARIABLE_COLOR_SQUARE,
    PRT_SINGLE_COLOR_DISK,
    PRT_SCALED_BITMAP,
+   PRT_TYPE6,
 
    PRT_NUM_USER_EDITTABLE,
 
@@ -257,8 +260,14 @@ struct st_ParticleGroup
                             //Um, maybe this should have been lower case
                             //bool, but it would have forced other bools,
                             //where now we can turn it into flags! (oh joy)
-                            
 
+   mxs_vector bm_rot;
+   fix bm_ani_frame_time;
+   uint bm_flags;
+   fix bm_birth_time;
+   float bm_grow_speed;
+   int bm_reserved;
+   ulong bm_rgb[3];
 };
 
 // any custom transform should provide screenspace sx,sy
@@ -266,6 +275,15 @@ struct st_ParticleGroup
 // also set the need_flags, and custom transforms can consult this to
 // determine exactly what they must compute, or else they should compute
 // everything
+#define BM_DISK_LIT           0x01
+#define BM_DISK_FADE_IN       0x02
+#define BM_DISK_GROW_IN       0x04
+#define BM_DISK_RANDOM_START  0x08
+#define BM_DISK_PLAY_ONCE     0x10
+#define BM_DISK_USE_RGB       0x20
+#define BM_DISK_RGB_FADE_2ND  0x40
+#define BM_DISK_RGB_FADE_3RD  0x80
+
 #define NEED_Z     1  //    p.z
 #define NEED_W     2  //  grp.w
 #define NEED_PXY   4  //    p.x, p.y

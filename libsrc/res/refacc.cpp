@@ -59,6 +59,7 @@
 #include <string.h>
 #include <io.h>
 
+#include <lg_file.h>
 #include <res.h>
 #include <res_.h>
 #include <resthred.h>
@@ -83,7 +84,6 @@ void * DoRefLock(Ref ref, BOOL fPartial = FALSE, unsigned partialIndex = 0)
    ResThreadLock();
 //  Check for valid ref
 
-#line 92
    ValidateRef(ref);
 
    DBG(DSRC_RES_ChkIdRef,
@@ -99,14 +99,9 @@ void * DoRefLock(Ref ref, BOOL fPartial = FALSE, unsigned partialIndex = 0)
 //  Load block if not in ram
 
    prd = RESDESC(id);
-   if (prd->lock >= RES_MAXLOCK)
-   {
-      ResThreadUnlock();
-      return NULL;
-   }
    prd2 = RESDESC2(id);
 
-   AssertMsg3(prd->lock < RES_MAXLOCK,
+   AssertMsg3(prd->lock < RES_MAXLOCK, 
              "Bad ref lock count (%d) for res %d (%x)\n",
              prd->lock, id, id);
 
@@ -155,13 +150,13 @@ void * DoRefLock(Ref ref, BOOL fPartial = FALSE, unsigned partialIndex = 0)
       if (!RefIndexValid(prt, index))         \
             Warning(("RefLock: reference: $%x bad, index out of range\n", ref));
    });
+
    ValidateRef(ref);
 
-   void *result = ((uchar *) prt) + (prt->offset[index]);
    ResThreadUnlock();
 
 //  Return ptr
-   return result;
+   return (((uchar *) prt) + (prt->offset[index]));
 }
 
 //  ---------------------------------------------------------
@@ -197,7 +192,6 @@ void *RefGet(Ref ref)
    ResThreadLock();
 //  Check for valid ref
 
-#line 202
    ValidateRef(ref);
 
    id = REFID(ref);
@@ -236,14 +230,14 @@ void *RefGet(Ref ref)
       if (!RefIndexValid(prt, index))         \
             Warning(("RefGet: reference: $%x bad, index out of range\n", ref));
    });
-   AssertMsg1(RefIndexValid(prt, index), "Bad index for reference 0x%x", ref);
 
-   ValidateRef(ref);
-   void *result = ((uchar *) prt) + (prt->offset[index]);
+   AssertMsg1(RefIndexValid(prt, index), "Bad index for reference 0x%x", ref);
    ResThreadUnlock();
 
+   ValidateRef(ref);
+
 //  Return ptr
-   return result;
+   return (((uchar *) prt) + (prt->offset[index]));
 }
 //  ---------------------------------------------------------
 //
@@ -290,11 +284,11 @@ RefTable *ResReadRefTable(Id id)
 
 //  Seek to data, read numrefs, allocate table, read in offsets
 
-   lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
-   read(fd, &numRefs, sizeof(RefIndex));
+   lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
+   lg_read(fd, &numRefs, sizeof(RefIndex));
    prt = (RefTable *) Malloc(REFTABLESIZE(numRefs));
    prt->numRefs = numRefs;
-   read(fd, &prt->offset[0], sizeof(long) * (numRefs + 1));
+   lg_read(fd, &prt->offset[0], sizeof(long) * (numRefs + 1));
 
    ResThreadUnlock();
    return (prt);
@@ -344,15 +338,15 @@ int ResExtractRefTable(Id id, RefTable * prt, long size)
 
 //  Seek to data, read numrefs, check table size, read in offsets
 
-   lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
-   read(fd, &prt->numRefs, sizeof(RefIndex));
+   lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
+   lg_read(fd, &prt->numRefs, sizeof(RefIndex));
    if (REFTABLESIZE(prt->numRefs) > size)
    {
       Warning(("ResExtractRefTable: ref table too large for buffer\n"));
       ResThreadUnlock();
       return (-1);
    }
-   read(fd, &prt->offset[0], sizeof(long) * (prt->numRefs + 1));
+   lg_read(fd, &prt->offset[0], sizeof(long) * (prt->numRefs + 1));
 
    ResThreadUnlock();
    return (0);
@@ -398,8 +392,8 @@ int ResNumRefs(Id id)
                return (-1);            \
          }
       });
-      lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
-      read(fd, &result, sizeof(RefIndex));
+      lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
+      lg_read(fd, &result, sizeof(RefIndex));
       ResThreadUnlock();
       return result;
    }
@@ -442,11 +436,11 @@ void *RefExtract(RefTable * prt, Ref ref, void *buff)
    else
    {
       // seek into the file and find the stuff.
-      lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
-      read(fd, &numrefs, sizeof(RefIndex));
-      lseek(fd, index * sizeof(long), SEEK_CUR);
-      read(fd, &offset, sizeof(long));
-      read(fd, &refsize, sizeof(long));
+      lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
+      lg_read(fd, &numrefs, sizeof(RefIndex));
+      lg_lseek(fd, index * sizeof(long), SEEK_CUR);
+      lg_read(fd, &offset, sizeof(long));
+      lg_read(fd, &refsize, sizeof(long));
       refsize -= offset;
 //      Warning(("Null reftable size = %d offset = %d numrefs = %d\n",refsize,offset,numrefs));
    }
@@ -471,7 +465,7 @@ void *RefExtract(RefTable * prt, Ref ref, void *buff)
 
 //  Seek to start of all data in compound resource
 
-   lseek(fd, RES_OFFSET_DESC2REAL(prd->offset) + REFTABLESIZE(numrefs),
+   lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset) + REFTABLESIZE(numrefs),
          SEEK_SET);
 
 //  If LZW, extract with skipping, else seek & read
@@ -490,8 +484,8 @@ void *RefExtract(RefTable * prt, Ref ref, void *buff)
    }
    else
    {
-      lseek(fd, offset - REFTABLESIZE(numrefs), SEEK_CUR);
-      read(fd, buff, refsize);
+      lg_lseek(fd, offset - REFTABLESIZE(numrefs), SEEK_CUR);
+      lg_read(fd, buff, refsize);
    }
    ValidateRef(ref);
 
@@ -540,11 +534,11 @@ void *RefExtractPartial(RefTable * prt, Ref ref, void *buff, long size)
    else
    {
       // seek into the file and find the stuff.
-      lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
-      read(fd, &numrefs, sizeof(RefIndex));
-      lseek(fd, index * sizeof(long), SEEK_CUR);
-      read(fd, &offset, sizeof(long));
-      read(fd, &refsize, sizeof(long));
+      lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
+      lg_read(fd, &numrefs, sizeof(RefIndex));
+      lg_lseek(fd, index * sizeof(long), SEEK_CUR);
+      lg_read(fd, &offset, sizeof(long));
+      lg_read(fd, &refsize, sizeof(long));
       refsize -= offset;
 //      Warning(("Null reftable size = %d offset = %d numrefs = %d\n",refsize,offset,numrefs));
    }
@@ -569,7 +563,7 @@ void *RefExtractPartial(RefTable * prt, Ref ref, void *buff, long size)
 
 //  Seek to start of all data in compound resource
 
-   lseek(fd, RES_OFFSET_DESC2REAL(prd->offset) + REFTABLESIZE(numrefs),
+   lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset) + REFTABLESIZE(numrefs),
          SEEK_SET);
 
 // Check size
@@ -597,8 +591,8 @@ void *RefExtractPartial(RefTable * prt, Ref ref, void *buff, long size)
    }
    else
    {
-      lseek(fd, offset - REFTABLESIZE(numrefs), SEEK_CUR);
-      read(fd, buff, size);
+      lg_lseek(fd, offset - REFTABLESIZE(numrefs), SEEK_CUR);
+      lg_read(fd, buff, size);
    }
 
    ValidateRef(ref);
@@ -640,11 +634,11 @@ int RefInject(RefTable * prt, Ref ref, void *buff)
    else
    {
       // seek into the file and find the stuff.
-      lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
-      read(fd, &numrefs, sizeof(RefIndex));
-      lseek(fd, index * sizeof(long), SEEK_CUR);
-      read(fd, &offset, sizeof(long));
-      read(fd, &refsize, sizeof(long));
+      lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset), SEEK_SET);
+      lg_read(fd, &numrefs, sizeof(RefIndex));
+      lg_lseek(fd, index * sizeof(long), SEEK_CUR);
+      lg_read(fd, &offset, sizeof(long));
+      lg_read(fd, &refsize, sizeof(long));
       refsize -= offset;
       Warning(("Null reftable size = %d offset = %d numrefs = %d\n", refsize, offset, numrefs));
    }
@@ -669,13 +663,13 @@ int RefInject(RefTable * prt, Ref ref, void *buff)
 
 //  Seek to start of all data in compound resource
 
-   lseek(fd, RES_OFFSET_DESC2REAL(prd->offset) + REFTABLESIZE(numrefs),
+   lg_lseek(fd, RES_OFFSET_DESC2REAL(prd->offset) + REFTABLESIZE(numrefs),
          SEEK_SET);
 
 
-   lseek(fd, offset - REFTABLESIZE(numrefs), SEEK_CUR);
+   lg_lseek(fd, offset - REFTABLESIZE(numrefs), SEEK_CUR);
    ResThreadUnlock();
-   return write(fd, buff, refsize);
+   return lg_write(fd, buff, refsize);
 
 }
 //  ---------------------------------------------------------

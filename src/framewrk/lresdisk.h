@@ -16,7 +16,7 @@
 
 typedef BOOL (*tNameCallback)(char *name);
 
-EXTERN void *BuildResBlock(IRes **handles, int cnt);
+EXTERN void *BuildResBlock(IRes **handles);
 EXTERN BOOL ParseResBlock(void *blk, 
                           /* OUT */ IRes **handles, 
                           tStoredResCallback storeCb,

@@ -32,11 +32,11 @@ typedef void * HANDLE;
 struct __CPPTOOLSAPI sFileFind
     {
     sFileFind();
-    HANDLE hContext;
+    intptr_t hContext;
     };
 
 inline sFileFind::sFileFind()
-    : hContext(0)
+    : hContext(-1)
     {
     }
 

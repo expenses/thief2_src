@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/rendloop.c,v 1.95 2000/02/18 17:25:53 MAT Exp $
 
 #include <lg.h>
@@ -90,6 +89,8 @@
 
 #include <dbmem.h>
 
+extern void PrecacheD3DTextures(void);
+
 int player_light;
 BOOL g_render_on_begin_frame = TRUE;
 
@@ -121,21 +122,19 @@ typedef struct _StateRecord
 //
 // @TODO: move this out to its own file.  (own client?)
 
+bool show_stats      = FALSE;
+
 #ifdef PLAYTEST
 #ifdef NEW_NETWORK_ENABLED
 INetStats *g_pNetStats = NULL;
 INetManager *g_pNetMan = NULL;
 #endif
 
-bool show_stats      = FALSE;
 bool show_full_stats = TRUE;
 bool time_stats      = FALSE;
 bool tmgr_stats      = FALSE;
 
-#define FRAMEHISTORY_COUNT (64)
-static int dtlist[FRAMEHISTORY_COUNT];
-static int dtlist_ptr=0, dtsum=0;
-int portal_info_volume = 10;
+#endif // PLAYTEST
 
 // clear bkgnd when not rendering...
 static int hack_string(char *s, int x, int y)
@@ -156,7 +155,13 @@ static int hack_string(char *s, int x, int y)
    return h;
 }
 
-static void superimpose_stats (int dt, int overhead, int blit_overhead)
+#ifdef PLAYTEST
+#define PLAYTEST_FRAMEHISTORY_COUNT (64)
+static int dtlist[PLAYTEST_FRAMEHISTORY_COUNT];
+static int dtlist_ptr=0, dtsum=0;
+int portal_info_volume = 10;
+
+static void superimpose_playtest_stats (int dt, int overhead, int blit_overhead)
 {
    char *p;                     // info string
    int x = 2;                   // location to draw
@@ -170,7 +175,7 @@ static void superimpose_stats (int dt, int overhead, int blit_overhead)
    dtsum-=dtlist[dtlist_ptr];
    dtlist[dtlist_ptr]=dt+overhead;
    dtsum+=dt+overhead;
-   dtlist_ptr=(dtlist_ptr+1)%FRAMEHISTORY_COUNT;
+   dtlist_ptr=(dtlist_ptr+1)%PLAYTEST_FRAMEHISTORY_COUNT;
 
    rate = 1000.0 / dt;
 
@@ -210,7 +215,7 @@ static void superimpose_stats (int dt, int overhead, int blit_overhead)
    if (dtsum)
    {
       sprintf (text, "actual fps: %.1f avg:%.1f",
-               1000.0 / (dt+overhead), 1000.0 / (dtsum/(float)FRAMEHISTORY_COUNT) );
+               1000.0 / (dt+overhead), 1000.0 / (dtsum/(float)PLAYTEST_FRAMEHISTORY_COUNT) );
       y += hack_string (text, x, y);
    }
 
@@ -234,7 +239,7 @@ static void do_stats(ulong time, ulong overhead, ulong blit_overhead)
    frame_time = time;
 
    if (show_stats)
-      superimpose_stats (time, overhead, blit_overhead);
+      superimpose_playtest_stats (time, overhead, blit_overhead);
    // @TODO: fix time stats
    if (tmgr_stats) {
       mono_setxy(0, 0);
@@ -254,19 +259,59 @@ static void do_stats(ulong time, ulong overhead, ulong blit_overhead)
 // Frame handler
 //
 
-#ifdef PLAYTEST
-#define FRAME_TIMINGS
-#endif
-
-#ifdef FRAME_TIMINGS
 // for measuring overhead time between frames
-static ulong start_frame_time=0, end_frame_time=0;  // when did we see the startFrame and endFrame messages
-static ulong start_rend_time=0, end_rend_time=0, end_last_rend_time=0;  // when did we start render, end render
+static __int64 start_frame_time=0, end_frame_time=0;  // when did we see the startFrame and endFrame messages
+static __int64 start_rend_time=0, end_rend_time=0, end_last_rend_time=0;  // when did we start render, end render
                                                     // and what was end render last frame
-#define FrameTimeSet(var,val) var=val
-#else
-#define FrameTimeSet(var,val)
-#endif
+#define FrameTimeSet(var) if (show_stats) var=tm_get_timer_tick_unrecorded()
+
+#define FRAMEHISTORY_COUNT (85)
+#define FRAMEHISTORY_MAX_FPS 9999
+#define TICKS_PER_SECOND 1000000.0
+static unsigned __int64 frame_history[FRAMEHISTORY_COUNT];
+static unsigned __int64 frame_history_sum;
+static int frame_history_ptr;
+
+static void superimpose_stats(unsigned __int64 dt, unsigned __int64 overhead)
+{
+   char text[256];
+   char curfile[128];
+   int x = 2;
+   int y = 2;
+   Position *player_pos;
+   ObjID player;
+
+   frame_history_sum -= frame_history[frame_history_ptr];
+   frame_history[frame_history_ptr] = dt + overhead;
+   frame_history_sum += dt + overhead;
+   frame_history_ptr = (frame_history_ptr + 1) % FRAMEHISTORY_COUNT;
+
+   guiStyleSetupFont(NULL,StyleFontNormal);
+   gr_set_fcolor(guiStyleGetColor(NULL,StyleColorFG));
+
+   if (frame_history_sum)
+   {
+      int actual_fps = min(FRAMEHISTORY_MAX_FPS,
+                           (int)(TICKS_PER_SECOND / (double)max(1, dt + overhead)));
+      int avg_fps = min(FRAMEHISTORY_MAX_FPS,
+                        (int)(TICKS_PER_SECOND / ((double)max(1, frame_history_sum) / FRAMEHISTORY_COUNT)));
+      sprintf(text, "avg fps: %03d  actual: %03d", avg_fps, actual_fps);
+      y += hack_string(text, x, y);
+   }
+
+   player = PlayerObject();
+   if (player) {
+      player_pos = ObjPosGet(player);
+      dbCurrentFile(curfile, sizeof(curfile));
+      curfile[sizeof(curfile) - 1] = '\0';
+      sprintf (text, "at %5.3g %5.3g %5.3g (%s)", player_pos->loc.vec.x,
+               player_pos->loc.vec.y, player_pos->loc.vec.z, curfile);
+      y += hack_string(text, x, y);
+   }
+
+   guiStyleCleanupFont(NULL,StyleFontNormal);
+}
+
 
 float game_zoom_factor = 1.0;
 
@@ -274,7 +319,7 @@ float game_zoom_factor = 1.0;
 int rendloop_counter=0;
 static void start_frame(void)
 {
-   FrameTimeSet(start_frame_time,tm_get_millisec_unrecorded());
+   FrameTimeSet(start_frame_time);
    porthw_start_frame(++rendloop_counter);
 }
 
@@ -282,13 +327,18 @@ extern BOOL g_lgd3d;
 extern void rendobj_finish_object_rendering(void);
 extern BOOL g_zbuffer;
 
+EXTERN int lgd3d_is_zcompare_on(void);
+
 static void Flash(float alpha, ulong flash_rgb)
 {
+   int zcompare;
+
    if (alpha <= 0.0)
       return;
 
    if (g_zbuffer) {
       lgd3d_set_zwrite(FALSE);
+      zcompare = lgd3d_is_zcompare_on();
       lgd3d_set_zcompare(FALSE);
    }
 
@@ -301,6 +351,7 @@ static void Flash(float alpha, ulong flash_rgb)
    lgd3d_enable_palette();
    if (g_zbuffer) {
       lgd3d_set_zwrite(TRUE);
+      lgd3d_set_zcompare(zcompare);
    }
    // tell r3d that we've changed driver state:
    r3d_do_setup = TRUE;
@@ -353,27 +404,43 @@ static BOOL RenderNewSky(void)
 }
 
 
+Position g_RenderCameraPos;
+
+static float fMinZFar;
+extern BOOL g_bWRRenderZComp;
+extern BOOL r3d_using_g2;
+
 void cam_render_scene(Position *pos, double zoom)
 {
    float alpha;
    uchar rgb[3];
    extern BOOL lgd3d_z_normal;
 
+   double saved_znear = znear;
+   double saved_zfar = zfar;
+
+   g_RenderCameraPos = *pos;
+
+   if (zfar < fMinZFar)
+      SetZNearFar(znear, fMinZFar);
+
    CTIMER_START(kCTimerRendTotal);
 
-   if (rendloop_clear)
-      if (g_lgd3d) {
-         if (g_zbuffer) {
-            lgd3d_set_zwrite(FALSE);
-            lgd3d_set_zcompare(FALSE);
-            lgd3d_clear(254);
-         } else {
-            lgd3d_set_zwrite(TRUE);
-            lgd3d_clear(254);
-         }
+   if (g_lgd3d) {
+      if (g_zbuffer) {
+         lgd3d_z_normal = TRUE;
+         lgd3d_set_z(1.0);
+         lgd3d_set_zwrite(TRUE);
+         lgd3d_set_zcompare(FALSE);
+         lgd3d_clear(rendloop_clear ? 254 : -1);
+         if (g_bWRRenderZComp && ((g_lgd3d && g_zbuffer) || r3d_using_g2))
+            lgd3d_set_zcompare(TRUE);
       }
       else
-         gr_clear(254);
+         lgd3d_clear(rendloop_clear ? 254 : -1);
+   }
+   else if (rendloop_clear)
+      gr_clear(254);
 
    lgd3d_z_normal = !g_zbuffer;
 
@@ -390,12 +457,10 @@ void cam_render_scene(Position *pos, double zoom)
    rendobj_init_frame();
    pSkyRenderCallback = RenderNewSky;
 
-   portal_render_scene(pos, zoom);
+   if (wr_num_cells)
+      portal_render_scene(pos, zoom);
    rendobj_finish_object_rendering();
-
-   // actually, this should come before all translucent rendering
-   if ((GetSkyMode() == kSkyModeStars) && !SkyRendererUseEnhanced())
-      starfield_endframe(pos, zoom);
+   SetZNearFar(saved_znear, saved_zfar);
 
    // check if we're under water and alpha blend the whole scene if we are
    if (g_lgd3d) {
@@ -465,7 +530,7 @@ static void do_frame(sLoopFrameInfo* info)
 
 //   mprintf("a) us %x vis %x\n",grd_canvas->bm.bits,grd_visible_canvas->bm.bits);
 
-   FrameTimeSet(start_rend_time,tm_get_millisec_unrecorded());
+   FrameTimeSet(start_rend_time);
    rendobj_seen=0;   // @TODO: should put this off somewhere safe
 
    // Update dynamic lighting
@@ -490,7 +555,7 @@ static void do_frame(sLoopFrameInfo* info)
    CameraGetLocation(cam, &pos, &ang);
    MakePositionFromVectors(&campos, &pos, &ang);
 
-   CoronaFrame(&campos);
+   CoronaFrame(cam->objid, &campos);
 
    // wsf : call Init all the time, assuming it uses internal bool to keep track.
    // This is so we can support runtime new sky option.
@@ -510,12 +575,20 @@ static void do_frame(sLoopFrameInfo* info)
       SetSkyMode(kSkyModeTextures);
    }
 
+   if (g_lgd3d)
+   {
+      lgd3d_mtl_time = GetSimTime();
+      lgd3d_mtl_frame_time = GetSimFrameTime();
+      lgd3d_start_frame(rendloop_counter);
+   }
+
    cam_render_scene(&campos,fZoom*game_zoom_factor);
 
    if (g_lgd3d) {
       CameraOverlayOnFrame();
-      if (CameraIsRemote(cam))
+      if (!CameraOverlayRenderProp(cam->objid) && CameraIsRemote(cam))
          CameraOverlayRender(FALSE);
+      lgd3d_flush_post_processing();
 
       // render objects queued last frame
       invRendFlushQueue();
@@ -530,21 +603,22 @@ static void do_frame(sLoopFrameInfo* info)
    //                      this frame from our EndLoop message last frame
    //                      (total blit time approximate)
 
-   FrameTimeSet(end_rend_time,tm_get_millisec_unrecorded());   // compute time delta
+   FrameTimeSet(end_rend_time);   // compute time delta
 }
 
 static void end_frame()
 {
-   FrameTimeSet(end_frame_time,tm_get_millisec_unrecorded());
+   FrameTimeSet(end_frame_time);
 }
 
 EXTERN void set_mm_sort(BOOL sort);
 EXTERN ulong g_MeshRenderFlags;
+EXTERN BOOL g_bIndexedMMRender;
 
 static void set_pipelines()
 {
    set_mm_sort(!g_lgd3d || !g_zbuffer);
-   if (g_lgd3d)
+   if (g_lgd3d && !g_bIndexedMMRender)
       g_MeshRenderFlags |= MMF_INDEXED;
    else
       g_MeshRenderFlags &= ~MMF_INDEXED;
@@ -554,12 +628,15 @@ static void setup_from_config_vars()
 {
    if (!config_get_int("fogging", &portal_fog_on))
       portal_fog_on = 0;
+   portal_fog_config_on = portal_fog_on;
 }
 
 
 ////////////////////////////////////////
 // Database message handler
 //
+
+extern void SubtitlesClear(void);
 
 static void db_message(DispatchData* msg)
 {
@@ -571,6 +648,9 @@ static void db_message(DispatchData* msg)
          WeatherReset();
          ClearTextureArchetypeMapping();
          MeshTexReset();
+         memset(detail_attach_objs, 0, sizeof(detail_attach_objs));
+         memset(detail_decal_objs, 0, sizeof(detail_decal_objs));
+         SubtitlesClear();
          break;
 
       case kDatabasePostLoad:
@@ -585,13 +665,14 @@ static void db_message(DispatchData* msg)
          break;
 
       case kDatabaseSave:
-         if (msg->subtype & kObjPartConcrete)
+         if (msg->subtype & kDBMap)
             WeatherSave(data.save);
          break;
 
       case kDatabaseLoad:
-         if (msg->subtype & kObjPartConcrete)
+         if (msg->subtype & kDBMap)
             WeatherLoad(data.load);
+         DetailAttachRebuildBitsets();
          break;
    }
 }
@@ -645,25 +726,24 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
          starfield_enter_mode();
          set_pipelines();
          setup_from_config_vars();
+         if (g_lgd3d && config_is_nonzero("precache_d3d_textures"))
+            PrecacheD3DTextures();
          break;
 
       case kMsgNormalFrame:
          if (SimStateCheckFlags(kSimRender))
          {
 
-            if (g_lgd3d && !g_render_on_begin_frame)
-               do_frame(info.frame);
-
             ScrnLockDrawCanvas();
 
             if (!g_lgd3d)
                do_frame(info.frame);
-#ifdef FRAME_TIMINGS
-            do_stats(end_rend_time-start_rend_time,
-                     start_rend_time-end_last_rend_time,
-                     start_frame_time-end_frame_time);     // draw stats
-            end_last_rend_time = end_rend_time;
-#endif
+            if (show_stats)
+            {
+               superimpose_stats(end_rend_time-start_rend_time,
+                                 start_rend_time-end_last_rend_time);
+               end_last_rend_time = end_rend_time;
+            }
             ScreenOverlaysUpdate();
             ScrnUnlockDrawCanvas();
          }
@@ -671,9 +751,8 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
 
       case kMsgBeginFrame:
          start_frame();
-         if (g_lgd3d && g_render_on_begin_frame)
-            if (SimStateCheckFlags(kSimRender))
-               do_frame(info.frame);
+         if (g_lgd3d && SimStateCheckFlags(kSimRender))
+            do_frame(info.frame);
          // this has to come before sim and after render
          reset_dynamic_lighting();
          break;

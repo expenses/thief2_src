@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 //////////
 //
 // $Header: r:/t2repos/thief2/src/framewrk/lresdisk.c,v 1.17 1998/11/06 01:47:34 dc Exp $
@@ -261,8 +260,9 @@ void ResDetokenize(tok_name *tok_name,
 //
 // Make a block of memory that represents the given resources.
 //
-void *BuildResBlock(IRes **handles, int cnt)
+void *BuildResBlock(IRes **handles)
 {
+   int cnt = texmem_cur_max;
    // The actual strings represented by the tokens; the token is the
    // index of the string in the array.
    tokarray tok_strs;
@@ -276,6 +276,8 @@ void *BuildResBlock(IRes **handles, int cnt)
 
    // Temporary buffer, for building the names in:
    names = (tok_name *) Malloc(sizeof(tok_name) * cnt);
+   if (names)
+      memset(names, 0, sizeof(tok_name) * cnt);
 
    for (i = 0;
         i < cnt;
@@ -347,6 +349,11 @@ BOOL ParseResBlock(void *blk, IRes **handles, tStoredResCallback storeCb, tNameC
    {
       cur_name = get_data_ptr(blk, tok_cnt, i);
       ResDetokenize(cur_name, built_name, *tok_strs, tok_cnt);
+      if (strcmp(built_name, "null") == 0)
+      {
+         handles[i]=NULL;
+         continue;
+      }
       if (nameCb)
          if (!(*nameCb)(built_name))
          {

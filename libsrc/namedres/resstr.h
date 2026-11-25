@@ -46,6 +46,7 @@ public:
 	cStringResource(IStore* pStore,
 		const char* pName,
 		IResType* pType);
+	~cStringResource();
 
 	void* STDMETHODCALLTYPE LoadData(ulong* pSize,
 		ulong* pTimestamp,

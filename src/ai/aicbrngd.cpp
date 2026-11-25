@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aicbrngd.cpp,v 1.57 2000/02/28 11:31:21 toml Exp $
 //
@@ -61,6 +60,7 @@
 #include <aicbrmpr.h>
 
 // Must be last header
+#include <objremap.h>
 #include <dbmem.h>
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -247,6 +247,8 @@ STDMETHODIMP_(BOOL) cAIRangedSubcombat::Load(ITagFile * pTagFile)
          m_TacticalUpdateTimer.Load(pTagFile);
          AITagMove(pTagFile, &m_CurMarkerPt);
          AITagMove(pTagFile, &m_CurDestPt);
+         m_CurMarkerPt = ObjRemapOnLoad(m_CurMarkerPt);
+         m_CurDestPt = ObjRemapOnLoad(m_CurDestPt);
          AITagMove(pTagFile, &m_MoveStatus);
          AITagMove(pTagFile, &m_DestinationScore);
          AITagMove(pTagFile, &m_CurDestScore);

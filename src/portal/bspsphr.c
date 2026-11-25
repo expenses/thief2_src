@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/portal/bspsphr.c,v 1.8 2000/02/19 12:32:40 toml Exp $
 
 /* ----- /-/-/-/-/-/-/-/-/ <<< (((((( /\ )))))) >>> \-\-\-\-\-\-\-\-\ ----- *\
@@ -49,6 +48,7 @@ int portal_cells_intersecting_sphere(Location *loc, float radius,
    mxs_vector *normal;
    int stack_pos;
    int cell_id;
+   short home_cell;
    mxs_real dist;
    float minus_radius = -radius;
    mxs_vector center = loc->vec;
@@ -75,7 +75,8 @@ int portal_cells_intersecting_sphere(Location *loc, float radius,
 
    // It's a lot quicker if our sphere is entirely within our initial
    // cell.
-   cell = WR_CELL(loc->cell);
+   home_cell = loc->cell;
+   cell = WR_CELL(home_cell);
    plane = cell->plane_list;
    end_plane = plane + cell->num_planes;
 
@@ -92,11 +93,13 @@ int portal_cells_intersecting_sphere(Location *loc, float radius,
       plane++;
    }
 
-   *output_list = loc->cell;
+   *output_list = home_cell;
    return 1;
 
 more_than_one_cell:
 
+   *output_list = home_cell;
+   num_cells = 1;
    stack_pos = 0;
    stack[0] = g_wrBspTree;
 
@@ -120,7 +123,8 @@ more_than_one_cell:
                return num_cells;
             }
 
-            output_list[num_cells++] = cell_id;
+            if (home_cell != cell_id)
+               output_list[num_cells++] = cell_id;
          }
 
       } else {

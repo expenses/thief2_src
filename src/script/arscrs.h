@@ -66,6 +66,61 @@ DECLARE_SCRIPT_SERVICE(ActReact, 0xF4)
 
 };
 
+DECLARE_SCRIPT_SERVICE(ActReactT1, 0xF4)
+{
+
+   //
+   // Invoke an Act/React reaction 
+   // 
+   STDMETHOD(React)(reaction_kind what, 
+                    real stim_intensity, 
+                    object target = 0, 
+                    object agent = 0, 
+                    const cMultiParm& parm1 = 0, 
+                    const cMultiParm& parm2 = 0, 
+                    const cMultiParm& parm3 = 0, 
+                    const cMultiParm& parm4 = 0, 
+                    const cMultiParm& parm5 = 0, 
+                    const cMultiParm& parm6 = 0, 
+                    const cMultiParm& parm7 = 0, 
+                    const cMultiParm& parm8 = 0) PURE; 
+
+   //
+   // Stimulate an object directly. 
+   //
+   STDMETHOD(Stimulate)(object who, stimulus_kind what, real how_much) PURE; 
+
+   //
+   // Reaction name accessors
+   //
+   STDMETHOD_(integer,GetReactionNamed)(const char* name) PURE; 
+   STDMETHOD_(string,GetReactionName)(long id) PURE;                  
+
+   //
+   // Inform act/react that you are interested in stimulus messages
+   //
+   STDMETHOD(SubscribeToStimulus)(object obj, stimulus_kind what) PURE;
+   STDMETHOD(UnsubscribeToStimulus)(object obj, stimulus_kind what) PURE; 
+
+   // 
+   // Manage "Contacts" between objects.  The "Script" propagator will 
+   // propagate stimuli between objects that are in contact.  Note
+   // that contact is uni-directional. 
+
+   // Begin a contact
+   STDMETHOD(BeginContact)(object source, object sensor) PURE; 
+   // End a contact
+   STDMETHOD(EndContact)(object source, object sensor) PURE; 
+
+   // Begin a contact, ending any others with this sensor
+   STDMETHOD(SetSingleSensorContact)(object source, object sensor) PURE; 
+
+   
+
+
+
+};
+
 #ifdef SCRIPT
 
 inline reaction_kind::reaction_kind(const char* name)

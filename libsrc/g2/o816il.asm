@@ -39,17 +39,11 @@ dx_frac         equ     G2S_POLY_PARAMS_LEFT_DX_FRAC
 x_right         equ     G2S_POLY_PARAMS_RIGHT_X
 dx_right        equ     G2S_POLY_PARAMS_RIGHT_DX
 
-extrn _g2d_ppp:dword
-
 _TEXT segment
 
-_FUNCDEF_ASM opaque_8to16_raster
+_FUNCDEF opaque_8to16_raster, 2
         push    ebp
-        mov     ebp, _g2d_ppp
-        push    edx
-        push    eax
-        mov     edx, [ebp]
-        nop
+        mov     ebp, eax
 
         push    edi
         push    esi
@@ -175,8 +169,6 @@ skip_pixel_loop:
         pop     esi
         pop     edi
 
-        pop     eax
-        pop     edx
         pop     ebp
         ret
 

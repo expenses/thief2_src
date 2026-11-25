@@ -69,3 +69,21 @@ void flat16_solid_upix16 (int c16, int x, int y)
    *p = (ushort )grd_gc.fill_parm;
 }
 #pragma on (unreferenced)
+
+void flat16_norm_upix32(int c, int x, int y)
+{
+   ushort *p;
+   ushort c16 = GR_8888_TO_565((uint)c);
+   p = (ushort *)(grd_bm.bits + grd_bm.row*y + 2*x);
+   *p = c16;
+}
+
+void flat16_clut_upix32(int c, int x, int y)
+{
+   ushort *p;
+   ushort *clut16;
+   ushort c16 = GR_8888_TO_565((uint)c);
+   clut16 = (ushort *)(grd_gc.fill_parm);
+   p = (ushort *)(grd_bm.bits + grd_bm.row*y + 2*x);
+   *p = clut16[256+(c16>>8)] + clut16[c16&255];
+}

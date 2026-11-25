@@ -29,6 +29,7 @@
 #include <wdispgdi.h>
 #include <wdispdd.h>
 
+#include <hashfunc.h>
 #include <dev2d.h>
 
 #ifdef DEBUG_SETMODE
@@ -159,7 +160,7 @@ cWinDisplayDevice::cWinDisplayDevice(IUnknown * pOuterUnknown,
 
     if (m_DisplayDeviceKind == kDispDefault)
     {
-        unsigned desiredShellKind = GetPrivateProfileInt("WinShell", "ShellKind", 100, "lg.ini");
+        unsigned desiredShellKind = GetPrivateProfileInt("WinShell", "ShellKind", 100, ".\\lg.ini");
 
         enum eLegacyKinds
         {
@@ -190,9 +191,7 @@ cWinDisplayDevice::~cWinDisplayDevice()
 {
     DebugMsg("cWinDisplayDevice::~cWinDisplayDevice()");
     if (m_pDisplayProvider)
-    {
-        Close();
-    }
+        CloseProvider();
 }
 
 ///////////////////////////////////////
@@ -231,7 +230,13 @@ STDMETHODIMP_(void) cWinDisplayDevice::SetKind2(eDisplayDeviceKind newKind, int 
 {
     cAutoDisplayMutex mutex(this);
 
-    AssertMsg(!m_pDisplayProvider, "Must Close() (i.e., gr_close()) before SetKind()");
+    if (m_pDisplayProvider)
+    {
+        if (m_DisplayDeviceKind != newKind
+            || (m_pDDrawGuid != pDDrawGuid
+                && (!m_pDDrawGuid || !pDDrawGuid || !cHashFunctions::IsEqual(m_pDDrawGuid, pDDrawGuid))))
+            CloseProvider();
+    }
 
     m_DisplayDeviceKind = newKind;
     m_pDDrawGuid = pDDrawGuid;
@@ -269,15 +274,16 @@ STDMETHODIMP cWinDisplayDevice::Open(sGrModeCap * pModeCap, int fFlags)
     m_pModeInfo = pModeCap;
     InvalidateBasePointers();
 
+    if (m_pDisplayProvider && m_DisplayDeviceKind == kDispDebug)
+        CloseProvider();
+
     if (!m_pDisplayProvider)
     {
-#ifndef SHIP
         if ((m_DisplayDeviceKind == kDispFullScreen)||
             (m_fOptions & kDispStrictMonitors))
             m_flags |= kStrictMonitors;
         else
             m_flags &= ~kStrictMonitors;
-#endif
         m_pDisplayProvider = CreateProvider(m_DisplayDeviceKind, this);
     }
 
@@ -290,18 +296,29 @@ STDMETHODIMP cWinDisplayDevice::Open(sGrModeCap * pModeCap, int fFlags)
 // Close the device
 //
 
+extern "C" int g_nForceDisplayClose;
+int g_nForceDisplayClose;
+
 STDMETHODIMP cWinDisplayDevice::Close()
 {
+    if (!g_nForceDisplayClose && m_pDisplayProvider && m_pDisplayProvider->DoIsPersistentMode())
+        return (m_pDisplayProvider->DoClose()) ? S_OK : E_FAIL;
+
     AssertMsg(m_pDisplayProvider, "Bad call to cWinDisplayDevice: no display provider");
     AssertMsg(!IsLocked(), "Cannot close locked display device!\n(Also verify mouse cursor has been turned off before closing device)");
 
+    return CloseProvider();
+}
+
+HRESULT cWinDisplayDevice::CloseProvider()
+{
     cWinDisplayProvider * pDisplayProvider = m_pDisplayProvider;
 
     m_pDisplayProvider = NULL;
     m_pDisplayModeOperations = NULL; // @Note (toml 05-16-96): m_pDisplayProvider is responsible for cleaning up mode operations
 
     HRESULT result = (pDisplayProvider->DoClose()) ? S_OK : E_FAIL;
-    
+
     delete pDisplayProvider;
 
     return result;
@@ -358,10 +375,13 @@ STDMETHODIMP cWinDisplayDevice::SetMode(eGrDispMode dispMode, int flags)
         result = E_FAIL;
     }
 
-    m_flags &= ~kSettingMode;
-    // Reset any monitored pointers
-    Lock();
-    Unlock();
+    if (m_pDisplayModeOperations)
+    {
+        m_flags &= ~kSettingMode;
+        // Reset any monitored pointers
+        Lock();
+        Unlock();
+    }
 
     RestoreLock(iPreviousLock);
 
@@ -579,7 +599,17 @@ STDMETHODIMP_(void) cWinDisplayDevice::FlushRect(int x0, int y0, int x1, int y1)
 // in an invalid pointer, for instance)
 //
 
-STDMETHODIMP_(BOOL) cWinDisplayDevice::SetMonitor(tGrDispBits ** ppDispBits, eDisplayDeviceMonitorFlag action)
+static inline BOOL PtrInVideoBuffer(const tGrDispBits * p, const tGrDispBits * base, unsigned size, const uint8 * bogus)
+{
+    if ((const uint8 *) base != bogus)
+        return p >= base && (const uint8 *) p < (const uint8 *) base + size;
+    const uint8 * end = bogus + size;
+    if (end >= bogus)
+        return (const uint8 *) p >= bogus && (const uint8 *) p < end;
+    return (const uint8 *) p >= bogus || (const uint8 *) p < end;
+}
+
+STDMETHODIMP_(BOOL) cWinDisplayDevice::SetMonitor(tGrDispBits ** ppDispBits, ushort * pRowBytes, eDisplayDeviceMonitorFlag action)
 {
     cAutoDisplayMutex mutex(this);
 
@@ -604,10 +634,10 @@ STDMETHODIMP_(BOOL) cWinDisplayDevice::SetMonitor(tGrDispBits ** ppDispBits, eDi
     const tGrDispBits * const pDispBits = *ppDispBits;
     const unsigned uVideoBufferSize = (m_pModeInfo->rowBytes * m_pModeInfo->h);
 
-    if (pDispBits >= m_pModeInfo->vbase && pDispBits < (uint8*) m_pModeInfo->vbase + uVideoBufferSize)
+    if (m_pModeInfo->vbase && PtrInVideoBuffer(pDispBits, m_pModeInfo->vbase, uVideoBufferSize, (const uint8 *) kPrimaryBogusBase))
         pPtrMonitor = &m_PrimarySurfaceRelocationSet;
 
-    else if (m_pModeInfo->vbase2 && pDispBits >= m_pModeInfo->vbase2 && pDispBits < (uint8*) m_pModeInfo->vbase2 + uVideoBufferSize)
+    else if (m_pModeInfo->vbase2 && PtrInVideoBuffer(pDispBits, m_pModeInfo->vbase2, uVideoBufferSize, (const uint8 *) kSecondaryBogusBase))
         pPtrMonitor = &m_SecondarySurfaceRelocationSet;
 
     else
@@ -618,7 +648,7 @@ STDMETHODIMP_(BOOL) cWinDisplayDevice::SetMonitor(tGrDispBits ** ppDispBits, eDi
         switch (action)
         {
             case kGrDispPtrMonitorOn:
-                pPtrMonitor->Insert(ppDispBits);
+                pPtrMonitor->Insert(ppDispBits, pRowBytes);
                 break;
 
             case kGrDispPtrMonitorOff:
@@ -667,8 +697,9 @@ STDMETHODIMP cWinDisplayDevice::GetRenderTargets(sGrRenderTargets *)
 void cWinDisplayDevice::Sync2DPointers()
 {
     BEGIN_DEBUG_MSG_EX(PTRMONITOR, "cWinDispDevice::Sync2DPointers()");
-    m_PrimarySurfaceRelocationSet.SetBaseAddress(m_pModeInfo->vbase);
-    m_SecondarySurfaceRelocationSet.SetBaseAddress(m_pModeInfo->vbase2);
+    m_PrimarySurfaceRelocationSet.SetBaseAddress(m_pModeInfo->vbase, m_pModeInfo->rowBytes);
+    m_SecondarySurfaceRelocationSet.SetBaseAddress(m_pModeInfo->vbase2, m_pModeInfo->rowBytes);
+    grd_screen_row = m_pModeInfo->rowBytes;
     END_DEBUG;
 }
 
@@ -739,16 +770,16 @@ STDMETHODIMP_(int) cWinDisplayDevice::IsLocked()
 
 STDMETHODIMP_(BOOL) cWinDisplayDevice::SetGamma(double gamma)
 {
-    if (m_pDisplayModeOperations)
-        return m_pDisplayModeOperations->DoSetGamma(gamma);
-    return FALSE;
+    if (!m_pDisplayModeOperations)
+        return FALSE;
+    return m_pDisplayModeOperations->DoSetGamma(gamma);
 }
 
 STDMETHODIMP_(BOOL) cWinDisplayDevice::SetFlip(BOOL bFlip)
 {
-    if (m_pDisplayModeOperations)
-        return m_pDisplayModeOperations->DoSetFlip(bFlip);
-    return FALSE;
+    if (!m_pDisplayModeOperations)
+        return FALSE;
+    return m_pDisplayModeOperations->DoSetFlip(bFlip);
 }
 
 ///////////////////////////////////////
@@ -830,7 +861,7 @@ void cWinDisplayDevice::DoCursorBltFromGDIScreen(sGrBitmap * pDestBitmap, int x,
 
     // Now bit from the GDI bitmap to the LG bitmap
     grs_bitmap grBitmap;
-    grs_canvas grCanvas;
+    grs_canvas grCanvas = { 0 };
 
     gr_init_bitmap(&grBitmap, (uchar *)m_CursorScratch.bitmap.bmBits, (m_pDisplayModeOperations->GetModeInfoEx().depth == 8) ? BMT_FLAT8 : BMT_FLAT16, 0, pDestBitmap->w, pDestBitmap->h);
     gr_make_canvas(pDestBitmap, &grCanvas);
@@ -875,7 +906,7 @@ void cWinDisplayDevice::DoCursorBltToGDIScreen(sGrBitmap * pSourceBitmap, int x,
 
     // Now bit from the LG bitmap to the GDI bitmap
     grs_bitmap grBitmap;
-    grs_canvas grCanvas;
+    grs_canvas grCanvas = { 0 };
 
     GetObject(m_CursorScratch.hBitmap, sizeof(BITMAP), &m_CursorScratch.bitmap);
     gr_init_bitmap(&grBitmap, (uchar *)m_CursorScratch.bitmap.bmBits, (m_pDisplayModeOperations->GetModeInfoEx().depth == 8) ? BMT_FLAT8 : BMT_FLAT16, 0, pSourceBitmap->w, pSourceBitmap->h);
@@ -927,8 +958,12 @@ STDMETHODIMP_(void) cWinDisplayDevice::cIWinDisplayDeviceProxy::GetWidthHeight(u
     }
     else
     {
-        *pWidth = GetSystemMetrics(SM_CXSCREEN);
-        *pHeight = GetSystemMetrics(SM_CYSCREEN);
+        *pWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        *pHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (!*pWidth)
+            *pWidth = GetSystemMetrics(SM_CXSCREEN);
+        if (!*pHeight)
+            *pHeight = GetSystemMetrics(SM_CYSCREEN);
     }
 }
 

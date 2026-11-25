@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 
 // $Header: r:/t2repos/thief2/libsrc/gadget/drawelem.c,v 1.16 1998/07/20 22:45:43 mahk Exp $
 
@@ -30,10 +29,6 @@ static guiStyle* draw_style = NULL;
 
 void LGadSetDefaultFont(IDataSource* pFont)
 {
-    if (lgad_default_font)
-        (*lgad_default_font->lpVtbl->Release)(lgad_default_font);
-    if (pFont)
-        (*pFont->lpVtbl->AddRef)(pFont);
     lgad_default_font = pFont;
 }
 
@@ -376,11 +371,11 @@ void ElementDrawBitmap(DrawElement *d, DrawElemState state, short x, short y, sh
 
       case DRAWTYPE_RESOFFSET:
          {
-            int limit = (int)d->draw_data2;
+            int limit;
+            draw_res = (IRes*)d->draw_data;
+            limit = (int)d->draw_data2;
             if (limit == 0 || state < limit)
-               draw_res = ((IRes**)d->draw_data)[state];
-            else
-               draw_res = NULL;
+               draw_res = ((IRes**)draw_res)[state];
          }
          goto common_ref;
       case DRAWTYPE_VARRES:
@@ -464,6 +459,7 @@ ElemDrawFunc elem_draw_funcs[] =
 #define TREK_BR   7
 
 #define NUM_TREK_BM  (TREK_BR+1)
+#define TREK_INT_LAST 2
 
 /* Actually draws a given DrawElement, assuming that the right canvas is already set, to fill the coordinates
 passed it.  This is the function that actually has all the gruesome knowledge of how to carry out the core
@@ -557,7 +553,7 @@ void ElementSize(DrawElement *d, short *px, short *py)
       *px = 0; *py = 0;
    }
    // factor in wacky borders and internal elements
-   ElementExtrasSize(d,&iw,&ih);
+   ElementOffsetAlternate(d,&iw,&ih);
    *px += iw;
    *py += ih;
 }
@@ -610,8 +606,8 @@ void ElementOffsetAlternate(DrawElement *d, short *pw, short *ph)
    {
       case DRAWFLAG_BORDER_BEVEL:
       case DRAWFLAG_BORDER_OUTLINE:
-         *pw += 1;
-         *ph += 1;
+         *pw += 2;
+         *ph += 2;
          break;
       case DRAWFLAG_BORDER_BITMAP:
          {
@@ -620,7 +616,8 @@ void ElementOffsetAlternate(DrawElement *d, short *pw, short *ph)
 
             for (i=0; i < NUM_TREK_BM; i++)
                trek_bms[i] = UtilLockBitmapRef(MKREF(lgad_btype_ids[which_btype],i));
-            *pw = *pw + trek_bms[TREK_R]->w;
+            *pw += trek_bms[TREK_L]->w + trek_bms[TREK_R]->w;
+            *ph += max(max(trek_bms[TREK_UL]->h,trek_bms[TREK_U]->h),trek_bms[TREK_UR]->h);
             *ph = *ph + max(max(trek_bms[TREK_BL]->h,trek_bms[TREK_B]->h),trek_bms[TREK_BR]->h);
 
             // unlock all those refs
@@ -633,7 +630,22 @@ void ElementOffsetAlternate(DrawElement *d, short *pw, short *ph)
          break;
    }
 
-   // thus far, no internal elements affect the alternative offset.
+   switch((d->draw_flags & DRAWFLAG_INTERNAL_BITS) >> DRAWFLAG_INTERNAL_SHIFT)
+   {
+      case DRAWFLAG_INT_TREK:
+         {
+            grs_bitmap *int_bms[TREK_INT_LAST+1];
+
+            for (i=0; i <= TREK_INT_LAST; i++)
+               int_bms[i] = UtilLockBitmapRef(MKREF(lgad_internal_id,i));
+            *pw += int_bms[2]->w;
+            *ph += max(int_bms[0]->h,int_bms[1]->h);
+
+            for (i=0; i <= TREK_INT_LAST; i++)
+               RefUnlock(MKREF(lgad_internal_id,i));
+         }
+         break;
+   }
 }
 
 #pragma on(unreferenced)

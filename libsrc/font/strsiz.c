@@ -32,6 +32,8 @@ int gr_font_string_width (grs_font *f, char *s)
          w_lin = 0;
          continue;
       }
+      if ((ushort)c < (ushort)f->min || (ushort)c > (ushort)f->max)
+         continue;
       offset = offset_tab[c-f->min];
       w_lin += offset_tab[c-f->min+1]-offset;
    }
@@ -43,7 +45,7 @@ int gr_font_string_width (grs_font *f, char *s)
    terminated strings.
 */
 
-short gr_font_string_height (grs_font *f, char *s)
+int gr_font_string_height (grs_font *f, char *s)
 {
    short h;                   /* height */
    char c;                    /* current character */
@@ -80,6 +82,8 @@ void gr_font_string_size (grs_font *f, char *s, short *w, short *h)
          h_str += f->h;
          continue;
       }
+      if ((ushort)c < (ushort)f->min || (ushort)c > (ushort)f->max)
+         continue;
       offset = offset_tab[c-f->min];
       w_lin += offset_tab[c-f->min+1]-offset;
    }

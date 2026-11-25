@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phprop.cpp,v 1.72 2000/03/07 19:56:19 toml Exp $
 //
@@ -42,6 +41,7 @@
 #include <objnotif.h>
 
 #include <phprop.h>
+#include <phutils.h>
 
 #include <mprintf.h>
 
@@ -262,13 +262,11 @@ STDMETHODIMP cPhysAttrOps::Read(sDatum* pdat, IDataOpsFile* file, int version)
    file->Read(&pAttrProp->rot_axes, sizeof(int));
    file->Read(&pAttrProp->rest_axes, sizeof(int));
    file->Read(&pAttrProp->climbable_sides, sizeof(int));
-   file->Read(&pAttrProp->edge_trigger, sizeof(BOOL));
+   file->Read(&pAttrProp->flags, sizeof(BOOL));
    if (version >= 1001)
      file->Read(&pAttrProp->pore_size, sizeof(mxs_real));
    else
      pAttrProp->pore_size = 0.0;
-
-   pAttrProp->edge_trigger = !!(pAttrProp->edge_trigger);
 
    return S_OK;
 }
@@ -282,6 +280,17 @@ public:
    cPhysAttrProperty(const sPropertyDesc* desc) : cBasePhysAttrProperty(desc) {};
 
    STANDARD_DESCRIBE_TYPE(cPhysAttrProp);
+
+   virtual void OnListenMsg(ePropertyListenMsg type, ObjID obj, uPropListenerValue val)
+   {
+      if ((type & (kListenPropModify | kListenPropSet | kListenPropLoad)) && val.ptrval)
+      {
+         cPhysAttrProp *pAttr = (cPhysAttrProp *)val.ptrval;
+         if (pAttr->mass <= 0)
+            pAttr->mass = 0.0001f;
+      }
+      cBasePhysAttrProperty::OnListenMsg(type, obj, val);
+   }
 
 protected:
    virtual void CreateEditor()
@@ -947,6 +956,8 @@ void UpdatePhysProperty(ObjID objID, int type)
       pAttrProp->base_friction = pModel->GetBaseFriction();
 
       pAttrProp->cog_offset = pModel->GetCOGOffset();
+      pAttrProp->platform_friction = pModel->IsPlatformFriction();
+      pAttrProp->push_vator_attachments = pModel->IsPushVatorAttachments();
 
       switch (pModel->GetType(0))
       {
@@ -1103,6 +1114,8 @@ void UpdatePhysModel(ObjID objID, int type)
       pModel->SetBaseFriction(pAttrProp->base_friction);
 
       pModel->SetCOGOffset(pAttrProp->cog_offset);
+      pModel->SetPlatformFriction(pAttrProp->platform_friction);
+      pModel->SetPushVatorAttachments(pAttrProp->push_vator_attachments);
 
       switch (pModel->GetType(0))
       {
@@ -1160,7 +1173,7 @@ void UpdatePhysModel(ObjID objID, int type)
       else
          pCtrl->StopControlVelocity();
 
-      if (pControlProp->control_prop_types & kCPT_RotVelocity)
+      if ((pControlProp->control_prop_types & kCPT_RotVelocity) && !IsZeroVector(pControlProp->rot_vel))
          pCtrl->SetControlRotationalVelocity(pControlProp->rot_vel);
       else
          pCtrl->StopControlRotationalVelocity();

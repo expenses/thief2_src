@@ -12,11 +12,12 @@
 
 // return free diskspace on root path pointer to by str;
 // if str is NULL uses root of current directory.
-// if free space > MAX_INT, returns MAX_INT.  (2G)
-// if windows call GetDiskFreeSpace fails, returns -1
-EXTERN int compute_free_diskspace(char *str);
+// if windows call GetDiskFreeSpaceEx fails, returns -1
+EXTERN unsigned __int64 compute_free_diskspace(char *str);
 
 // checks drive str (using above) messages with windows dialog if under minMB
 EXTERN BOOL CheckForDiskspaceAndMessage(char *str, int minMB);
+
+EXTERN BOOL CheckForWriteAccessAndMessage(void);
 
 #endif  // __DISKFREE_H

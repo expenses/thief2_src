@@ -335,7 +335,7 @@ errtype uiUpdateScreenSize(Point size)
    return(OK);
 }
 
-errtype ui_shutdown_cursors(void)
+__declspec(noinline) errtype ui_shutdown_cursors(void)
 {
    errtype err;
    Spew(DSRC_UI_Cursors,("ui_shutdown_cursors()\n"));
@@ -343,6 +343,13 @@ errtype ui_shutdown_cursors(void)
 
    Free(HideRect);
    err = mouse_unset_callback(uiCursorCallbackId);
+   if (gInitedCursor)
+   {
+      gr_close_canvas(&DefaultCursorCanvas);
+      gInitedCursor = FALSE;
+   }
+   SecondCursorCanvas = NULL;
+   CursorCanvas = &DefaultCursorCanvas;
    return err;
 }
 

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/mnumprop.cpp,v 1.15 1999/05/19 16:12:10 mahk Exp $
 
 //
@@ -76,7 +75,8 @@ public:
 
             IterStart(&iter); 
             while (IterNextValue(&iter,&obj,&idx))
-               objmodelDecRef(idx); 
+               if (idx != -1)
+                  objmodelDecRef(idx); 
             IterStop(&iter); 
          }
          
@@ -388,7 +388,7 @@ void ObjLoadModel(ObjID obj)
    Label* mname;
    if (Name->GetSimple(donor,&mname))
    {
-      int idx = objmodelLoadModel(mname->text);
+      int idx = mname->text[0] ? objmodelLoadModel(mname->text) : -1;
       Assert_(modelnumberprop);
       // clear out old model number
       int oldidx = -1;

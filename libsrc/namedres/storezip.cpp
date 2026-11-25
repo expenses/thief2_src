@@ -64,8 +64,6 @@ cZipSubstorage::cZipSubstorage(IStore* pParent, const char* pRawName)
 	: m_pFilePath(NULL),
 	m_pName(NULL),
 	m_pParent(NULL),
-	m_pSubstorageTable(NULL),
-	m_pStreamTable(NULL),
 	m_pStoreManager(NULL),
 	m_fFlags(0)
 {
@@ -73,9 +71,9 @@ cZipSubstorage::cZipSubstorage(IStore* pParent, const char* pRawName)
 	{
 		char* pName;
 		GetNormalizedPath(pRawName, &pName);
-		m_pName = (char*)Malloc(strlen(pName) + 1);
+		m_pName = (char*)operator new(strlen(pName) + 1);
 		strcpy(m_pName, pName);
-		Free(pName);
+		operator delete(pName);
 	}
 	m_pSubstorageTable = new cStorageHashByName();
 	m_pStreamTable = new cStreamHashByName();
@@ -89,7 +87,7 @@ cZipSubstorage::~cZipSubstorage()
 {
 	if (m_pName)
 	{
-		Free(m_pName);
+		operator delete(m_pName);
 		m_pName = NULL;
 	}
 
@@ -100,10 +98,8 @@ cZipSubstorage::~cZipSubstorage()
 	}
 
 	if (m_pParent)
-	{
 		m_pParent->Release();
-		m_pParent = NULL;
-	}
+	m_pParent = NULL;
 
 	if (m_pSubstorageTable)
 	{
@@ -127,10 +123,8 @@ cZipSubstorage::~cZipSubstorage()
 	}
 
 	if (m_pStoreManager)
-	{
 		m_pStoreManager->Release();
-		m_pStoreManager = NULL;
-	}
+	m_pStoreManager = NULL;
 }
 
 const char* cZipSubstorage::GetName()
@@ -178,8 +172,7 @@ int cZipSubstorage::EnumerateLevelHelper(const char* pSubpath, IStore* pSubstore
 int EnumerateLevelCallback(IStore* pSubstore, const char* pSubpath, void* pClientData)
 {
 	sEnumLevelEnvelope* envelope = ((sEnumLevelEnvelope*)(pClientData));
-	cZipSubstorage* pStore = envelope->pStore;
-	return pStore->EnumerateLevelHelper(pSubpath, pSubstore, envelope->pCallback, envelope->bAbsolute, envelope->pRealClientData);
+	return envelope->pStore->EnumerateLevelHelper(pSubpath, pSubstore, envelope->pCallback, envelope->bAbsolute, envelope->pRealClientData);
 }
 
 ///////////////////////////////////////
@@ -222,10 +215,9 @@ void cZipSubstorage::EnumerateLevel(tStoreLevelEnumCallback callback, BOOL bAbso
 
 int cZipSubstorage::EnumerateStreamsHelper(const char* pSubpath, IStore* pSubstore, tStoreLevelEnumCallback callback, BOOL bAbsolute, void* pClientData)
 {
-	cStr name;
-
 	cFilePath topPath(pSubstore->GetName() );
 	cFileSpec fileSpec(topPath,pSubpath );
+	cStr name;
 
 	if (bAbsolute)
 		fileSpec.GetNameString(name, *m_pFilePath);
@@ -240,8 +232,7 @@ int cZipSubstorage::EnumerateStreamsHelper(const char* pSubpath, IStore* pSubsto
 int EnumerateStreamsCallback(IStore* pSubstore, const char* pSubpath, void* pClientData)
 {
 	sEnumLevelEnvelope* envelope = ((sEnumLevelEnvelope*)(pClientData));
-	cZipSubstorage* pStore = envelope->pStore;
-	return pStore->EnumerateStreamsHelper(pSubpath, pSubstore, envelope->pCallback, envelope->bAbsolute, envelope->pRealClientData);
+	return envelope->pStore->EnumerateStreamsHelper(pSubpath, pSubstore, envelope->pCallback, envelope->bAbsolute, envelope->pRealClientData);
 }
 
 ///////////////////////////////////////
@@ -304,7 +295,7 @@ BOOL cZipSubstorage::Exists()
 
 IStore* cZipSubstorage::GetSubstorage(const char* pSubPath, BOOL bCreate)
 {
-	if (!pSubPath || !strlen(pSubPath))
+	if (!pSubPath || !*pSubPath)
 		return NULL;
 
 	char topPathLevel[32];
@@ -352,7 +343,7 @@ IStore* cZipSubstorage::GetSubstorage(const char* pSubPath, BOOL bCreate)
 		}
 	}
 
-	if (!strlen(pathRest))
+	if (!pathRest || !*pathRest)
 		return pSubstorage;
 
 	IStore* pResult = pSubstorage->GetSubstorage(pathRest, bCreate);
@@ -407,13 +398,11 @@ cZipSubstorage* cZipSubstorage::MakeSubstorage(const char* pSubPath)
 		m_pSubstorageTable->Insert(pNamedStorage);
 	}
 
-	if (!strlen(pathRest))
-	{
-		pSubstorage->AddRef();
-		return pSubstorage;
-	}
+	if (pathRest && *pathRest)
+		return pSubstorage->MakeSubstorage(pathRest);
 
-	return pSubstorage->MakeSubstorage(pathRest);
+	pSubstorage->AddRef();
+	return pSubstorage;
 }
 
 ///////////////////////////////////////
@@ -434,7 +423,7 @@ BOOL cZipSubstorage::StreamExists(const char* pName)
 #line 552
 	AssertMsg(pName, "cZipSubstorage::StreamExists -- null name!");
 
-	if (m_pStreamTable->Search(pName)) return TRUE; return FALSE;
+	return m_pStreamTable->Search(pName) != NULL;
 }
 
 ///////////////////////////////////////
@@ -467,23 +456,24 @@ IStoreStream* cZipSubstorage::OpenStream(const char* pName, uint)
 
 	IStoreStream* pStream = new cZipStream(this, m_pZipStorage, (cNamedZipStream*)(pStreamEntry)); // TODO
 	pStream->SetName(pName);
-	if (!pStream->Open())
-	{ pStream->Release(); return NULL; }
+	if (pStream->Open())
+		return pStream;
 
-	return pStream;
+	pStream->Release();
+	return NULL;
 }
 
 ///////////////////////////////////////
 
 void* cZipSubstorage::BeginContents(const char* pPattern, uint fFlags)
 {
-	sZipState* pState = ((sZipState*)(Malloc(sizeof(sZipState))));
+	sZipState* pState = ((sZipState*)(operator new(sizeof(sZipState))));
 	pState->bStart = TRUE;
 	pState->fFlags = fFlags;
 
 	if (pPattern)
 	{
-		pState->pPattern = static_cast<char*>(Malloc(strlen(pPattern) + 1));
+		pState->pPattern = static_cast<char*>(operator new(strlen(pPattern) + 1));
 		strcpy(pState->pPattern, pPattern);
 	}
 	else
@@ -547,9 +537,9 @@ void cZipSubstorage::EndContents(void* pUntypedCookie)
 {
 	sZipState* pCookie = (sZipState*)(pUntypedCookie);
 	if (pCookie->pPattern)
-		Free(pCookie->pPattern);
+		operator delete(pCookie->pPattern);
 
-	Free(pCookie);
+	operator delete(pCookie);
 }
 
 ///////////////////////////////////////
@@ -577,7 +567,7 @@ void cZipSubstorage::GetCanonPath(char** ppCanonPath)
 	}
 	else
 	{
-		*ppCanonPath = static_cast<char*>(Malloc(1));
+		*ppCanonPath = static_cast<char*>(operator new(1));
 		**ppCanonPath = '\0';
 	}
 }
@@ -740,18 +730,18 @@ cZipStorage::cZipStorage(IStore* pParent, IStoreStream* pZipStream, const char* 
 	m_pZipStream->Read(sizeof(sDirEndRecord), ((char*)(&EndRecord)));
 	m_pZipStream->SetPos(EndRecord.DirOffset);
 
-	for (int nRecordsLeft = EndRecord.NumEntries; nRecordsLeft; --nRecordsLeft)
+	for (uint nRecord = 0; nRecord < EndRecord.NumEntries; nRecord++)
 	{
 		sDirFileRecord dirRecord;
 		m_pZipStream->Read(sizeof(sDirFileRecord), ((char*)(&dirRecord)));
 #line 950
 		AssertMsg(dirRecord.Signature == 0x02014b50, "Zip directory record with bad signature!"); // Central directory file header signature
 
-		char* pFilename = static_cast<char*>(Malloc(dirRecord.FilenameLen + 1));
+		char* pFilename = static_cast<char*>(operator new(dirRecord.FilenameLen + 1));
 		m_pZipStream->Read(dirRecord.FilenameLen, pFilename);
 		pFilename[dirRecord.FilenameLen] = '\0';
 
-		m_pZipStream->SetPos(dirRecord.ExtraLen + dirRecord.CommentLen + m_pZipStream->GetPos());
+		m_pZipStream->SetPos(m_pZipStream->GetPos() + dirRecord.ExtraLen + dirRecord.CommentLen);
 
 		if (dirRecord.ExternalAttributes & 0x10)
 		{
@@ -781,7 +771,7 @@ cZipStorage::cZipStorage(IStore* pParent, IStoreStream* pZipStream, const char* 
 		}
 
 
-		Free(pFilename);
+		operator delete(pFilename);
 	}
 }
 
@@ -790,8 +780,7 @@ cZipStorage::cZipStorage(IStore* pParent, IStoreStream* pZipStream, const char* 
 cZipStorage::~cZipStorage()
 {
 	m_pZipStream->Close();
-	m_pZipStream->Release();
-	m_pZipStream = NULL;
+	SafeRelease(m_pZipStream);
 }
 
 // static_assert(sizeof(sLocalFileHeader) == 30)

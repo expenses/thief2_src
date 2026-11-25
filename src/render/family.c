@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/family.c,v 1.68 2000/02/14 20:35:19 bfarquha Exp $
 // hack for family loading/palette switch until real dataflow
 
@@ -67,18 +66,18 @@ static char *_fam_dir_names[2][2]=
 // utility functions
 
 // remap a single cell texture through the swap table
-static BOOL cell_tx_id_remap(uchar *cur_val, int *tex_swap, int cnt)
+static BOOL cell_tx_id_remap(ushort *cur_val, int *tex_swap, int cnt)
 {
    int val=(int)*cur_val;
    int newval=0;
+   if ((val>=WATERIN_IDX)&&(val<=255))      // hateful initial check to save sky_tex
+      return FALSE;                         // "special"'s just stay themselves
    if ((val>=0)&&(val<cnt))                 // protect against mahks broken cosmic ray level
       newval=tex_swap[val];
-   else if ((val>=WATERIN_IDX)&&(val<=255)) // hateful initial check to save sky_tex
-      return FALSE;                         // "special"'s just stay themselves
    if (newval==-1) newval=0;
    if (newval!=val)
    {
-      *cur_val=(uchar)newval;
+      *cur_val=(ushort)newval;
       return TRUE;
    }
    return FALSE;
@@ -122,7 +121,19 @@ extern bool level_valid;
 // actually go create the disk writeable block
 void *familyDiskTexBlockBuild(void)
 {
-   return BuildResBlock(texmem_hnd, texmem_cur_max);
+   void *block;
+   IRes *saved[TEXMEM_EXT_FIRST_IDX - WATERIN_IDX + 1];
+   int cnt = texmem_cur_max;
+
+   if (cnt > WATERIN_IDX)
+   {
+      memcpy(saved, &texmem_hnd[WATERIN_IDX], sizeof(saved));
+      memset(&texmem_hnd[WATERIN_IDX], 0, sizeof(saved));
+      block = BuildResBlock(texmem_hnd);
+      memcpy(&texmem_hnd[WATERIN_IDX], saved, sizeof(saved));
+      return block;
+   }
+   return BuildResBlock(texmem_hnd);
 }
 
 // for water hack hell - return FALSE to say "skip this!!"
@@ -177,12 +188,35 @@ BOOL fam_name_cb(char* name)
 static BOOL no_remap_on_load = FALSE;
 
 // messy integrated load for use with lresdisk block swizzle stuff
+void fam_get_res_path(IRes *pRes, char *buf)
+{
+   char *pPath, *p, *p2;
+   int len;
+
+   IRes_GetCanonPathName(pRes, &pPath);
+   p = strrchr(pPath, '\\');
+   p2 = strrchr(p ? p : pPath, '/');
+   if (p2 > p)
+      p = p2;
+   if (p)
+   {
+      len = p - pPath;
+      if (len >= 24)
+         len = 23;
+      memcpy(buf, pPath, len);
+      buf[len] = '\0';
+   }
+   else
+      buf[0] = '\0';
+   Free(pPath);
+}
+
 BOOL familyDiskTexBlockLoad(void *mem)
 {
    IRes *handles[TEXMEM_MAX];
    BOOL rv, old_find_align=texmem_find_align;
 
-   if (TEXMEM_MAX<=ResBlockHndCnt(mem))
+   if (TEXMEM_MAX<ResBlockHndCnt(mem))
       return FALSE;
 
    if (no_remap_on_load)
@@ -372,7 +406,14 @@ BOOL family_add(char *str)
    char buf[256];
 
    if (our_rec==NULL)
+   {
       our_rec=_fam_get_free_record();
+      if (our_rec==NULL)
+      {
+         mprintf("ERROR: can't add more families (max %d)\n",MAX_FAMILIES);
+         return FALSE;
+      }
+   }
    else  // look, we are replacing and old record
    {     // so save off old data on texture usage and set up
       mem=familyDiskTexBlockBuild();
@@ -409,6 +450,18 @@ BOOL family_load_water(char *water_prefix)
 {
    char buf[256], *base=get_water_base();
    BOOL rv=TRUE;
+   int hnd;
+
+   if (!water_prefix || !*water_prefix)
+      return FALSE;
+   strcpy(buf,water_prefix); strcat(buf,"in");
+   hnd = texmemGetSinglebyName(base,buf);
+   if (hnd != TEXMEM_NO_HND && hnd != WATERIN_IDX)
+      return FALSE;
+   strcpy(buf,water_prefix); strcat(buf,"out");
+   hnd = texmemGetSinglebyName(base,buf);
+   if (hnd != TEXMEM_NO_HND && hnd != WATEROUT_IDX)
+      return FALSE;
 
    texmemSetPalette(base,"full");
    strcpy(buf,water_prefix); strcat(buf,"in");
@@ -487,7 +540,7 @@ static void reload_single_water(int i)
       }
 
       // reload the texture
-      if (i>BACKHACK_IDX)      // try to get the sky correct, hate hate
+      if (i>BACKHACK_IDX && i<=TEXMEM_EXT_FIRST_IDX)      // try to get the sky correct, hate hate
          _get_sky_palette(path,_fam_sky_name);
       else
          texmemSetPalette(path,"full");
@@ -502,7 +555,7 @@ void family_reload_water(void)
 {
    BOOL hw = (GetGameScreenMode()->flags & kScrnMode3dDriver) != 0;
    int new_type = hw ? kDirHW : kDirSW;
-   int i;
+   int i, n;
 
    portal_cleanup_water_hack();
 
@@ -511,12 +564,18 @@ void family_reload_water(void)
       return ;
    cur_render_type = new_type;
 
-   for (i = 0; i < texmemGetMax(); i++)
+   n = texmemGetMax();
+   if (n > WATERIN_IDX)
+      n = WATERIN_IDX;
+   for (i = 0; i < n; i++)
+      reload_single_water(i);
+   n = texmemGetMax();
+   for (i = TEXMEM_EXT_FIRST_IDX+1; i < n; i++)
       reload_single_water(i);
 
    reload_single_water(WATERIN_IDX);
    reload_single_water(WATEROUT_IDX);
-   for (i = BACKHACK_IDX+1; i < 256; i++)
+   for (i = BACKHACK_IDX+1; i <= TEXMEM_EXT_FIRST_IDX; i++)
       reload_single_water(i);
 }
 

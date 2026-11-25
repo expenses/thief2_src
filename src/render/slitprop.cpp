@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/slitprop.cpp,v 1.15 1999/03/04 17:30:37 XEMU Exp $
 
 #include <propert_.h>
@@ -43,9 +42,20 @@ static sPropertyDesc selflitprop_desc  =
    { "Renderer", "Dynamic Light" }, 
 };
 
+static IFloatProperty* g_pSelfLitRadProp = NULL;
+
+static sPropertyDesc selflitradprop_desc  = 
+{
+   "SelfLitRad",
+   kPropertyNoInherit|kPropertyInstantiate,
+   NULL, 0, 0, 
+   { "Renderer", "Dynamic Light Radius" }, 
+};
+
 void SelfLitPropInit(void)
 {
    gSelfLitProp = CreateIntProperty(&selflitprop_desc, kPropertyImplDense);
+   g_pSelfLitRadProp = CreateFloatProperty(&selflitradprop_desc, kPropertyImplDense);
 }
 
 
@@ -102,7 +112,14 @@ void SelfLitUpdateAll(void)
             portal_set_normalized_color(r,g,b);
          }
 #endif
-         add_dynamic_light(&pos->loc, light, g_lgd3d ? 10.0 : 4.0);
+         float radius;
+         if (!g_pSelfLitRadProp || !g_pSelfLitRadProp->Get(obj, &radius))
+            radius = 10.0;
+         else if (radius < 4.0f)
+            radius = 4.0f;
+         else if (radius > 30.0)
+            radius = 30.0;
+         add_dynamic_light(&pos->loc, light, radius);
       }
    prop->IterStop(&iter); 
 }

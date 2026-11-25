@@ -21,6 +21,7 @@
 #include <grd.h>
 extern void (*flat16_upix8_func[])();
 extern void (*flat16_upix16_func[])();
+extern void (*flat16_upix32_func[])();
 
 int flat16_ugpix8(int x, int y)
 {
@@ -53,6 +54,11 @@ gdupix_func *flat16_upix8_expose(int c, int x, int y)
 gdupix_func *flat16_upix16_expose(int c, int x, int y)
 {
    return (gdupix_func *)flat16_upix16_func[grd_gc.fill_type];
+}
+
+gdupix_func *flat16_upix32_expose(int c, int x, int y)
+{
+   return (gdupix_func *)flat16_upix32_func[grd_gc.fill_type];
 }
 #pragma on(unreferenced)
 

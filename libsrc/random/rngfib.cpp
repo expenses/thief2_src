@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include <lgassert.h>
+#include <lg.h>
 
 static const int CongruentialMagic = 23479589;
 
@@ -23,7 +24,7 @@ RNGFibonacci::~RNGFibonacci() { }
 void* RNGFibonacci::GetState(long* sz)
 {
     *sz = sizeof(State);
-    State* state = new State();
+    State* state = (State*)Malloc(sizeof(State));
 
     state->Seed1 = 21796;
     state->Seed2 = m_pSeed1 - m_seeds;
@@ -42,7 +43,7 @@ void RNGFibonacci::SetState(void* rawState)
     m_pSeed1 = m_seeds + state->Seed2;
     m_pSeed2 = m_pSeed1 + 31;
 
-    if (m_pSeed2 - m_seeds > 55)
+    if (m_pSeed2 >= m_seeds + 55)
         m_pSeed2 -= 55;
 
     memcpy(m_seeds, state->Seeds, sizeof(m_seeds));

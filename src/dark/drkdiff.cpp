@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkdiff.cpp,v 1.10 2000/02/19 12:27:14 toml Exp $
 #include <drkdiff.h>
 #include <questprp.h>
@@ -20,6 +19,14 @@
 #include <doorphys.h>
 #include <drkgoalt.h>
 #include <config.h>
+#include <propert_.h>
+#include <dataops_.h>
+#include <prophash.h>
+#include <propface.h>
+#include <sdesbase.h>
+#include <sdesc.h>
+#include <propknow.h>
+#include <string.h>
 
 #include <command.h>
 #include <memall.h>
@@ -75,6 +82,144 @@ static void do_destroy()
 // "permit" property 
 // just like destroy, but is only destroyed at non-matching difficulty levels
 //
+
+////////////////////////////////////////////////////////////
+// REMOVE PROPERTIES BY DIFFICULTY
+//
+
+struct sDiffRemoveProp
+{
+   ulong questVals;
+   ulong altQuestVals;
+   char props[32];
+};
+
+#undef  INTERFACE
+#define INTERFACE IDiffRemovePropProperty
+
+DECLARE_PROPERTY_INTERFACE(IDiffRemovePropProperty)
+{
+   DECLARE_UNKNOWN_PURE();
+   DECLARE_PROPERTY_PURE();
+   DECLARE_PROPERTY_ACCESSORS(sDiffRemoveProp *);
+};
+
+static sPropertyDesc diff_remove_desc =
+{
+   "DiffRemoveProp",
+   kPropertyNoInherit|kPropertyInstantiate,
+   NULL, 0, 0,
+   {
+      "Difficulty",
+      "Remove Properties",
+   }
+};
+
+static char *diff_qvar_bit_names[] =
+{
+   "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+};
+
+static sFieldDesc diff_remove_fields[] =
+{
+   { "quest var values", kFieldTypeBits, FieldLocation(sDiffRemoveProp, questVals), kFieldFlagNone, 0, 10, 10, diff_qvar_bit_names },
+   { "alt quest var values", kFieldTypeBits, FieldLocation(sDiffRemoveProp, altQuestVals), kFieldFlagNone, 0, 10, 10, diff_qvar_bit_names },
+   { "Properties", kFieldTypeString, FieldLocation(sDiffRemoveProp, props) },
+};
+
+static sStructDesc diff_remove_sdesc = StructDescBuild(sDiffRemoveProp, kStructFlagNone, diff_remove_fields);
+
+class cRemovePropPropOps : public cClassDataOps<sDiffRemoveProp>
+{
+};
+
+class cRemovePropPropStore : public cHashPropertyStore<cRemovePropPropOps>
+{
+};
+
+typedef cSpecificProperty<IDiffRemovePropProperty, &IID_IDiffRemovePropProperty, sDiffRemoveProp *, cRemovePropPropStore> cBaseRemovePropProperty;
+
+class cRemovePropPropProperty : public cBaseRemovePropProperty
+{
+public:
+   cRemovePropPropProperty(const sPropertyDesc *desc)
+      : cBaseRemovePropProperty(desc)
+   {
+   }
+
+   STANDARD_DESCRIBE_TYPE(cRemovePropPropProperty);
+
+protected:
+   void CreateEditor()
+   {
+      AutoAppIPtr_(StructDescTools, pTools);
+      pTools->Register(&diff_remove_sdesc);
+      cPropertyBase::CreateEditor(this);
+   }
+};
+
+static IDiffRemovePropProperty* gpDiffRemoveProp = NULL;
+
+static void DiffRemovePropInit()
+{
+   AutoAppIPtr_(StructDescTools, pTools);
+   pTools->Register(&diff_remove_sdesc);
+   gpDiffRemoveProp = new cRemovePropPropProperty(&diff_remove_desc);
+}
+
+static void do_remove_props()
+{
+   AutoAppIPtr(QuestData);
+   int diff = pQuestData->Get(DIFF_QVAR);
+   ulong mask = 1 << diff;
+   sPropertyObjIter iter;
+   ObjID obj;
+
+   gpDiffRemoveProp->IterStart(&iter);
+   while (gpDiffRemoveProp->IterNext(&iter, &obj))
+   {
+      sDiffRemoveProp *pProp;
+      if (obj <= 0)
+         continue;
+      gpDiffRemoveProp->Get(obj, &pProp);
+      if (!((pProp->questVals | pProp->altQuestVals) & mask) || !pProp->props[0])
+         continue;
+
+      const char *pNext = pProp->props;
+      while (pNext && *pNext)
+      {
+         char name[32];
+         const char *pName = pNext;
+         const char *pComma = strchr(pNext, ',');
+         if (pComma)
+         {
+            memcpy(name, pNext, pComma - pNext);
+            name[pComma - pNext] = '\0';
+            pName = name;
+            pNext = pComma + 1;
+         }
+         else
+            pNext = NULL;
+
+         if (*pName == '!')
+         {
+            pName++;
+            if (!*pName)
+               continue;
+            if (!(pProp->altQuestVals & mask))
+               continue;
+         }
+         else if (!(pProp->questVals & mask))
+            continue;
+
+         IPropertyManager *pPropMan = cPropertyManagerKnower::GetManager();
+         IProperty *pProperty = !pPropMan ? NULL : pPropMan->GetPropertyNamed(pName);
+         pProperty->Release();
+         pProperty->Delete(obj);
+      }
+   }
+   gpDiffRemoveProp->IterStop(&iter);
+}
 
 static sPropertyDesc permit_desc = 
 {
@@ -318,6 +463,7 @@ void DarkDifficultyInit()
 {
    init_commands(); 
    gpDestroyProp = CreateQuestVarProperty(DIFF_QVAR,&destroy_desc,kPropertyImplLlist); 
+   DiffRemovePropInit();
    gpPermitProp = CreateQuestVarProperty(DIFF_QVAR,&permit_desc,kPropertyImplLlist); 
    gpLockProp = CreateQuestVarProperty(DIFF_QVAR,&lock_desc,kPropertyImplLlist); 
    gpCloseDoorProp = CreateQuestVarProperty(DIFF_QVAR,&close_door_desc,kPropertyImplLlist); 
@@ -331,6 +477,7 @@ void DarkDifficultyTerm()
 {
    SafeRelease(gpScriptProp); 
    SafeRelease(gpDestroyProp); 
+   SafeRelease(gpDiffRemoveProp); 
    SafeRelease(gpPermitProp); 
    SafeRelease(gpLockProp); 
    SafeRelease(gpTurnonProp); 
@@ -347,6 +494,7 @@ void DarkPrepLevelForDifficulty()
    do_turnon(); 
    do_script(); 
    do_objectives(); 
+   do_remove_props();
 }
 
 BOOL DarkDifficultyIsAllowed(ObjID obj, int diff)

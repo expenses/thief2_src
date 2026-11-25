@@ -22,6 +22,7 @@
 
 #include <hashset.h>
 #include <hshsttem.h>
+#include <pool.h>
 
 #include <arqapi.h>
 
@@ -76,7 +77,7 @@ public:
 
     ///////////////////////////////////
 
-private:
+public:
 
     struct sResRequest;
     class cResControlTable : public cPtrHashSet<sResRequest*>
@@ -93,6 +94,9 @@ private:
 
     struct sResRequest
     {
+        DECLARE_POOL();
+    public:
+
         enum eRequestKind
         {
             kLock,
@@ -103,28 +107,24 @@ private:
         ///////////////////////////////
 
         sResRequest(cResControlTable& owningControlTable,
-            cResourceTypeData* id, IRes* pRes, int priority,
+            IRes* pRes, int priority,
             eRequestKind kind, void* pBuf, int bufSize)
             :
             pControl(NULL),
-            id(id),
             pResource(pRes),
             priority(priority),
             kind(kind),
             pBuf(pBuf),
             bufSize(bufSize),
             nRequests(0),
-            m_OwningControlTable(owningControlTable),
-            satisfyingPreload(0)
+            m_OwningControlTable(owningControlTable)
         {
-            pResource->AddRef();
             m_OwningControlTable.Insert(this);
         }
 
         ~sResRequest()
         {
             Verify(m_OwningControlTable.Remove(this));
-            pResource->Release();
             if (pControl)
                 pControl->Release();
             memset(this, 0xfe, sizeof(sResRequest));
@@ -133,7 +133,6 @@ private:
         ///////////////////////////////
 
         IAsyncReadControl* pControl;
-        cResourceTypeData* id;
         IRes* pResource;
         int                 priority;
         eRequestKind        kind;
@@ -142,9 +141,9 @@ private:
         uint                nRequests;
 
         cResControlTable& m_OwningControlTable;
-
-        BOOL                satisfyingPreload;
     };
+
+private:
 
     ///////////////////////////////////
 
@@ -159,12 +158,15 @@ private:
 
 ///////////////////////////////////////////////////////////////////////////////
 
+IMPLEMENT_POOL(cResARQFulfiller::sResRequest);
+
 static cResARQFulfiller g_ResARQFulfiller;
 static cResMan* g_pResMan;
+static int g_nSatisfyingPreloads;
 
 ///////////////////////////////////////
 
-inline BOOL cResARQFulfiller::Lock(IRes* pRes, int priority)
+__declspec(noinline) BOOL cResARQFulfiller::Lock(IRes* pRes, int priority)
 {
     return QueueRequest(pRes, priority, sResRequest::kLock);
 }
@@ -273,7 +275,7 @@ cResARQFulfiller::cResARQFulfiller()
 
 tHashSetKey cResARQFulfiller::cResControlTable::GetKey(tHashSetNode node) const
 {
-    return (tHashSetKey)(((sResRequest*)(node))->id);
+    return (tHashSetKey)(((sResRequest*)(node))->pResource);
 }
 
 cResARQFulfiller::~cResARQFulfiller()
@@ -285,7 +287,7 @@ cResARQFulfiller::~cResARQFulfiller()
 void cResARQFulfiller::Init()
 {
     #ifdef _WIN32
-    if (GetPrivateProfileInt("Res", "ARQ", TRUE, "lg.ini"))
+    if (GetPrivateProfileInt("Res", "ARQ", TRUE, ".\\lg.ini"))
     #endif
         m_pAsyncReadQueue = AppGetObj(IAsyncReadQueue);
 }
@@ -294,8 +296,8 @@ void cResARQFulfiller::Init()
 
 BOOL cResARQFulfiller::IsFulfilled(IRes* pRes)
 {
+    sResRequest* pResRequest = m_Controls.Search(pRes);
     cResourceTypeData* pResourceTypeData = g_pResMan->GetResourceTypeData(pRes);
-    sResRequest* pResRequest = m_Controls.Search(pResourceTypeData);
 
 #line 176
     AssertMsg1(pResRequest, "Resource 0x%x was never queued", pResourceTypeData);
@@ -316,8 +318,8 @@ HRESULT cResARQFulfiller::Kill(IRes* pRes)
 {
     ResThreadLock();
 
+    sResRequest* pResRequest = m_Controls.Search(pRes);
     cResourceTypeData* pResourceTypeData = g_pResMan->GetResourceTypeData(pRes);
-    sResRequest* pResRequest = m_Controls.Search(pResourceTypeData);
 
     if (pResRequest)
     {
@@ -352,47 +354,11 @@ HRESULT cResARQFulfiller::Kill(IRes* pRes)
 HRESULT cResARQFulfiller::GetResult(IRes* pRes, void ** ppResult)
 {
     ResThreadLock();
-    cResourceTypeData* pResourceTypeData = g_pResMan->GetResourceTypeData(pRes);
-    sResRequest* pResRequest = m_Controls.Search(pResourceTypeData);
+    sResRequest* pResRequest = m_Controls.Search(pRes);
 
     if (pResRequest)
     {
-        HRESULT retVal;
-
-        // If we're actually operating asynchronously...
-        if (IsAsynchronous())
-        {
-            // ... get the result
-            sARQResult result;
-
-            ResThreadUnlock();
-
-            // Synchronously ensure it's been loaded
-            pResRequest->pControl->Fulfill();
-
-            // Retrieve it
-
-
-
-            retVal = pResRequest->pControl->GetResult(&result);
-
-            ResThreadLock();
-
-            // If we had multiple requests for a lock, up the lock count as
-            // the ARQ will no-op fulfill requests on already fulfilled items
-            if (pResRequest->nRequests > 1 &&
-                pResRequest->kind == sResRequest::kLock) // @Note (toml 04-08-97): this should be cleaned up
-            {
-                g_pResMan->LockResource(pRes);
-            }
-
-            *ppResult = result.buffer;
-        }
-        else
-        {
-            // Else synchronously satisfy the request
-            retVal = SatisfyRequest(pResRequest, ppResult);
-        }
+        HRESULT retVal = SatisfyRequest(pResRequest, ppResult);
 
 #line 266
         AssertMsg(pResRequest->nRequests, "Expected request count to be non-zero");
@@ -420,7 +386,7 @@ void cResARQFulfiller::ClearPreload(cResourceTypeData* pId)
     {
         sResRequest* pResRequest = m_Controls.Search(pId);
 
-        if (pResRequest && pResRequest->kind == sResRequest::kPreload && !pResRequest->satisfyingPreload)
+        if (pResRequest && pResRequest->kind == sResRequest::kPreload && !g_nSatisfyingPreloads)
             Kill(pResRequest->pResource);
     }
 }
@@ -435,7 +401,7 @@ STDMETHODIMP cResARQFulfiller::DoFulfill(const sARQRequest * pRequest, sARQResul
 
 
 
-    AssertMsg(m_Controls.Search(pResRequest->id), "Fuck!");
+    AssertMsg(m_Controls.Search(pResRequest->pResource), "Fuck!");
 
     pResult->flags       = 0;
     pResult->streamIndex = 0;
@@ -454,15 +420,15 @@ STDMETHODIMP cResARQFulfiller::DoFulfill(const sARQRequest * pRequest, sARQResul
 
 ///////////////////////////////////////
 
-BOOL cResARQFulfiller::QueueRequest(IRes* pRes, int priority,
+__forceinline BOOL cResARQFulfiller::QueueRequest(IRes* pRes, int priority,
                                     sResRequest::eRequestKind kind,
                                     void * pBuf, long bufSize)
 {
 // @TBD (toml 09-12-96): on lock, if resource is already in memory, could we just to another
 // lock here & circumvent the ARQ? hmm...
     cAutoResThreadLock lock;
+    sResRequest* pResRequest = m_Controls.Search(pRes);
     cResourceTypeData* pResourceTypeData = g_pResMan->GetResourceTypeData(pRes);
-    sResRequest* pResRequest = m_Controls.Search(pResourceTypeData);
 
     // If we have a request for this Id already...
     if (pResRequest)
@@ -541,23 +507,23 @@ BOOL cResARQFulfiller::QueueRequest(IRes* pRes, int priority,
 
     // Reaching here, we have a fresh request to handle...
     AssertMsg(!pResRequest, "Expected request to be new");
-    pResRequest = new sResRequest( m_Controls, pResourceTypeData, pRes, priority, kind, pBuf, bufSize );
-
-    sARQRequest request =
-    {
-        this,                                // Fulfiller
-        0,                                   // Queue
-        priority,                            // Priority
-        {
-            (DWORD) pResRequest,             // Custom data
-            0, 0, 0
-        },
-        "Resource"                           // Trace name
-    };
+    pResRequest = new sResRequest( m_Controls, pRes, priority, kind, pBuf, bufSize );
 
     // If we're actually operating asynchronously...
     if (IsAsynchronous())
     {
+        sARQRequest request =
+        {
+            this,                                // Fulfiller
+            0,                                   // Queue
+            priority,                            // Priority
+            {
+                (DWORD) pResRequest,             // Custom data
+                0, 0, 0
+            },
+            "Resource"                           // Trace name
+        };
+
         if (m_pAsyncReadQueue->QueueRequest(&request, &pResRequest->pControl) != S_OK)
         {
             delete pResRequest;
@@ -586,18 +552,20 @@ HRESULT cResARQFulfiller::SatisfyRequest(sResRequest * pResRequest, void ** ppRe
     {
         case sResRequest::kLock:
             AssertMsg(ppResult, "Must have a destination for ResLock()");
-            pResult = g_pResMan->LockResource(pResRequest->pResource);
+            pResult = pResRequest->pResource->Lock();
             break;
 
         case sResRequest::kExtract:
-            pResult = g_pResMan->ExtractResource(pResRequest->pResource, pResRequest->pBuf);
+            pResult = pResRequest->pResource->Extract(pResRequest->pBuf);
             break;
 
         case sResRequest::kPreload:
         {
-            pResRequest->satisfyingPreload = true;
-            pResult = pResRequest->pResource->PreLoad();
-            pResRequest->satisfyingPreload = false;
+            IRes * pRes = pResRequest->pResource;
+            ++g_nSatisfyingPreloads;
+            pResult = pRes->Lock();
+            pRes->Unlock();
+            --g_nSatisfyingPreloads;
             break;
         }
 

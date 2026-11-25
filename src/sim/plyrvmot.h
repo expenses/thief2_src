@@ -26,5 +26,6 @@ typedef void (*PlayerArmFilterFunc)(mxs_vector *loc, mxs_matrix *orient);
 
 EXTERN void SetPlayerArmFilter(PlayerArmFilterFunc filterFunc);
 EXTERN void ClearPlayerArmFilter();
+EXTERN PlayerArmFilterFunc GetPlayerArmFilter();
 
 #endif

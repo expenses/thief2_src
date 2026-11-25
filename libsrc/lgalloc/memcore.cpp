@@ -21,6 +21,7 @@
 #include <primallc.h>
 #include <stdalloc.h>
 #include <nullallc.h>
+#include <crtalloc.h>
 
 #include <coremutx.h>
 
@@ -101,7 +102,7 @@ static const BOOL g_fUseMultiPool =
         "Allocator",
         "MultiPool",
         TRUE,
-        "lg.ini");
+        ".\\lg.ini");
 #else
     TRUE;
 #endif
@@ -141,7 +142,7 @@ public:
         CoreMutexInit();
         IAllocator * pNext = NULL;
 
-        if (GetPrivateProfileInt("Allocator", "UseExternal", FALSE, "lg.ini"))
+        if (GetPrivateProfileInt("Allocator", "UseExternal", FALSE, ".\\lg.ini"))
         {
             // First, load the primal allocator from lgalloc.dll...
 
@@ -188,13 +189,13 @@ public:
 
         ///////////////////////////////
 
-        if (GetPrivateProfileInt("Allocator", "Heap", TRUE, "lg.ini"))
+        if (GetPrivateProfileInt("Allocator", "Heap", TRUE, ".\\lg.ini"))
         {
             m_Heap.SetNext(pNext);
             pNext = &m_Heap;
         }
 
-        if (GetPrivateProfileInt("Allocator", "MultiPool", TRUE, "lg.ini"))
+        if (GetPrivateProfileInt("Allocator", "MultiPool", TRUE, ".\\lg.ini"))
         {
             m_MultiPool.SetNext(pNext);
             m_MultiPool.Init();
@@ -202,14 +203,14 @@ public:
         }
 
 #ifndef SHIP
-        if (GetPrivateProfileInt("Allocator", "Timings", FALSE, "lg.ini"))
+        if (GetPrivateProfileInt("Allocator", "Timings", FALSE, ".\\lg.ini"))
         {
             m_MemAllocTimer.SetNext(pNext);
             pNext = g_pMemAllocTimer = &m_MemAllocTimer;
         }
 
         BOOL fDebugAlloc;
-        fDebugAlloc = GetPrivateProfileInt("Allocator", "Debug", 2, "lg.ini");
+        fDebugAlloc = GetPrivateProfileInt("Allocator", "Debug", 2, ".\\lg.ini");
 
         if (fDebugAlloc == 2)
         {
@@ -222,7 +223,7 @@ public:
 
         if (fDebugAlloc)
         {
-            g_bAllocDumpLeaks = GetPrivateProfileInt("Allocator", "DumpUnfreed", FALSE, "lg.ini");
+            g_bAllocDumpLeaks = GetPrivateProfileInt("Allocator", "DumpUnfreed", FALSE, ".\\lg.ini");
             m_HeapDebug.SetNext(pNext);
             pNext = g_pHeapDebug = &m_HeapDebug;
         }
@@ -341,28 +342,56 @@ ulong LGAPI AllocSetAllocCap(ulong cap)
 
 ///////////////////////////////////////
 
+STDMETHODIMP_(void *) cCrtAlloc::Alloc(ULONG cb)
+{
+    return malloc(cb);
+}
+
+STDMETHODIMP_(void *) cCrtAlloc::Realloc(void * pv, ULONG cb)
+{
+    return realloc(pv, cb);
+}
+
+STDMETHODIMP_(void) cCrtAlloc::Free(void * pv)
+{
+    free(pv);
+}
+
+STDMETHODIMP_(ULONG) cCrtAlloc::GetSize(void * pv)
+{
+    return pv ? _msize(pv) : 0;
+}
+
+STDMETHODIMP_(void) cCrtAlloc::HeapMinimize()
+{
+}
+
+///////////////////////////////////////
+
 ulong LGAPI AllocPickAllocCap()
 {
 #ifdef _WIN32
-   MEMORYSTATUS memoryStatus;
+   MEMORYSTATUSEX memoryStatus;
    memoryStatus.dwLength = sizeof(memoryStatus);
-   GlobalMemoryStatus(&memoryStatus);
+   GlobalMemoryStatusEx(&memoryStatus);
 
    const ulong kTargetCapNum   = 3;
    const ulong kTargetCapDenom = 4;
    const ulong kMinCap         = 0x0800000;      //  8 mb
    const ulong kMaxCap         = 0x4000000;      // 64 mb
 
-         ulong targetCap       = (memoryStatus.dwTotalPhys * kTargetCapNum) / kTargetCapDenom;
+         DWORDLONG targetCap   = (memoryStatus.ullTotalPhys * kTargetCapNum) / kTargetCapDenom;
          ulong iniCap;
 
    targetCap = max(kMinCap, min(kMaxCap, targetCap));
-   iniCap = GetPrivateProfileInt("Allocator", "MemoryCap", 0, "lg.ini");
+   iniCap = GetPrivateProfileInt("Allocator", "MemoryCap", 0, ".\\lg.ini");
 
    if (iniCap)
       targetCap = iniCap;
 
-   return targetCap;
+   if (targetCap > ULONG_MAX)
+      return ULONG_MAX;
+   return (ulong)targetCap;
 #else
    return 0;
 #endif

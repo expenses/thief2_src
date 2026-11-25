@@ -22,6 +22,7 @@
 #include <sndsegi.h>
 #include <nrezseg.h>
 #include <mprintf.h>
+#include <lg_file.h>
 
 //
 // This module holds the playlist initialization method, and the method for
@@ -60,13 +61,19 @@ static int playlistOpSizes[] = {
 //    bits 16-31 are bytes per block
 #define kSndPlaylistFlagPCM         0
 #define kSndPlaylistFlagIMAADPCM    1
+#define kSndPlaylistFlagOgg         2
+#define kSndPlaylistFlagOggRaw      3
 #define kSndPlaylistFlagDoDouble    16
+#define kSndPlaylistTypeMask        0xF
+#define kSndPlaylistSamplesHiMask   0x00FF0000
+#define kSndPlaylistBytesHiMask     0x00FF0000
+#define kSndPlaylistSamplesLoMask   0x0000FFFF
 
 
 ///////////////////////////////////
 // setFormatWords - save format info 
 //
-static void
+static __declspec(noinline) void
 setFormatWords( uint32       *pFormat,
                 sSndAttribs  *pSegAttribs,
                 sSndAttribs  *pSrcAttribs )
@@ -74,13 +81,17 @@ setFormatWords( uint32       *pFormat,
    switch( pSegAttribs->dataType ) {
       case kSndDataPCM:          *pFormat = 0;          break;
       case kSndDataIMAADPCM:     *pFormat = 1;          break;
+      case kSndDataOgg:          *pFormat = kSndPlaylistFlagOgg;     break;
+      case kSndDataOggRaw:       *pFormat = kSndPlaylistFlagOggRaw;  break;
    }
 
    if ( pSrcAttribs->sampleRate == (2 * pSegAttribs->sampleRate) ) {
       *pFormat |= kSndPlaylistFlagDoDouble;
    }
 
-   pFormat[1] = (pSegAttribs->bytesPerBlock << 16) | pSegAttribs->samplesPerBlock;
+   uint32 format2 = (pSegAttribs->bytesPerBlock << 16) | (pSegAttribs->samplesPerBlock & kSndPlaylistSamplesLoMask);
+   *pFormat |= ((pSegAttribs->bytesPerBlock & kSndPlaylistBytesHiMask) << 8) | (pSegAttribs->samplesPerBlock & kSndPlaylistSamplesHiMask);
+   pFormat[1] = format2;
 }
 
 
@@ -112,7 +123,7 @@ cSndSource::SetPlaylist( SndPlaylist   pList )
    uint32               rawDataLen, bytesToRead, len, samplesThisSegment;
    void                 *pRawData;
    BOOL                 prevWasDual, isDual, notDone, blewIt;
-   FILE                 *inFile;
+   LGFILE                 *inFile;
    Id                   rezId;
    int                  i;
 
@@ -189,14 +200,14 @@ cSndSource::SetPlaylist( SndPlaylist   pList )
 
          case plFileSingle:
             pFileSingle = (SSPLFileSingle *) pOp;
-            inFile = fopen( pFileSingle->name, "rb" );
+            inFile = lg_fopen( pFileSingle->name, "rb" );
             assert ( inFile != NULL );
-            fseek( inFile, 0L, SEEK_END );
-            len = ftell( inFile );
-            fseek( inFile, 0L, SEEK_SET );
+            lg_fseek( inFile, 0L, SEEK_END );
+            len = lg_ftell( inFile );
+            lg_fseek( inFile, 0L, SEEK_SET );
             bytesToRead = ( len < sizeof(tmpBuff) ) ? len : sizeof(tmpBuff);
-            fread( tmpBuff, 1, bytesToRead, inFile );
-            fclose( inFile );
+            lg_fread( tmpBuff, 1, bytesToRead, inFile );
+            lg_fclose( inFile );
             blewIt = SndCrackRezHeader( tmpBuff, bytesToRead,
                                         &pRawData, &rawDataLen,
                                         &(pFileSingle->nSamples), &attribs );
@@ -799,13 +810,10 @@ cSndSource::CreateSegment( uint32   *pOp )
    SSPLRezSingle     *pRezSingle;
    SSPLFileSingle    *pFileSingle;
    SSPLMemSingle     *pMemSingle;
-   SSPLRawMemSingle  *pRawMemSingle;
-   SSPLRezDual       *pRezDual;
    SSPLFileDual      *pFileDual;
    SSPLMemDual       *pMemDual;
-   SSPLRawMemDual    *pRawMemDual;
+   SSPLRawMemSingle  *pRawMemSingle;
    SSPLNRezSingle    *pNRezSingle;
-   SSPLNRezDual      *pNRezDual;
    sSndAttribs       attribs;
    BOOL              doDouble;
 
@@ -817,20 +825,27 @@ cSndSource::CreateSegment( uint32   *pOp )
    switch ( *pOp ) {
 
       case plRezSingle:
+      case plRezDual:
          pRezSingle = (SSPLRezSingle *) pOp;
          pRezSeg = new cRezSegment;
          // handle the attribs of segment which may differ from source
-         if ( (pRezSingle->format1 & 0xF) == kSndPlaylistFlagIMAADPCM ) {
+         if ( (pRezSingle->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagIMAADPCM ) {
             attribs.dataType = kSndDataIMAADPCM;
             attribs.bitsPerSample = 4;
+         }
+         else if ( (pRezSingle->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagOgg ) {
+            attribs.dataType = (eSndDataType) (pRezSingle->format1 & kSndPlaylistTypeMask);
+         }
+         else if ( (pRezSingle->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagOggRaw ) {
+            attribs.dataType = (eSndDataType) (pRezSingle->format1 & kSndPlaylistTypeMask);
          }
          doDouble = (pRezSingle->format1 & kSndPlaylistFlagDoDouble) ? TRUE : FALSE;
          if ( doDouble ) {
             // TBD - is this used? should it be doubled?
             attribs.sampleRate <<= 1;
          }
-         attribs.bytesPerBlock = pRezSingle->format2 >> 16;
-         attribs.samplesPerBlock = pRezSingle->format2 & 0xFFFF;
+         attribs.bytesPerBlock = ((pRezSingle->format1 >> 8) & kSndPlaylistBytesHiMask) | (pRezSingle->format2 >> 16);
+         attribs.samplesPerBlock = (pRezSingle->format1 & kSndPlaylistSamplesHiMask) | (pRezSingle->format2 & 0xFFFF);
          // TBD - frequency doubling - does it change numSamples?
          attribs.numSamples = pRezSingle->nSamples;
          pRezSeg->Init( (Id) pRezSingle->id, pRezSingle->off,
@@ -842,17 +857,23 @@ cSndSource::CreateSegment( uint32   *pOp )
          pFileSingle = (SSPLFileSingle *) pOp;
          pFileSeg = new cFileSegment;
          // handle the attribs of segment which may differ from source
-         if ( (pFileSingle->format1 & 0xF) == kSndPlaylistFlagIMAADPCM ) {
+         if ( (pFileSingle->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagIMAADPCM ) {
             attribs.dataType = kSndDataIMAADPCM;
             attribs.bitsPerSample = 4;
+         }
+         else if ( (pFileSingle->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagOgg ) {
+            attribs.dataType = (eSndDataType) (pFileSingle->format1 & kSndPlaylistTypeMask);
+         }
+         else if ( (pFileSingle->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagOggRaw ) {
+            attribs.dataType = (eSndDataType) (pFileSingle->format1 & kSndPlaylistTypeMask);
          }
          doDouble = (pFileSingle->format1 & kSndPlaylistFlagDoDouble) ? TRUE : FALSE;
          if ( doDouble ) {
             // TBD - is this used? should it be doubled?
             attribs.sampleRate <<= 1;
          }
-         attribs.bytesPerBlock = pFileSingle->format2 >> 16;
-         attribs.samplesPerBlock = pFileSingle->format2 & 0xFFFF;
+         attribs.bytesPerBlock = ((pFileSingle->format1 >> 8) & kSndPlaylistBytesHiMask) | (pFileSingle->format2 >> 16);
+         attribs.samplesPerBlock = (pFileSingle->format1 & kSndPlaylistSamplesHiMask) | (pFileSingle->format2 & 0xFFFF);
          // TBD - frequency doubling - does it change numSamples?
          attribs.numSamples = pFileSingle->nSamples;
          pFileSeg->Init( pFileSingle->name, pFileSingle->off,
@@ -864,17 +885,23 @@ cSndSource::CreateSegment( uint32   *pOp )
          pMemSingle = (SSPLMemSingle *) pOp;
          pMemSeg = new cMemorySegment;
          // handle the attribs of segment which may differ from source
-         if ( (pMemSingle->format1 & 0xF) == kSndPlaylistFlagIMAADPCM ) {
+         if ( (pMemSingle->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagIMAADPCM ) {
             attribs.dataType = kSndDataIMAADPCM;
             attribs.bitsPerSample = 4;
+         }
+         else if ( (pMemSingle->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagOgg ) {
+            attribs.dataType = (eSndDataType) (pMemSingle->format1 & kSndPlaylistTypeMask);
+         }
+         else if ( (pMemSingle->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagOggRaw ) {
+            attribs.dataType = (eSndDataType) (pMemSingle->format1 & kSndPlaylistTypeMask);
          }
          doDouble = (pMemSingle->format1 & kSndPlaylistFlagDoDouble) ? TRUE : FALSE;
          if ( doDouble ) {
             // TBD - is this used? should it be doubled?
             attribs.sampleRate <<= 1;
          }
-         attribs.bytesPerBlock = pMemSingle->format2 >> 16;
-         attribs.samplesPerBlock = pMemSingle->format2 & 0xFFFF;
+         attribs.bytesPerBlock = ((pMemSingle->format1 >> 8) & kSndPlaylistBytesHiMask) | (pMemSingle->format2 >> 16);
+         attribs.samplesPerBlock = (pMemSingle->format1 & kSndPlaylistSamplesHiMask) | (pMemSingle->format2 & 0xFFFF);
          // TBD - frequency doubling - does it change numSamples?
          attribs.numSamples = pMemSingle->nSamples;
          pMemSeg->Init( pMemSingle->pData, pMemSingle->off,
@@ -882,72 +909,53 @@ cSndSource::CreateSegment( uint32   *pOp )
          pSeg = pMemSeg;
          break;
 
-      case plRawMemSingle:
-         pRawMemSingle = (SSPLRawMemSingle *) pOp;
-         pMemSeg = new cMemorySegment;
-         // TBD - frequency doubling - does it change numSamples?
-         attribs.numSamples = pRawMemSingle->nSamples;
-         pMemSeg->Init( pRawMemSingle->pData, 0, &attribs, doDouble);
-         pSeg = pMemSeg;
-         break;
-
       case plNRezSingle:
          pNRezSingle = (SSPLNRezSingle *) pOp;
          pNRezSeg = new cNRezSegment;
          // handle the attribs of segment which may differ from source
-         if ( (pNRezSingle->format1 & 0xF) == kSndPlaylistFlagIMAADPCM ) {
+         if ( (pNRezSingle->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagIMAADPCM ) {
             attribs.dataType = kSndDataIMAADPCM;
             attribs.bitsPerSample = 4;
+         }
+         else if ( (pNRezSingle->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagOgg ) {
+            attribs.dataType = (eSndDataType) (pNRezSingle->format1 & kSndPlaylistTypeMask);
+         }
+         else if ( (pNRezSingle->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagOggRaw ) {
+            attribs.dataType = (eSndDataType) (pNRezSingle->format1 & kSndPlaylistTypeMask);
          }
          doDouble = (pNRezSingle->format1 & kSndPlaylistFlagDoDouble) ? TRUE : FALSE;
          if ( doDouble ) {
             attribs.sampleRate <<= 1;
          }
-         attribs.bytesPerBlock = pNRezSingle->format2 >> 16;
-         attribs.samplesPerBlock = pNRezSingle->format2 & 0xFFFF;
+         attribs.bytesPerBlock = ((pNRezSingle->format1 >> 8) & kSndPlaylistBytesHiMask) | (pNRezSingle->format2 >> 16);
+         attribs.samplesPerBlock = (pNRezSingle->format1 & kSndPlaylistSamplesHiMask) | (pNRezSingle->format2 & 0xFFFF);
          attribs.numSamples = pNRezSingle->nSamples;
          pNRezSeg->Init( pNRezSingle->pRes, pNRezSingle->off,
                         &attribs, doDouble);
          pSeg = pNRezSeg;
          break;
 
-      case plRezDual:
-         pRezDual = (SSPLRezDual *) pOp;
-         pRezSeg = new cRezSegment;
-         // handle the attribs of segment which may differ from source
-         if ( (pRezDual->format1 & 0xF) == kSndPlaylistFlagIMAADPCM ) {
-            attribs.dataType = kSndDataIMAADPCM;
-            attribs.bitsPerSample = 4;
-         }
-         doDouble = (pRezDual->format1 & kSndPlaylistFlagDoDouble) ? TRUE : FALSE;
-         if ( doDouble ) {
-            // TBD - is this used? should it be doubled?
-            attribs.sampleRate <<= 1;
-         }
-         attribs.bytesPerBlock = pRezDual->format2 >> 16;
-         attribs.samplesPerBlock = pRezDual->format2 & 0xFFFF;
-         // TBD - frequency doubling - does it change numSamples?
-         attribs.numSamples = pRezDual->nSamples;
-         pRezSeg->Init( (Id) pRezDual->id, pRezDual->off,
-                        &attribs, doDouble);
-         pSeg = pRezSeg;
-         break;
-
       case plFileDual:
          pFileDual = (SSPLFileDual *) pOp;
          pFileSeg = new cFileSegment;
          // handle the attribs of segment which may differ from source
-         if ( (pFileDual->format1 & 0xF) == kSndPlaylistFlagIMAADPCM ) {
+         if ( (pFileDual->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagIMAADPCM ) {
             attribs.dataType = kSndDataIMAADPCM;
             attribs.bitsPerSample = 4;
+         }
+         else if ( (pFileDual->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagOgg ) {
+            attribs.dataType = (eSndDataType) (pFileDual->format1 & kSndPlaylistTypeMask);
+         }
+         else if ( (pFileDual->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagOggRaw ) {
+            attribs.dataType = (eSndDataType) (pFileDual->format1 & kSndPlaylistTypeMask);
          }
          doDouble = (pFileDual->format1 & kSndPlaylistFlagDoDouble) ? TRUE : FALSE;
          if ( doDouble ) {
             // TBD - is this used? should it be doubled?
             attribs.sampleRate <<= 1;
          }
-         attribs.bytesPerBlock = pFileDual->format2 >> 16;
-         attribs.samplesPerBlock = pFileDual->format2 & 0xFFFF;
+         attribs.bytesPerBlock = ((pFileDual->format1 >> 8) & kSndPlaylistBytesHiMask) | (pFileDual->format2 >> 16);
+         attribs.samplesPerBlock = (pFileDual->format1 & kSndPlaylistSamplesHiMask) | (pFileDual->format2 & 0xFFFF);
          // TBD - frequency doubling - does it change numSamples?
          attribs.numSamples = pFileDual->nSamples;
          pFileSeg->Init( pFileDual->name, pFileDual->off,
@@ -959,17 +967,23 @@ cSndSource::CreateSegment( uint32   *pOp )
          pMemDual = (SSPLMemDual *) pOp;
          pMemSeg = new cMemorySegment;
          // handle the attribs of segment which may differ from source
-         if ( (pMemDual->format1 & 0xF) == kSndPlaylistFlagIMAADPCM ) {
+         if ( (pMemDual->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagIMAADPCM ) {
             attribs.dataType = kSndDataIMAADPCM;
             attribs.bitsPerSample = 4;
+         }
+         else if ( (pMemDual->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagOgg ) {
+            attribs.dataType = (eSndDataType) (pMemDual->format1 & kSndPlaylistTypeMask);
+         }
+         else if ( (pMemDual->format1 & kSndPlaylistTypeMask) == kSndPlaylistFlagOggRaw ) {
+            attribs.dataType = (eSndDataType) (pMemDual->format1 & kSndPlaylistTypeMask);
          }
          doDouble = (pMemDual->format1 & kSndPlaylistFlagDoDouble) ? TRUE : FALSE;
          if ( doDouble ) {
             // TBD - is this used? should it be doubled?
             attribs.sampleRate <<= 1;
          }
-         attribs.bytesPerBlock = pMemDual->format2 >> 16;
-         attribs.samplesPerBlock = pMemDual->format2 & 0xFFFF;
+         attribs.bytesPerBlock = ((pMemDual->format1 >> 8) & kSndPlaylistBytesHiMask) | (pMemDual->format2 >> 16);
+         attribs.samplesPerBlock = (pMemDual->format1 & kSndPlaylistSamplesHiMask) | (pMemDual->format2 & 0xFFFF);
          // TBD - frequency doubling - does it change numSamples?
          attribs.numSamples = pMemDual->nSamples;
          pMemSeg->Init( pMemDual->pData, pMemDual->off,
@@ -977,33 +991,14 @@ cSndSource::CreateSegment( uint32   *pOp )
          pSeg = pMemSeg;
          break;
 
+      case plRawMemSingle:
       case plRawMemDual:
-         pRawMemDual = (SSPLRawMemDual *) pOp;
+         pRawMemSingle = (SSPLRawMemSingle *) pOp;
          pMemSeg = new cMemorySegment;
          // TBD - frequency doubling - does it change numSamples?
-         attribs.numSamples = pRawMemDual->nSamples;
-         pMemSeg->Init( pRawMemDual->pData, 0, &attribs, doDouble);
+         attribs.numSamples = pRawMemSingle->nSamples;
+         pMemSeg->Init( pRawMemSingle->pData, 0, &attribs, doDouble);
          pSeg = pMemSeg;
-         break;
-
-      case plNRezDual:
-         pNRezDual = (SSPLNRezDual *) pOp;
-         pNRezSeg = new cNRezSegment;
-         // handle the attribs of segment which may differ from source
-         if ( (pNRezDual->format1 & 0xF) == kSndPlaylistFlagIMAADPCM ) {
-            attribs.dataType = kSndDataIMAADPCM;
-            attribs.bitsPerSample = 4;
-         }
-         doDouble = (pNRezDual->format1 & kSndPlaylistFlagDoDouble) ? TRUE : FALSE;
-         if ( doDouble ) {
-            attribs.sampleRate <<= 1;
-         }
-         attribs.bytesPerBlock = pNRezDual->format2 >> 16;
-         attribs.samplesPerBlock = pNRezDual->format2 & 0xFFFF;
-         attribs.numSamples = pNRezDual->nSamples;
-         pNRezSeg->Init( pNRezDual->pRes, pNRezDual->off,
-                        &attribs, doDouble);
-         pSeg = pNRezSeg;
          break;
 
       default:

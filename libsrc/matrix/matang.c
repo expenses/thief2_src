@@ -60,7 +60,7 @@ void mx_sincos(mxs_ang ang,mxs_real *s, mxs_real *c)
 /////////////////////////////////
 // octant symmetric sin/cos calls
 
-#define do_ang_convert(ang) ((float)ang*MX_REAL_2PI/65536.0)
+#define do_ang_convert(ang) ((float)((short)(ang)*(MX_REAL_2PI/65536.0)))
 
 #define OCT_USE_SELF 1
 #define OCT_FLIP_SIN 2
@@ -130,13 +130,25 @@ void mx_sym_sincos(mxs_ang ang,mxs_real *s, mxs_real *c)
 
    if (oct_code&OCT_USE_SELF)
    {
-      *s = sin(rang);
-     	*c = cos(rang);
+      __asm {
+         fld rang
+         mov eax, c
+         mov ecx, s
+         fsincos
+         fstp dword ptr [eax]
+         fstp dword ptr [ecx]
+      }
    }
    else
    {
-      *c = sin(rang);
-     	*s = cos(rang);
+      __asm {
+         fld rang
+         mov eax, s
+         mov ecx, c
+         fsincos
+         fstp dword ptr [eax]
+         fstp dword ptr [ecx]
+      }
    }
    if (oct_code&OCT_FLIP_SIN)
       *s=-*s;
@@ -224,7 +236,7 @@ void mx_mk_rot_vec_mat(mxs_matrix *m, const mxs_vector *v, mxs_ang ang)
 
    mx_norm_vec(&axis,v);
    mx_mk_move_x_mat(&n,&axis);
-   mx_inv_mat(&nInv,&n);
+   mx_trans_mat(&nInv,&n);
    mx_mk_rot_x_mat(&r,ang);
    mx_muleq_mat(&r,&nInv);
    mx_mul_mat(m,&n,&r);
@@ -295,11 +307,27 @@ void mx_rot_z_mat(mxs_matrix *dest,const mxs_matrix *m,mxs_ang ang)
 // a.x is bank, a.y is pitch, a.z is heading
 void mx_ang2mat(mxs_matrix *dest,const mxs_angvec *a)
 {
-   mxs_matrix m1,m2;
+   mxs_real sx,cx,sy,cy,sz,cz;
+   double sxsy;
+   double cxsy;
 
-   mx_mk_rot_z_mat(&m1,a->tz);
-   mx_rot_y_mat(&m2,&m1,a->ty);
-   mx_rot_x_mat(dest,&m2,a->tx);
+   mx_sym_sincos(a->tz,&sz,&cz);
+   mx_sym_sincos(a->ty,&sy,&cy);
+   mx_sym_sincos(a->tx,&sx,&cx);
+
+   dest->m0 = cy*cz;
+   dest->m1 = cy*sz;
+   dest->m2 = -sy;
+
+   sxsy = sy*sx;
+   dest->m3 = sxsy*cz - cx*sz;
+   dest->m4 = cx*cz + sz*sxsy;
+   dest->m5 = sx*cy;
+
+   cxsy = cx*sy;
+   dest->m6 = sx*sz + cz*cxsy;
+   dest->m7 = sz*cxsy - cz*sx;
+   dest->m8 = cy*cx;
 }
 
 
@@ -326,26 +354,18 @@ void mx_mat2rad(mxs_vector* dest, const mxs_matrix* m)
    // pitch (Y) can only be -PI <= Y <= PI
    // mat->m[0][2] is -sin(Y)            
 
-   dest->y = asin(-m->m2);
-
-   if (fabs(m->m2) <= 0.999995)
+   double a = fabs(m->m2);
+   if (a > 0.999995)
    {
-      // yaw (Z) = atan2( sinZ, cosZ)                      
-      // Since cosY is always positive, this is the same as
-      // atan2(sinZcosY, cosZcosY )                        
-      // mat->m[0][0] is cosZcosY, mat->m[0][1] is sinZcosY
-
-      dest->z = atan2(m->m1,m->m0);
-
-      // Similar argument goes for roll (X)
-      // mat->m[1][2] is sinXcosY, mat->m[2][2] is cosXcosY
-
-      dest->x = atan2(m->m5,m->m8);
+      dest->y = asin((a > 1.0) ? ((m->m2 >= 0.0f) ? -1.0f : 1.0f) : -m->m2);
+      dest->x = 0.0f;
+      dest->z = atan2(-m->m3,m->m4);
    }
    else
    {
-      dest->x = 0.0f;
-      dest->z = atan2(-m->m3,m->m4);
+      dest->y = asin(-m->m2);
+      dest->z = atan2(m->m1,m->m0);
+      dest->x = atan2(m->m5,m->m8);
    }
 }
 

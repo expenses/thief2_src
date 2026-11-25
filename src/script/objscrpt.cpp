@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 #include <types.h>
 #include <refsys.h>
 
@@ -39,6 +38,8 @@
 #include <wrdb.h>
 #include <traitbas.h>
 #include <objquery.h>
+#include <objscale.h>
+#include <pgrpprop.h>
 
 // Must be last header
 #include <dbmem.h>
@@ -114,206 +115,29 @@ static sNetMsgDesc g_ChangeMetaPropDesc =
 };
 
 
+struct sRemovedMetaProp
+{
+   ObjID obj;
+   ObjID metaprop;
+};
+
+#define MAX_REMOVED_METAPROPS 8
+
+BOOL g_bRecordRemovedMetaProps;
+int g_nRemovedMetaProps;
+sRemovedMetaProp g_RemovedMetaProps[MAX_REMOVED_METAPROPS];
+
 DECLARE_SCRIPT_SERVICE_IMPL(cObjectSrv, Object)
 {
-public:
-   STDMETHOD_(void, Init)()
-   {
-      m_pChangeMetaPropMsg = new cNetMsg(&g_ChangeMetaPropDesc);
-   }
-
-   STDMETHOD_(void, End)()
-   {
-      delete m_pChangeMetaPropMsg;
-   }
-
-   STDMETHOD_(object,BeginCreate)(object sobj)
-   {
-      ObjID obj = ScriptObjID(sobj); 
-      AssertMsg(ObjSys()->Exists(obj),"Cloning a non-existent object!");
-      return ObjSys()->BeginCreate(obj,kObjectConcrete); 
-   }
-
-   STDMETHOD(EndCreate)(object obj)
-   {
-      return ObjSys()->EndCreate(ScriptObjID(obj)); 
-   }
-
-   STDMETHOD_(object,Create)(object sobj)
-   {
-      ObjID obj = ScriptObjID(sobj);
-      AssertMsg(ObjSys()->Exists(obj),"Cloning a non-existent object!");
-      return ObjSys()->Create(obj,kObjectConcrete); 
-   }
-
-   STDMETHOD(Destroy)(object obj)
-   {
-      return ObjSys()->Destroy(ScriptObjID(obj)); 
-   }
-
-   STDMETHOD_(boolean,Exists)(object obj)
-   {
-      return ObjSys()->Exists(ScriptObjID(obj)); 
-   }
-
-   STDMETHOD(SetName)(object obj, const char* name)
-   {
-
-      return ObjSys()->NameObject(ScriptObjID(obj),name);
-   }
-
-   STDMETHOD_(string,GetName)(object obj)
-   {
-      return ObjSys()->GetName(ScriptObjID(obj)); 
-   }
-
-   STDMETHOD_(object,Named)(const char* name)
-   {
-      return ObjSys()->GetObjectNamed(name);
-   }
-
-   STDMETHOD(SetTransience)(object obj, boolean is_transient)
-   {
-      return ObjSys()->SetObjTransience(ScriptObjID(obj),is_transient); 
-   }
-
-   STDMETHOD_(boolean,IsTransient)(object obj)
-   {
-      return ObjSys()->ObjIsTransient(ScriptObjID(obj)); 
-   }
-
-   STDMETHOD(AddMetaProperty)(object obj, object metaprop) 
-   {
-#ifdef NEW_NETWORK_ENABLED
-      m_pChangeMetaPropMsg->Send(OBJ_NULL, 
-                                 ScriptObjID(obj),
-                                 ScriptObjID(metaprop),
-                                 TRUE);
-      return S_OK;
-#else
-      return TraitMan()->AddObjMetaProperty(ScriptObjID(obj),ScriptObjID(metaprop)); 
-#endif
-   }
-
-   STDMETHOD(RemoveMetaProperty)(object obj, object metaprop) 
-   {
-#ifdef NEW_NETWORK_ENABLED
-      m_pChangeMetaPropMsg->Send(OBJ_NULL, 
-                                 ScriptObjID(obj),
-                                 ScriptObjID(metaprop),
-                                 FALSE);
-      return S_OK;
-#else
-      return TraitMan()->RemoveObjMetaProperty(ScriptObjID(obj),ScriptObjID(metaprop)); 
-#endif
-   }
-
-   STDMETHOD_(boolean,HasMetaProperty)(object obj, object metaprop) 
-   {
-      return TraitMan()->ObjHasDonorIntrinsically(ScriptObjID(obj),ScriptObjID(metaprop)); 
-   }
-
-   STDMETHOD_(boolean,InheritsFrom)(object obj, object donor) 
-   {
-      return TraitMan()->ObjHasDonor(ScriptObjID(obj),ScriptObjID(donor));
-   }
-
-#define DEGREES2ANG(x) (mxs_ang)(((long)((x) * MX_ANG_PI))/180)
-#define ANG2DEGREES(x) (((mxs_real)(x) * 180)/MX_ANG_PI)
-
-   STDMETHOD(Teleport)(object obj, const vector ref position, const vector ref facing, object ref_frame) 
-   {
-      mxs_angvec fac = { DEGREES2ANG(facing.x), DEGREES2ANG(facing.y), DEGREES2ANG(facing.z) }; 
-      return GameTools()->TeleportObject(obj,&position,&fac,ref_frame); 
-   }
-
-   STDMETHOD_(vector,Position)(object obj)
-   {
-      ObjPos* pos = ObjPosGet(obj);
-      Assert_(pos!=NULL);
-      return pos->loc.vec; 
-   }
-
-   STDMETHOD_(vector,Facing)(object obj)
-   {
-      ObjPos* pos = ObjPosGet(obj);
-      Assert_(pos!=NULL);
-      mxs_angvec& ang = pos->fac; 
-      return vector(ANG2DEGREES(ang.tx),ANG2DEGREES(ang.ty),ANG2DEGREES(ang.tz)); 
-   }
-
-   STDMETHOD_(boolean,IsPositionValid)(object obj)
-   {
-      return (boolean)IsCreaturePositionValid(obj);
-   }
-
-   // Object Searching
-   STDMETHOD_(object,FindClosestObjectNamed)(ObjID objId, const char* name)
-   {
-      // Basis of this stuff is from Mahk's radiag8r.cpp code.
-      return object(FindTheClosestObjectNamed(objId, name));
-   }
-
-   STDMETHOD_(integer, AddMetaPropertyToMany)(object metaprop, const string ref ToSet)
-   {
-      cObjListParser   parser;
-      cDynArray<ObjID> objs;
-      ObjID            metaPropID = ScriptObjID(metaprop);
-      
-      if (!metaPropID)
-         return 0;
-      
-      parser.Parse(ToSet, &objs);
-
-      for (int i = 0; i < objs.Size(); i++) {
-#ifdef NEW_NETWORK_ENABLED
-         m_pChangeMetaPropMsg->Send(OBJ_NULL, 
-                                    ScriptObjID(objs[i]),
-                                    ScriptObjID(metaPropID),
-                                    TRUE);
-#else
-         TraitMan()->AddObjMetaProperty(objs[i], metaPropID);
-#endif
-      }
-      
-      return objs.Size();
-   }
-   
-   STDMETHOD_(integer, RemoveMetaPropertyFromMany)(object metaprop, const string ref FromSet)
-   {
-      cObjListParser   parser;
-      cDynArray<ObjID> objs;
-      ObjID            metaPropID = ScriptObjID(metaprop);
-      
-      if (!metaPropID)
-         return 0;
-
-      parser.Parse(FromSet, &objs);
-
-      for (int i = 0; i < objs.Size(); i++) {
-#ifdef NEW_NETWORK_ENABLED
-         m_pChangeMetaPropMsg->Send(OBJ_NULL, 
-                                    ScriptObjID(objs[i]),
-                                    ScriptObjID(metaPropID),
-                                    FALSE);
-#else
-         TraitMan()->RemoveObjMetaProperty(objs[i], metaPropID);
-#endif
-      }
-      
-      return objs.Size();
-   }
-
-   // misc useful thing to be able to ask about objects
-   STDMETHOD_(boolean, RenderedThisFrame)(object scr_obj)
-   {
-      ObjID obj = ScriptObjID(scr_obj);
-      return rendobj_object_visible(obj);
-   }
-
-protected:
-   cNetMsg *m_pChangeMetaPropMsg;
+#include <objscrpi.h>
 };
+
+#define OBJECT_SRV_T1
+DECLARE_SCRIPT_SERVICE_IMPL(cObjectSrvT1, ObjectT1)
+{
+#include <objscrpi.h>
+};
+#undef OBJECT_SRV_T1
 
 // @NOTE:  Bodisafa 12/9/1999
 // About DO_SPHERE_TEST:
@@ -396,4 +220,6 @@ ObjID FindTheClosestObjectNamed(ObjID objId, const char* name)
    return returnObj;
 }
 
-IMPLEMENT_SCRIPT_SERVICE_IMPL(cObjectSrv, Object);
+EXTERN BOOL g_bDark1;
+
+IMPLEMENT_SCRIPT_SERVICE_IMPL_DARK1(cObjectSrv, cObjectSrvT1, Object, ObjectScriptServiceSelect);

@@ -12,7 +12,7 @@
 #ifndef ___ANIMTXT_H
 #define ___ANIMTXT_H
 
-#define MAX_FRAMES 20
+#define MAX_FRAMES 99
 
 typedef struct {
    void  *animsys;
@@ -24,6 +24,7 @@ typedef struct {
    int   txt_id;
    int   last_time;
    int   rate;
+   int   alpha;
 } ectsAnimInfo;
 
 #endif // ___ANIMTXT_H

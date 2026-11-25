@@ -41,7 +41,6 @@ class cHashByResourceType : public cStrIHashSet<cResourceTypeData*>
 {
 public:
 	cHashByResourceType();
-	~cHashByResourceType();
 
 	tHashSetKey GetKey(tHashSetNode p) const;
 };
@@ -89,7 +88,6 @@ public:
 	friend class cResMan;
 
 	cHashByResName();
-	~cHashByResName();
 
 	tHashSetKey GetKey(tHashSetNode p) const
 	{
@@ -132,7 +130,6 @@ class cInstalledResTypeHash : public cStrIHashSet<cResTypeData*>
 {
 public:
 	cInstalledResTypeHash();
-	~cInstalledResTypeHash();
 
 	tHashSetKey GetKey(tHashSetNode p) const
 	{
@@ -160,7 +157,6 @@ class cInstalledResTypeByName : public cStrIHashSet<cNamedResType*>
 {
 public:
 	cInstalledResTypeByName();
-	~cInstalledResTypeByName();
 
 	tHashSetKey GetKey(tHashSetNode p) const;
 };

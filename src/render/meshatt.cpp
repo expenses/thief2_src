@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/meshatt.cpp,v 1.9 1999/10/21 17:40:44 adurant Exp $
 
 /* --<<= --/-/-/-/-/-/-/ <<< ((( ((( /\ ))) ))) >>> \-\-\-\-\-\-\-- =>>-- *\
@@ -38,6 +37,7 @@
 
 #include <meshatt.h>
 #include <meshatts.h>
+#include <objremap.h>
 
 // last header
 #include <dbmem.h>
@@ -94,6 +94,18 @@ public:
    {
    }
 
+   STDMETHOD(Read)(sDatum* dat, IDataOpsFile* file, int version)
+   {
+      HRESULT retval = cClassDataOps<sOpsMeshAttach>::Read(dat, file, version);
+      if (SUCCEEDED(retval))
+      {
+         sOpsMeshAttach* attach = (sOpsMeshAttach*)dat->value;
+         for (int i = 0; i < kMeshAttachMax; i++)
+            if (attach->m_Attachment[i].m_Object)
+               attach->m_Attachment[i].m_Object = ObjRemapOnLoad(attach->m_Attachment[i].m_Object);
+      }
+      return retval;
+   }
 }; 
 
 //
@@ -306,7 +318,8 @@ static uchar *g_pMeshAttachClut = 0;
 extern "C" void MeshAttachRenderCallback(mxs_trans *trans,
                                          mms_attachment *attachment)
 {
-   if (attachment->user_data == OBJ_NULL)
+   if (attachment->user_data == OBJ_NULL || OBJ_IS_ABSTRACT(attachment->user_data)
+       || attachment->segment_index == -1)
       return;
 
    mxs_angvec new_angles;

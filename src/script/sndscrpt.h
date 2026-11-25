@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/script/sndscrpt.h,v 1.17 1999/03/30 21:26:40 Justin Exp $
 //
@@ -103,6 +102,78 @@ DECLARE_SCRIPT_SERVICE(Sound, 0xf1)
                                       object AgentObject = OBJ_NULL, 
                                       eEnvSoundLoc loc = kEnvSoundOnObj,
                                       eSoundNetwork Network = kSoundNetDefault)
+      PURE;
+
+
+
+   // Play a "voice over," or possibly not if it's inappropriate 
+   STDMETHOD_(boolean,PlayVoiceOver)(object cb_obj, 
+                                    object Schema) PURE; 
+
+
+   // We can halt all sounds on a given object, or get more specific,
+   // requiring a given sound or schema name and even a callback
+   // object.  The return values here are the number of sounds or
+   // schemas which were halted.
+   STDMETHOD_(integer, Halt)(object TargetObject,
+                             const string ref SoundName = "",
+                             object CallbackObject
+                              = OBJ_NULL) PURE;
+
+   STDMETHOD_(boolean, HaltSchema)(object TargetObject,
+                                   const string ref SoundName = "",
+                                   object CallbackObject
+                                    = OBJ_NULL) PURE;
+
+   STDMETHOD(HaltSpeech)(object speakerObj) PURE;
+
+   STDMETHOD_(boolean,PreLoad)(const string ref SpeechName) PURE;
+};
+
+DECLARE_SCRIPT_SERVICE(SoundT1, 0xf1)
+{
+   // play a raw sound by name
+   STDMETHOD_(boolean, Play)(object CallbackObject, 
+                             const string ref SoundName,
+                             eSoundSpecial Special = kSoundNormal) PURE;
+   STDMETHOD_(boolean, Play)(object CallbackObject, 
+                             const string ref SoundName, 
+                             object TargetObject,
+                             eSoundSpecial Special = kSoundNormal) PURE;
+   STDMETHOD_(boolean, Play)(object CallbackObject, 
+                             const string ref SoundName, 
+                             vector ref Vector,
+                             eSoundSpecial Special = kSoundNormal) PURE;
+   STDMETHOD_(boolean, PlayAmbient)(object CallbackObject,
+                                    const string ref SoundName,
+                                    eSoundSpecial Special = kSoundNormal)
+      PURE;
+                                    
+
+   // play a schema by name
+   STDMETHOD_(boolean, PlaySchema)(object CallbackObject, 
+                                   object Schema)
+      PURE;
+   STDMETHOD_(boolean, PlaySchema)(object CallbackObject, 
+                                   object Schema, 
+                                   object SourceObject)
+      PURE;
+   STDMETHOD_(boolean, PlaySchema)(object CallbackObject, 
+                                   object Schema, 
+                                   vector ref Vector)
+      PURE;
+   STDMETHOD_(boolean, PlaySchemaAmbient)(object CallbackObject,
+                                          object Schema)
+      PURE;
+
+   // dispatch an environemntal sound event
+   // SourceObject defaults to CallbackObject
+   // For callbacks, this will be treated like any other schema.
+   STDMETHOD_(boolean, PlayEnvSchema)(object CallbackObject,
+                                      const string ref Tags,
+                                      object SourceObject = OBJ_NULL, 
+                                      object AgentObject = OBJ_NULL, 
+                                      eEnvSoundLoc loc = kEnvSoundOnObj)
       PURE;
 
 

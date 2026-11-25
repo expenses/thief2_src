@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/sim/room.cpp,v 1.5 1998/06/22 16:08:22 CCAROLLO Exp $
 //
@@ -24,6 +23,7 @@
 #include <mprintf.h>
 
 // Must be last header
+#include <objremap.h>
 #include <dbmem.h>
 
 
@@ -57,6 +57,7 @@ cRoom::cRoom(RoomReadWrite movefunc)
    float fval;
 
    movefunc(&m_objID, sizeof(ObjID), 1);
+   m_objID = ObjRemapOnLoad(m_objID);
    movefunc(&m_roomID, sizeof(short), 1);
 
    movefunc(&m_Center, sizeof(mxs_vector), 1);
@@ -93,6 +94,7 @@ cRoom::cRoom(RoomReadWrite movefunc)
       for (j=0; j<size2; j++)
       {
          movefunc(&val, sizeof(int), 1);
+         val = ObjRemapOnLoad(val);
          m_WatchList[i][j] = val;
       }
    }
@@ -215,9 +217,9 @@ BOOL cRoom::PointInside(const mxs_vector &pt) const
    for (int i=0; i<6; i++)
    {
       if (PointPlaneDist(m_Plane[i], pt) > ON_PLANE_EPSILON)
-         break;
+         return FALSE;
    }
-   return (i == 6);
+   return TRUE;
 }
 
 BOOL cRoom::LineIntersect(const mxs_vector &from, const mxs_vector &to) const

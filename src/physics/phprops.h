@@ -56,7 +56,16 @@ struct sPhysAttrProp
    int  rest_axes;
 
    int  climbable_sides;
-   BOOL edge_trigger;
+   union
+   {
+      uint flags;
+      struct
+      {
+         uint edge_trigger : 1;
+         uint platform_friction : 1;
+         uint push_vator_attachments : 1;
+      };
+   };
    mxs_real pore_size; //apparently BOOL is 4 bytes, so 
                        //this struct is still aligned properly.
 

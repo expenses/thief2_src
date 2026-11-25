@@ -23,6 +23,7 @@ enum eAIDoorLinkFlags
 {
    kWasAIOpened = 1<<0,
    kWasAIUnlocked = 1<<1,
+   kWasAIExDoor = 1<<4,
 };
 
 ///////////////////////////////////////////////////////////////////////////////

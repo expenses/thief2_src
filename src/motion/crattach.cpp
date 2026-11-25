@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/motion/crattach.cpp,v 1.30 1999/12/09 20:15:23 BODISAFA Exp $
 
 #include <lg.h>
@@ -63,9 +62,17 @@ static sRelationDesc sAttachRelDesc =
 
 static sRelationDataDesc sAttachRelDataDesc = LINK_DATA_DESC_FLAGS(sCreatureAttachInfo, kRelationDataAutoCreate);
 
+static char *rot_mode_names[] =
+{
+   "Default",
+   "Always Use Joint Rotation",
+   "Never Use Joint Rotation",
+};
+
 static sFieldDesc sAttachRelFields[] =
 {
    { "Joint",      kFieldTypeEnum, FieldLocation(sCreatureAttachInfo, joint),     kFieldFlagNone, 0, 22, 22, g_pJointNames },
+   { "Rot Mode",   kFieldTypeEnum, FieldLocation(sCreatureAttachInfo, rot_mode),  kFieldFlagNone, 0, 3, 3, rot_mode_names },
    { "Is Weapon?", kFieldTypeBool, FieldLocation(sCreatureAttachInfo, is_weapon), kFieldFlagNotEdit },
 };
 
@@ -120,7 +127,7 @@ void TermCreatureAttachments()
 BOOL CreatureAttachWeapon(ObjID creature, ObjID weaponObj, int weaponType)
 {
    LinkID linkID;
-   sCreatureAttachInfo attachInfo;
+   sCreatureAttachInfo attachInfo = {0};
 
    if(!OBJ_IS_CONCRETE(weaponObj))
    {
@@ -147,15 +154,22 @@ BOOL CreatureAttachWeapon(ObjID creature, ObjID weaponObj, int weaponType)
 
 void CreatureDetachWeapon(ObjID creature, ObjID weaponObj)
 {
-   // Visible, but unreffed
-   ObjSetHasRefs(weaponObj, FALSE);
-   if (!config_is_defined("show_weapon"))
+   AutoAppIPtr(ObjectSystem);
+
+   if (pObjectSystem->Exists(weaponObj))
    {
-      ObjSetRenderType(weaponObj, kRenderNormally);
+      ObjSetHasRefs(weaponObj, FALSE);
+      if (!config_is_defined("show_weapon"))
+      {
+         ObjSetRenderType(weaponObj, kRenderNormally);
+      }
    }
-   
-   CreatureMakeWeaponNonPhysical(creature,weaponObj);
-   CreatureDetachItem(creature,weaponObj);
+
+   if (pObjectSystem->Exists(creature))
+   {
+      CreatureMakeWeaponNonPhysical(creature,weaponObj);
+      CreatureDetachItem(creature,weaponObj);
+   }
 }
 
 BOOL CreatureMakeWeaponPhysical(ObjID creature, ObjID weapon, int weaponType)
@@ -311,13 +325,16 @@ void CreatureAttachmentsPhysUpdate(ObjID creature)
                PhysicsListenerLock = FALSE;
             }
          }
-      } else
+      }
+#ifndef SHIP
+      else
       {
          if(PhysObjHasPhysics(link.dest))
          {
             Warning(("CreatureAttachmentsUpdate: do not support item with physics\n"));
          }
       }
+#endif
    }
    SafeRelease(Query);
 }
@@ -352,19 +369,35 @@ EXTERN void CreatureAttachmentsPosUpdate(ObjID creature)
                   "CreatureAttachmentsPosUpdate: Bad joint %d\n", pInfo->joint);
 
          // update obj position of dst obj
-         const mxs_vector *loc = &GetCreatureJointPos(creature, pInfo->joint);
-         const mxs_matrix *orient = &GetCreatureJointOrient(creature, pInfo->joint);
+         mxs_vector *loc;
+         mxs_matrix *orient;
+         mxs_vector joint_loc;
+         mxs_matrix joint_orient;
+
+         const sCreatureDesc *pDesc = GetCreatureJointPosAndOrientRef(creature, pInfo->joint, &loc, &orient, &joint_orient, &joint_loc);
 
          mxs_matrix temp_mat;
          mxs_vector temp_loc;
          mxs_angvec fac;
 
-         mx_mul_mat(&temp_mat, orient, &pInfo->relTrans.mat);
-
          mx_mat_mul_vec(&temp_loc, orient, &pInfo->relTrans.vec);
          mx_addeq_vec(&temp_loc, loc);
 
-         mx_mat2ang(&fac, &temp_mat);
+         BOOL jointOrient = pDesc && pDesc->pJointMap[pInfo->joint] != -1 && pDesc->pJointUsesOrient[pDesc->pJointMap[pInfo->joint]];
+
+         if ((pInfo->rot_mode & kCrAttachRotNeverJoint) || (jointOrient && !(pInfo->rot_mode & kCrAttachRotAlwaysJoint)))
+         {
+            ObjPos *pDestPos = ObjPosGet(link.dest);
+            if (pDestPos)
+               fac = pDestPos->fac;
+            else
+               fac.tx = fac.ty = fac.tz = 0;
+         }
+         else
+         {
+            mx_mul_mat(&temp_mat, orient, &pInfo->relTrans.mat);
+            mx_mat2ang(&fac, &temp_mat);
+         }
 
          ObjPosUpdate(link.dest, &temp_loc, &fac);
       } else

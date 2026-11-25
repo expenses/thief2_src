@@ -12,6 +12,7 @@
 #include <aggmemb.h>
 #include <wappcore.h>
 #include <appagg.h>
+#include <datapath.h>
 
 #ifndef NO_DB_MEM
 // Must be last header
@@ -354,6 +355,35 @@ STDMETHODIMP_(void) cWindowsApplication::cApplicationOperations::Quit()
     {
         pSink->OnQuit();
     }
+
+    const char *pszCmdLine;
+    if (g_bRunFMSelAfterGame && (pszCmdLine = GetCommandLine()) != NULL)
+    {
+        char szCmdLine[4096];
+        char szExe[MAX_PATH];
+        STARTUPINFO si;
+        memset(&si.lpReserved, 0, sizeof(si) - sizeof(DWORD));
+        si.cb = sizeof(STARTUPINFO);
+        GetStartupInfo(&si);
+        PROCESS_INFORMATION pi = { 0 };
+
+        if (g_pszOrigPathEnv)
+            _putenv(g_pszOrigPathEnv);
+
+        strncpy_s(szCmdLine, sizeof(szCmdLine), pszCmdLine, _TRUNCATE);
+        if (!strstr(szCmdLine, "-debrieffmsel"))
+            strncat_s(szCmdLine, sizeof(szCmdLine), " -debrieffmsel", _TRUNCATE);
+
+        BOOL bHaveExe = GetModuleFileName(NULL, szExe, sizeof(szExe));
+        if (CreateProcess(bHaveExe ? szExe : NULL, szCmdLine, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi))
+        {
+            if (pi.hThread)
+                CloseHandle(pi.hThread);
+            if (pi.hProcess)
+                CloseHandle(pi.hProcess);
+        }
+    }
+
     exit(0); // This may never execute
 }
 

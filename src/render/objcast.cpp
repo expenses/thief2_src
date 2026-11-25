@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/objcast.cpp,v 1.13 2000/02/01 18:23:06 bfarquha Exp $
 
 /* --<<= --/-/-/-/-/-/-/ <<< ((( ((( /\ ))) ))) >>> \-\-\-\-\-\-\-- =>>-- *\
@@ -20,8 +19,10 @@ extern "C" {
 #include <2d.h>
 #include <mm.h>
 #include <mdutil.h>
+#include <md.h>
 };
 
+#include <math.h>
 #include <cfgdbg.h>
 #include <dynarray.h>
 
@@ -33,9 +34,15 @@ extern "C" {
 #include <objpos.h>
 
 #include <objcast.h>
+#include <objscale.h>
+#include <wrdbrend.h>
+#include <texmem.h>
 
 // For ObjRaycast IBoolProperty parm:
 #include <propface.h>
+#include <cretprop.h>
+#include <tmpalloc.h>
+#include <creatext.h>
 
 // Must be last header
 #include <dbmem.h>
@@ -52,10 +59,41 @@ static int g_iModelIdx;
 static float g_fEarliestTime;
 
 // what we hit
+static ObjID g_ObjCastHitObjID;
 ObjID g_ObjCastObjID;
 mms_ray_hit_detect_info g_ObjCastMeshHit;
 mds_segment_hit_detect_info g_ObjCastMDHit;
 
+
+extern "C" mds_parm *getRendParms(ObjID obj, mds_model *m);
+extern "C" mds_parm zero_parms[8];
+
+static BOOL SegmentMissesSphere(float radius, mxs_vector *a, mxs_vector *b)
+{
+   float r2 = radius * radius;
+   mxs_vector na, d, p, q;
+   mx_neg_vec(&na, a);
+   mx_sub_vec(&d, b, a);
+   float t = mx_dot_vec(&na, &d) / mx_mag2_vec(&d);
+   mx_scale_vec(&q, &d, t);
+   mx_sub_vec(&p, &q, &na);
+   if (mx_mag2_vec(&p) > r2)
+      return TRUE;
+   {
+      if (mx_mag2_vec(&na) < r2 || mx_mag2_vec(b) < r2)
+         return FALSE;
+      int axis = (fabs(d.x) <= fabs(d.y)) ? 1 : 0;
+      if (fabs((&d.x)[axis]) < fabs(d.z))
+         axis = 2;
+      float c = (&q.x)[axis] + (&a->x)[axis];
+      if ((&a->x)[axis] <= (&b->x)[axis]) {
+         if ((&a->x)[axis] < c && c <= (&b->x)[axis])
+            return FALSE;
+      } else if ((&b->x)[axis] < c && c <= (&a->x)[axis])
+         return FALSE;
+   }
+   return TRUE;
+}
 
 // This only returns TRUE if we not only hit the model but did so at a
 // time before our earliest contact.
@@ -67,23 +105,50 @@ static BOOL MDDetect()
 
    r3_start_object_angles(&g_pObjPos->loc.vec, &g_pObjPos->fac, R3_DEFANG);
    r3_start_block();
-   r3_transform_w2o(&StartObjRel, &g_pStartLoc->vec);
    r3_transform_w2o(&EndObjRel, &g_pEndLoc->vec);
+   r3_transform_w2o(&StartObjRel, &g_pStartLoc->vec);
+
+   mxs_vector scale;
+   if (ObjGetScale(g_ObjCastObjID, &scale)) {
+      EndObjRel.x *= 1.0 / scale.x;
+      EndObjRel.y *= 1.0 / scale.y;
+      EndObjRel.z *= 1.0 / scale.z;
+      StartObjRel.x *= 1.0 / scale.x;
+      StartObjRel.y *= 1.0 / scale.y;
+      StartObjRel.z *= 1.0 / scale.z;
+   }
 
    g_ObjCastMDHit.a = &StartObjRel;
    g_ObjCastMDHit.b = &EndObjRel;
 
    mds_model *pModel = (mds_model *) objmodelGetModel(g_iModelIdx);
-   md_segment_hit_detect(pModel, &g_ObjCastMDHit);
+   mds_subobj *subobjs = md_subobj_list(pModel);
+   BOOL animated = FALSE;
+   for (int i = 0; i < pModel->subobjs; i++) {
+      if (subobjs[i].type != MD_SUB_NONE) {
+         animated = TRUE;
+         break;
+      }
+   }
 
-   if (g_ObjCastMDHit.hit && g_ObjCastMDHit.r < g_fEarliestTime) {
-      g_fEarliestTime = g_ObjCastMDHit.r;
+   if (animated || !SegmentMissesSphere(pModel->radius, g_ObjCastMDHit.a, g_ObjCastMDHit.b)) {
+      g_ObjCastMDHit.subobjs = subobjs;
+      if (animated && pModel->parms != 0) {
+         mds_parm *parms = getRendParms(g_ObjCastObjID, pModel);
+         g_ObjCastMDHit.parms = (parms != zero_parms) ? parms : NULL;
+      } else
+         g_ObjCastMDHit.parms = NULL;
 
-      // find intersection point in world space
-      mx_interpolate_vec(&g_pHitLoc->vec, &g_pStartLoc->vec, &g_pEndLoc->vec,
-                         g_ObjCastMDHit.r);
-      g_pHitLoc->cell = g_iCell;
-      rv = TRUE;
+      md_segment_hit_detect(pModel, &g_ObjCastMDHit);
+
+      if (g_ObjCastMDHit.hit && g_ObjCastMDHit.r < g_fEarliestTime) {
+         g_fEarliestTime = g_ObjCastMDHit.r;
+
+         mx_interpolate_vec(&g_pHitLoc->vec, &g_pStartLoc->vec, &g_pEndLoc->vec,
+                            g_ObjCastMDHit.r);
+         g_pHitLoc->cell = g_iCell;
+         rv = TRUE;
+      }
    }
 
    r3_end_block();
@@ -96,9 +161,13 @@ static BOOL MDDetect()
 // This returns whether we hit the given object, and slams the time if
 // we did.  Like MDDetect it ignores any hit later than the earliest
 // we've found.
+EXTERN void stupid_jointpos_callback(mms_model *m, int joint_id, mxs_trans *t);
+EXTERN void stupid_stretchy_joint_callback(mms_model *m,int joint_id,mxs_trans *t,quat *rot);
+
 static BOOL MeshDetect()
 {
    BOOL rv = FALSE;
+   long handle;
 
    // The mesh model will put itself into world space using its joint
    // callbacks.  So we can use our ray's endpoints unaltered.
@@ -106,10 +175,24 @@ static BOOL MeshDetect()
    g_ObjCastMeshHit.bound_center = &g_pObjPos->loc.vec;
 
    mms_model *pModel = (mms_model *) objmodelGetModel(g_iModelIdx);
+   if (CreatureGetRenderHandle(g_ObjCastObjID, &handle))
+   {
+      pModel->app_data = handle;
+      mm_set_joint_pos_cback((mmf_joint_pos_cback)CreatureMeshJointPosCallback);
+      mm_set_stretchy_joint_cback((mmf_stretchy_joint_cback)CreatureMeshStretchyJointCallback);
+   }
+   else
+   {
+      pModel->app_data = g_ObjCastObjID;
+      mm_set_joint_pos_cback(stupid_jointpos_callback);
+      mm_set_stretchy_joint_cback(stupid_stretchy_joint_callback);
+   }
    int iBuffSize = mm_buffsize(pModel, 0);
-   void *pBuff = Malloc(iBuffSize);
+   void *pBuff = temp_malloc(iBuffSize);
    mm_set_buff(pModel, 0, pBuff);
 
+   float fOldScale = mm_object_scale;
+   mm_object_scale = ObjCreatureScale(g_ObjCastObjID);
    if (mm_ray_hit_detect(pModel, &g_ObjCastMeshHit)
     && g_ObjCastMeshHit.hit_time < g_fEarliestTime) {
       g_fEarliestTime = g_ObjCastMeshHit.hit_time;
@@ -117,8 +200,9 @@ static BOOL MeshDetect()
       g_pHitLoc->cell = g_iCell;
       rv = TRUE;
    }
+   mm_object_scale = fOldScale;
 
-   Free(pBuff);
+   temp_free(pBuff);
    return rv;
 }
 
@@ -172,6 +256,15 @@ eObjCastResult ObjRaycastC(Location *pStartLoc, Location *pEndLoc, Location *pHi
       return ObjRaycast(pStartLoc, pEndLoc, pHitLoc, ShortCircuit, pObjList, nNumObjs, pObjProp, UseZeroEpsilon);
 }
 
+static BOOL ObjCastHitSky(void)
+{
+   int iPoly = PortalRaycastFindPolygon();
+   if (iPoly < 0)
+      return FALSE;
+   int iTexture = wr_cell[PortalRaycastCell]->render_list[iPoly].texture_id;
+   return iTexture >= BACKHACK_IDX && iTexture <= TEXMEM_EXT_FIRST_IDX;
+}
+
 eObjCastResult ObjRaycast(Location *pStartLoc, Location *pEndLoc,
                           Location *pHitLoc, BOOL ShortCircuit,
                           ObjID *pObjList, uint nNumObjs, IBoolProperty *pObjProp,
@@ -186,6 +279,8 @@ eObjCastResult ObjRaycast(Location *pStartLoc, Location *pEndLoc,
    g_fEarliestTime = 1.0;
    eObjCastResult rv = kObjCastNone;
    cDynArray_<ObjID, 128> ObjsCompared;
+   BOOL bNoMesh = ShortCircuit & kObjCastNoMesh;
+   ShortCircuit &= ~kObjCastNoMesh;
 
    // This is global since it's used for both kinds of object
    // intersection.
@@ -194,19 +289,32 @@ eObjCastResult ObjRaycast(Location *pStartLoc, Location *pEndLoc,
    g_pEndLoc = pEndLoc;
 
    // set up global struct for md objects
-   g_ObjCastMeshHit.early_out = ShortCircuit;
+   g_ObjCastMDHit.early_out = (ShortCircuit != 0);
 
    // set up global struct for mesh objects
    g_ObjCastMeshHit.start = &pStartLoc->vec;
    g_ObjCastMeshHit.end = &pEndLoc->vec;
-   g_ObjCastMeshHit.early_out = ShortCircuit;
+   g_ObjCastMeshHit.early_out = (ShortCircuit != 0);
+
+   g_ObjCastObjID = OBJ_NULL;
+   g_ObjCastHitObjID = OBJ_NULL;
 
    // our terrain cast gives us a ref list
    if (!PortalRaycastRefs(pStartLoc, pEndLoc, g_pHitLoc, UseZeroEpsilon)) {
       rv = kObjCastTerrain;
       g_fEarliestTime = PortalRaycastTime;
       g_pHitLoc->cell = g_iCell;
+      if (ShortCircuit == kObjCastStopAtAnyHit)
+         return rv;
+      if (ShortCircuit == kObjCastIgnoreSky)
+      {
+         if (!ObjCastHitSky())
+            return rv;
+         rv = kObjCastNone;
+      }
    }
+   else if (ShortCircuit == kObjCastIgnoreSky)
+      return kObjCastTerrain;
 
    pOldContext = r3d_state.cur_con;
    if (pOldContext)
@@ -253,6 +361,7 @@ eObjCastResult ObjRaycast(Location *pStartLoc, Location *pEndLoc,
                {
                   if (MDDetect()) {
                      rv = kObjCastMD;
+                     g_ObjCastHitObjID = g_ObjCastObjID;
                      if (ShortCircuit)
                         goto Done;
                   }
@@ -261,8 +370,9 @@ eObjCastResult ObjRaycast(Location *pStartLoc, Location *pEndLoc,
 
                case OM_TYPE_MESH:
                {
-                  if (MeshDetect()) {
+                  if (!bNoMesh && MeshDetect()) {
                      rv = kObjCastMesh;
+                     g_ObjCastHitObjID = g_ObjCastObjID;
                      if (ShortCircuit)
                         goto Done;
                   }
@@ -285,6 +395,7 @@ eObjCastResult ObjRaycast(Location *pStartLoc, Location *pEndLoc,
    }
 
 Done:
+   g_ObjCastObjID = g_ObjCastHitObjID;
    r3_done_with_context();
    if (pOldContext)
    {

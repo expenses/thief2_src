@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aiphycst.cpp,v 1.3 2000/03/06 17:19:22 toml Exp $
 //
@@ -58,8 +57,9 @@ void AIPhysCastCollectObjects()
    
    for (i = 0; i < blockings.Size(); i++)
    {
-      _g_Filters[kAIPR_Pathblocking].Append(blockings[i].object);
-      _g_Filters[kAIPR_PathblockingOrPathable].Append(blockings[i].object);
+      ObjID obj = blockings[i].object;
+      _g_Filters[kAIPR_Pathblocking].Append(obj);
+      _g_Filters[kAIPR_PathblockingOrPathable].Append(obj);
    }
    
    for (i = 0; i < pathables.Size(); i++)

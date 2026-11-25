@@ -29,5 +29,6 @@ EXTERN r3s_texture create_mipmapped_texture(grs_bitmap *src);
   // portal_free_mem_rect for each thing.  If you're mass-clearing
   // them instead, then set free_rect to false
 EXTERN void free_mipmapped_texture(r3s_texture dest, bool free_rect);
+EXTERN void mm_downsample(grs_bitmap *dest, grs_bitmap *src);
 
 #endif

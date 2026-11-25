@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aiflee.cpp,v 1.25 2000/03/16 14:17:16 bfarquha Exp $
 //
@@ -892,7 +891,9 @@ BOOL cAIFlee::CheckHitpointsFlee(const sAIFleeConditions * pConditions)
    ObjGetHitPoints(GetID(), &hp);
    ObjGetMaxHitPoints(GetID(), &maxHp);
 
-   return ((hp * 100) / maxHp <= pConditions->pctHitpoints);
+   if (maxHp > 0 && hp > 0)
+      return ((hp * 100) / maxHp <= pConditions->pctHitpoints);
+   return (0 <= pConditions->pctHitpoints);
 }
 
 

@@ -20,6 +20,7 @@
 
 #include <propdef.h>
 #include <tagfile.h>
+#include <matrixs.h>
 
 
 ///////////////////////////////////////////////
@@ -56,5 +57,20 @@ EXTERN void WeatherSetAllowed(BOOL allow);
 EXTERN void WeatherSave(ITagFile *pFile);
 EXTERN void WeatherLoad(ITagFile *pFile);
 EXTERN void WeatherFrame(ulong nMillisec);
+
+EXTERN void WeatherGetParams(int *pPrecip, float *pFreq, float *pSpeed, float *pVisDist, float *pRenderRadius,
+                             float *pAlpha, float *pBrightness, float *pSnowJitter, float *pRainLength,
+                             float *pSplashFreq, float *pSplashRadius, float *pSplashHeight, float *pSplashDuration,
+                             char *pszTexture, mxs_vector *pWind);
+EXTERN void WeatherSetParams(int precip, float freq, float speed, float visDist, float renderRadius,
+                             float alpha, float brightness, float snowJitter, float rainLength,
+                             float splashFreq, float splashRadius, float splashHeight, float splashDuration,
+                             const char *pszTexture, const mxs_vector *pWind);
+EXTERN void WeatherGetFog(int *r, int *g, int *b, float *dist);
+EXTERN void WeatherSetFog(int r, int g, int b, float dist);
+EXTERN void WeatherCopyPortalFog(void);
+EXTERN void WeatherGetFogZone(int iZone, int *r, int *g, int *b, float *dist);
+EXTERN void WeatherSetFogZone(int iZone, int r, int g, int b, float dist);
+EXTERN void WeatherGetZoneFog(int iZone, ulong *pRGB, float *pDist);
 
 #endif // ~_WEATHER_H_

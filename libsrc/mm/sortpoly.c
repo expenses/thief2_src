@@ -18,7 +18,7 @@ static int pgon_compare(const void *a, const void *b)
    mms_polysort_elt *pA=(mms_polysort_elt *)a;
    mms_polysort_elt *pB=(mms_polysort_elt *)b;
 
-   return (pA->depth < pB->depth) ? 1 : -1;
+   return (pA->depth >= pB->depth) ? -1 : 1;
 }
 
 void mm_polysort_global(mms_model *m)

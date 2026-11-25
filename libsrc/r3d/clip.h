@@ -1,7 +1,7 @@
 // $Header: x:/prj/tech/libsrc/r3d/RCS/clip.h 1.13 1998/06/18 11:25:48 JAEMZ Exp $
 
-#ifndef __CLIP_H
-#define __CLIP_H
+#ifndef __R3D_CLIP_H
+#define __R3D_CLIP_H
 
 typedef enum {
    R3_INSIDE=0,
@@ -15,6 +15,7 @@ typedef enum {
    R3_USER_CLIP    // don't view clip, but do user clipping
 } r3e_clipmode;
 
+
 EXTERN void r3_set_clipmode(r3e_clipmode e);
 EXTERN r3e_clipmode r3_get_clipmode();
 EXTERN void r3_set_clip_flags(int flags);
@@ -27,4 +28,4 @@ EXTERN void r3_set_clip(void);
 
 EXTERN void r3_std_code_points(int n, r3s_point *src);
 
-#endif // __CLIP_H
+#endif // __R3D_CLIP_H

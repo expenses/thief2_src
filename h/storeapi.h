@@ -595,6 +595,7 @@ typedef void (*tSearchPathIterateCallback) (ISearchPath *pPath,
 
 #define SEARCH_TRY_CURRENT 0x01
 #define SEARCH_STORAGES 0x02
+#define SEARCH_NAME_LIST 0x1000
 #define SEARCH_STREAMS 0x00
 
 DECLARE_INTERFACE_(ISearchPath, IUnknown)

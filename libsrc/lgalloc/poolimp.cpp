@@ -7,6 +7,7 @@
 // Implementation of pools
 //
 
+#include <windows.h>
 #include <lg.h>
 #include <pool.h>
 #include <poolimp.h>
@@ -24,7 +25,6 @@
 
 #ifdef _WIN32
 
-#include <virtmem.h>
 
 #define kPoolCoreGrowSize (1024 * 64)
 #define kPoolCoreMaxSize  (1024 * 1024 * 64)
@@ -36,6 +36,10 @@ public:
     static void   FreePage(void *);
 
 private:
+    static void   InitSizes();
+
+    static ulong  gm_nCoreGrowSize;
+    static ulong  gm_nCoreMaxSize;
     static void * gm_pCoreStack;
     static void * gm_pCoreStackLimit;
 
@@ -45,27 +49,52 @@ private:
 
 };
 
+ulong  cPoolCore::gm_nCoreGrowSize = kPoolCoreGrowSize;
+ulong  cPoolCore::gm_nCoreMaxSize = kPoolCoreMaxSize;
 void * cPoolCore::gm_pCoreStack;
 void * cPoolCore::gm_pCoreStackLimit;
 #ifdef DEBUG
 ulong cPoolCore::gm_nTotalCoreBytes;
 #endif
 
+void cPoolCore::InitSizes()
+{
+    SYSTEM_INFO sysInfo = { 0 };
+
+    GetSystemInfo(&sysInfo);
+    gm_nCoreGrowSize = sysInfo.dwAllocationGranularity;
+    if (gm_nCoreGrowSize < kPoolCoreGrowSize)
+        gm_nCoreGrowSize = kPoolCoreGrowSize;
+
+    gm_nCoreMaxSize = GetPrivateProfileInt("Allocator", "MaxPoolSize", 64, ".\\lg.ini") << 20;
+    if (gm_nCoreMaxSize < kPoolCoreMaxSize)
+    {
+        gm_nCoreMaxSize = kPoolCoreMaxSize;
+        return;
+    }
+
+    ulong nBlocks = gm_nCoreMaxSize / gm_nCoreGrowSize;
+    if (gm_nCoreMaxSize % gm_nCoreGrowSize)
+        nBlocks++;
+    gm_nCoreMaxSize = gm_nCoreGrowSize * nBlocks;
+}
+
 void * cPoolCore::AllocPage(size_t size)
 {
-    if (size % 4 != 0)
-        size += 4 - size % 4;
+    if (size & 3)
+        size = (size + 3) & ~3;
 
     if (!gm_pCoreStack)
     {
-        gm_pCoreStack = VirtualAlloc(NULL, kPoolCoreMaxSize, MEM_RESERVE, PAGE_READWRITE);
+        InitSizes();
+        gm_pCoreStack = VirtualAlloc(NULL, gm_nCoreMaxSize, MEM_RESERVE, PAGE_READWRITE);
 
 
 
 
         AssertMsg(gm_pCoreStack, "VirtualAlloc failed!");
-        VirtualAlloc(gm_pCoreStack, kPoolCoreGrowSize, MEM_COMMIT, PAGE_READWRITE);
-        gm_pCoreStackLimit = (uchar *)gm_pCoreStack + kPoolCoreGrowSize;
+        VirtualAlloc(gm_pCoreStack, gm_nCoreGrowSize, MEM_COMMIT, PAGE_READWRITE);
+        gm_pCoreStackLimit = (uchar *)gm_pCoreStack + gm_nCoreGrowSize;
     }
 
     void * pReturn = gm_pCoreStack;
@@ -73,17 +102,12 @@ void * cPoolCore::AllocPage(size_t size)
 
     while (gm_pCoreStack > gm_pCoreStackLimit)
     {
-        if (VirtualAlloc(gm_pCoreStackLimit, kPoolCoreGrowSize, MEM_COMMIT, PAGE_READWRITE))
+        if (VirtualAlloc(gm_pCoreStackLimit, gm_nCoreGrowSize, MEM_COMMIT, PAGE_READWRITE))
         {
-            gm_pCoreStackLimit = (uchar *)gm_pCoreStackLimit + kPoolCoreGrowSize;
+            gm_pCoreStackLimit = (uchar *)gm_pCoreStackLimit + gm_nCoreGrowSize;
         }
         else
         {
-
-
-
-
-            CriticalMsg("VirtualAlloc failed!");
             return NULL;
         }
     }

@@ -19,6 +19,8 @@ extern "C" {
 
 extern void (*gdd_default_flat8_canvas_table[])();
 extern void (*gdd_default_flat16_canvas_table[])();
+extern void (*gdd_default_flat32_canvas_table[])();
+extern void (*gdd_default_hw2d_canvas_table[])();
 extern void (*gdd_default_flat24_canvas_table[])();
 extern void (*gdd_default_bank8_canvas_table[])();
 extern void (*gdd_default_bank16_canvas_table[])();

@@ -110,6 +110,8 @@ static limb g_aDefLimbs[]= {\
 
 static int g_FootJoints[2]={ LANKLE, RANKLE };
 
+static char g_aJointUsesOrient[21];
+
 const sCreatureDesc sCrFrogDesc = \
 {
      kDATYPE_Burrick, // actor type
@@ -130,4 +132,6 @@ const sCreatureDesc sCrFrogDesc = \
      NULL,
      FALSE,    // is player limb
      FALSE,    // uses head tracking
+     FALSE,    // special physics
+     g_aJointUsesOrient, // per-joint orient flags
 };

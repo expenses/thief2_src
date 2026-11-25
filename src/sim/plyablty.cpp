@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sim/plyablty.cpp,v 1.10 1998/09/29 18:14:49 CCAROLLO Exp $
 
 #include <plyablty.h>
@@ -148,6 +147,7 @@ void cPlayerAbility::DefaultSetupSkill(int skillID)
    }
 
    cTagSet tags;
+   Label name;
    GetMotionTags(skillID, &tags);
    tags.Add(cTag("Event", "Motion"));
    sSchemaCallParams callParams;
@@ -158,7 +158,6 @@ void cPlayerAbility::DefaultSetupSkill(int skillID)
    if ((m_sndSchHandle = ESndPlay(&tags, PlayerObject(), GetWeaponObjID(PlayerObject()), &callParams)) == SCH_HANDLE_NULL)
    {
       // play schema
-      Label name;
       if(GetSoundSchemaName(skillID,&name))
       {
          m_sndSchHandle=SchemaPlay((Label *)&name, &callParams);

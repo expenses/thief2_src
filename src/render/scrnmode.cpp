@@ -3,10 +3,10 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/scrnmode.cpp,v 1.20 1999/10/14 15:07:08 BFarquha Exp $
 
 #include <stdlib.h>
+#include <math.h>
 #include <appagg.h>
 #include <comtools.h>
 #include <scrnmode.h>
@@ -116,6 +116,97 @@ static sScrnMode none = { 0 };  // mode with no valid fields
 void constrain(sScrnMode* target, const sScrnMode* mmin, const sScrnMode* mmax);
 
 
+EXTERN BOOL UseD3DDisplay(void);
+
+#define GRM_IS_SCALED_UI 8
+
+static grs_mode_info gSavedScaledModeInfo;
+static BOOL gScaledModeActive;
+
+static void ScrnModeApplyUiScale(sScrnMode* mode)
+{
+   if (gScaledModeActive)
+   {
+      gScaledModeActive = FALSE;
+      grd_mode_info[1] = gSavedScaledModeInfo;
+   }
+
+   if ((mode->flags & kScrnModeNoCheck) || !(mode->flags & kScrnMode3dDriver) ||
+       !(mode->flags & kScrnModePersistent) || (mode->flags & kScrnModeEditor))
+      return;
+   if (!UseD3DDisplay())
+      return;
+
+   int idx = ScrnFindModeFlags(mode->w, mode->h, mode->bitdepth, 0);
+   if (idx == -1 || idx < 0)
+      return;
+   grs_mode_info *src_info = &grd_mode_info[idx];
+   if (mode->w <= 640 || mode->h <= 480)
+      return;
+
+   int vals[2];
+   int cnt = 2;
+   if (!config_get_value("d3d_disp_scaled_2d_overlay", CONFIG_INT_TYPE, (config_valptr)vals, &cnt) || cnt == 0)
+      return;
+
+   int w = mode->w;
+   int h = mode->h;
+   int new_w, new_h;
+
+   if (cnt == 1)
+   {
+      int div = vals[0];
+      if (div <= 0 || div > 64 || div <= 1)
+         return;
+      while (w % div != 0 || h % div != 0 || w / div < 640 || h / div < 480)
+      {
+         div--;
+         if (div <= 1)
+            return;
+      }
+      if (div <= 1)
+         return;
+      new_w = w / div;
+      new_h = h / div;
+   }
+   else if (cnt == 2)
+   {
+      new_w = vals[0] & ~1;
+      new_h = vals[1] & ~1;
+      if (new_w < 640 || new_h < 480 || new_w > w || new_h > h)
+         return;
+
+      double aspect = (double)w / (double)h;
+      if (!(fabs(aspect - (double)new_w / (double)new_h) < 1e-6))
+      {
+         if ((double)w / new_w * new_h > (double)h)
+            new_h = (int)(__int64)((double)new_w / aspect) & ~1;
+         else
+         {
+            if ((double)h / new_h * new_w > (double)w)
+               return;
+            new_w = (int)(__int64)((double)new_h * aspect) & ~1;
+         }
+      }
+   }
+   else
+      return;
+
+   if (new_w != w || new_h != h)
+   {
+      gSavedScaledModeInfo = grd_mode_info[1];
+      grd_mode_info[1] = *src_info;
+      grd_mode_info[1].flags |= GRM_IS_SCALED_UI;
+      mode->flags |= kScrnModeNoCheck;
+      grd_mode_info[1].mode_2d = 1;
+      grd_mode_info[1].h = new_h;
+      grd_mode_info[1].w = new_w;
+      mode->w = new_w;
+      mode->h = new_h;
+      gScaledModeActive = TRUE;
+   }
+}
+
 BOOL ScrnModeSet(const sScrnMode* mmin, const sScrnMode* prefer, const sScrnMode* mmax)
 {
    // Get rid of null pointers, for convenience
@@ -181,6 +272,8 @@ BOOL ScrnModeSet(const sScrnMode* mmin, const sScrnMode* prefer, const sScrnMode
    Assert_(!(VALID(mmin,Flags) && (~target.flags & mmin->flags)));
 
 
+   target.flags |= prefer->flags & kScrnModePersistent;
+   ScrnModeApplyUiScale(&target);
    return ScrnSetModeRaw(&target);
 }
 
@@ -228,6 +321,10 @@ static void constrain(sScrnMode* target, const sScrnMode* mmin, const sScrnMode*
 EXTERN BOOL g_no_dx6;
 EXTERN BOOL g_lgd3d;
 EXTERN int g_lgd3d_device_index;
+EXTERN sGrModeInfo g_DesktopModeInfo;
+
+BOOL gScrnPersistent;
+static sScrnMode gCurScrnMode;
 
 void dump_screen_mode(const sScrnMode* mode);
 
@@ -250,23 +347,16 @@ BOOL ScrnSetModeRaw(const sScrnMode* mode)
 #endif //PLAYTEST
 
     // First, figure out our display
-    GUID *pDD;
+    GUID *pDD = NULL;
     int flags = 0;
     int kind = (mode->flags & kScrnMode2dDriver) ? kDispFullScreen : kDispDebug;
-    int modeflags = 0;
+    int modeflags = (mode->flags & kScrnModeNoCheck) ? kScrnFindNoCheck : 0;
 
     if (kind == kDispFullScreen && (mode->flags & kScrnMode3dDriver))
     {
-
-        //zb:
 #ifndef SHIP
-        //temp
-
-
         if( config_is_defined("local_debugging") )
         {
-
-
             int num_devices = g_no_dx6 ? 0 : lgd3d_enumerate_devices();
 
             if( (num_devices > 0) && (lgd3d_get_device_info(0)->flags & LGD3DF_CAN_DO_WINDOWED) )
@@ -282,30 +372,25 @@ BOOL ScrnSetModeRaw(const sScrnMode* mode)
                 Warning(("Can't use hardware debugging in window, trying software.\nComment out \"local_debugging\" in your user.cfg\n"));
                 kind = kDispDebug;
 
-                //copied from below:
-                // we're not doing hardware; check if we can preserve our current ddraw...
-                if (ScrnFindModeFlags(mode->w,mode->h,mode->bitdepth,modeflags) != SCR_NOMODE)
-                    // OK, preserve current ddraw!
-                    pDD = (GUID*)&SCRNMAN_PRESERVE_DDRAW;  // Direct draw guid
+                if (ScrnFindModeFlags(mode->w,mode->h,mode->bitdepth,modeflags | kScrnFindDefault) != SCR_NOMODE)
+                    pDD = (GUID*)&SCRNMAN_PRESERVE_DDRAW;
                 else
-                    // Nope, go for primary!
                     pDD = NULL;
             }
         }
         else
         {
 #endif
-            // @TODO: modularize this out when it comes time for OpenGL or other 3d APIs
             int num_devices = g_no_dx6 ? 0 : lgd3d_enumerate_devices();
             if (num_devices > 0)
             {
-                int idx = num_devices - 1;
+                int idx = 0;
                 if (config_get_int("d3d_driver_index",&idx))
                 {
                     if (idx < 0) idx += num_devices;
                     if (idx < 0 || idx >= num_devices)
                     {
-                        idx = num_devices -1;
+                        idx = 0;
                         Warning(("D3D driver index %d is out of range, using %d",idx));
                     }
                 }
@@ -330,12 +415,9 @@ BOOL ScrnSetModeRaw(const sScrnMode* mode)
         }
 #endif
     } else {
-        // we're not doing hardware; check if we can preserve our current ddraw...
-        if (ScrnFindModeFlags(mode->w,mode->h,mode->bitdepth,modeflags) != SCR_NOMODE)
-            // OK, preserve current ddraw!
-            pDD = (GUID*)&SCRNMAN_PRESERVE_DDRAW;  // Direct draw guid
+        if (ScrnFindModeFlags(mode->w,mode->h,mode->bitdepth,modeflags | kScrnFindDefault) != SCR_NOMODE)
+            pDD = (GUID*)&SCRNMAN_PRESERVE_DDRAW;
         else
-            // Nope, go for primary!
             pDD = NULL;
     }
 
@@ -349,39 +431,40 @@ BOOL ScrnSetModeRaw(const sScrnMode* mode)
         }
 #endif
 
-        BOOL match = (ScrnSetDisplay(kind,flags,pDD) == 0);
+    if (!config_is_defined("dont_force_strictmonitors"))
+        flags |= kDispStrictMonitors;
 
-        //
-        // Test against current mode
-        //
-        sScrnMode cur;
-        ScrnModeGet(&cur);
+    ScrnSetDisplay(kind,flags,pDD);
 
-        match = match && VALID(&cur,Dims) && mode->w == cur.w && mode->h == cur.h;
-        match = match && VALID(&cur,BitDepth) && mode->bitdepth == cur.bitdepth;
+    sScrnMode cur;
+    ScrnModeGet(&cur);
 
-        //if (match)
-            //return TRUE;
+    ScrnClear();
 
-        ScrnClear();
+    ScrnMode modenum = ScrnFindModeFlags(mode->w,mode->h,mode->bitdepth,modeflags | kScrnFindDefault);
+    if (modenum == SCR_NOMODE)
+        return FALSE;
 
-        //
-        // Now find and set the mode
-        //
-
-        ScrnMode modenum = ScrnFindModeFlags(mode->w,mode->h,mode->bitdepth,modeflags);
-
-        if (modenum == SCR_NOMODE)
+    if (config_is_defined("single_display_mode"))
+    {
+        if (gr_find_mode_flags(g_DesktopModeInfo.w,g_DesktopModeInfo.h,g_DesktopModeInfo.bitDepth,0) < 0)
             return FALSE;
+        if ((mode->flags ^ gCurScrnMode.flags) & (kScrnMode3dDriver|kScrnModeEditor|kScrnModeNoCheck))
+            g_bScrnForceSetRes = TRUE;
+    }
 
-        if (ScrnSetRes(modenum,kScrnPreservePal|MODE_CLEAR_BIT) == FALSE)
-            return FALSE;
+    g_DesktopModeInfo.flags = (g_DesktopModeInfo.flags & ~kGrModeIsNative) | (mode->flags & kScrnModeEditor);
+    gScrnPersistent = (mode->flags & kScrnModePersistent) != 0;
 
-        return TRUE;
-};
+    if (ScrnSetRes(modenum,kScrnPreservePal|MODE_CLEAR_BIT|((mode->flags & kScrnModeNoCheck) << kScrnNoCheckToSetModeShift)) == FALSE)
+        return FALSE;
+
+    gCurScrnMode = *mode;
+    return TRUE;
+}
 
 
-void ScrnModeCopy(sScrnMode* targ, const sScrnMode* src, int fields)
+sScrnMode* ScrnModeCopy(sScrnMode* targ, const sScrnMode* src, int fields)
 {
    sScrnMode dummy;
    dummy.valid_fields = src->valid_fields & fields;
@@ -404,7 +487,11 @@ void ScrnModeCopy(sScrnMode* targ, const sScrnMode* src, int fields)
       targ->flags = src->flags;
       targ->valid_fields |= kScrnModeFlagsValid;
    }
-
+   else if (src->flags & kScrnModePersistent)
+      targ->flags |= kScrnModePersistent;
+   else
+      targ->flags &= ~kScrnModePersistent;
+   return targ;
 }
 
 ////////////////////////////////////////
@@ -529,6 +616,19 @@ void ScrnModeValidate(sScrnMode* targ)
        && (targ->flags & (kScrnModeFullScreen|kScrnMode2dDriver)) == kScrnModeFullScreen)
    {
       targ->flags &= ~kScrnModeFullScreen;
+   }
+
+   if (!(targ->flags & kScrnModeEditor) && config_is_nonzero("force_32bit"))
+   {
+      targ->valid_fields |= kScrnModeBitDepthValid;
+      targ->bitdepth = 32;
+   }
+
+   if ((config_is_defined("force_windowed") && !(targ->flags & kScrnModeEditor))
+       || ((targ->flags & kScrnModeEditor) && config_is_defined("editor_disable_gdi")))
+   {
+      targ->flags = (targ->flags & ~kScrnModeFullScreen) | kScrnModeWindowed | kScrnMode2dDriver;
+      targ->valid_fields |= kScrnModeFlagsValid;
    }
 }
 

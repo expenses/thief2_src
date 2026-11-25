@@ -31,4 +31,11 @@ extern gdupix_func flat16_clut_upix16;
 extern gdupix_func flat16_solid_upix16;
 extern gdupix_func flat16_xor_upix16;
 extern gdupix_func flat16_tluc_upix16;
+
+extern gdupix_func flat16_norm_upix32;
+extern gdupix_func flat16_clut_upix32;
+
+#ifdef __cplusplus
+};
+#endif
 #endif

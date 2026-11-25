@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/engfeat/engfeat.cpp,v 1.75 2000/01/24 12:08:42 adurant Exp $
 
 //#define PROFILE_ON
@@ -53,6 +52,7 @@
 #include <doorphys.h>
 #include <doorrep.h>
 #include <scrptprp.h>
+#include <objremap.h>
 #include <lockprop.h>
 #include <contain.h>
 #include <contprop.h>
@@ -99,6 +99,7 @@
 
 // For collision bashing
 #include <filevar.h>
+#include <drkset.h>
 #include <stimtype.h>
 #include <stimbase.h>
 #include <stimsens.h>
@@ -190,6 +191,37 @@ class cBashVars : public cFileVar<sBashVars,&gBashVarDesc>
 // The variable itself
 //
 static cBashVars gBashVars;
+
+////////////////////////////////////////////////////////////
+// MISC DARK SETTINGS GAMESYS VAR
+//
+
+static sFieldDesc dark_settings_fields[] =
+{
+   { "Custom MetaProp action targets", kFieldTypeBool, FieldLocation(sDarkSettingsVar,bCustomMetaPropActionTargets) },
+};
+
+static sStructDesc dark_settings_sdesc = StructDescBuild(sDarkSettingsVar,kStructFlagNone,dark_settings_fields);
+
+sFileVarDesc gDarkSettingsVarDesc =
+{
+   kGameSysVar,
+   "DRKSET",
+   "Misc Dark Settings",
+   FILEVAR_TYPE(sDarkSettingsVar),
+   { 1, 0},
+   { 1, 0},
+};
+
+static sDarkSettingsVar def_dark_settings;
+
+void cDarkSettingsVar::Reset()
+{
+   sDarkSettingsVar& vars = *this;
+   vars = def_dark_settings;
+}
+
+cDarkSettingsVar gDarkSettingsVar;
 
 ////////////////////////////////////////////////////////////
 // GAME IMPACT LISTENER
@@ -382,6 +414,7 @@ void EngineFeaturesInit(void)
    FrobPropsInit();
    RotDoorPropertyInit();
    TransDoorPropertyInit();
+   DoorStaticLightPropInit();
    SetupAllTweqs();
    InitWeapon();
    InitWeaponHaloSystem();
@@ -404,6 +437,7 @@ void EngineFeaturesInit(void)
    QuestReactionsInit();
    FlowGroupPropInit();
    BashPropsInit();
+   StructDescRegister(&dark_settings_sdesc);
 #ifdef NEW_NETWORK_ENABLED
    TagsNetInit();
    SoundNetInit();
@@ -433,6 +467,7 @@ void EngineFeaturesTerm(void)
    TermWeaponHaloSystem();
    TermWeapon();
    TerminateTweqs();
+   DoorStaticLightTerm();
    TransDoorPropertyTerm();
    RotDoorPropertyTerm();
    TermPanelTools();
@@ -473,9 +508,11 @@ static void sim_msg(const sDispatchMsg* msg, const sDispatchListenerDesc* )
    {
       case kSimInit:
       case kSimResume:
+         DoorStaticLightBuild();
          break;
 
       case kSimSuspend:
+         DoorStaticLightReset();
          break;
    }
 }
@@ -541,6 +578,35 @@ void EngineFeaturesPostRender(void)
 
 static ulong our_factory_id;
 
+struct sScriptManTimerID
+{
+   int id;
+};
+
+sFileVarDesc gScriptManTimerIDDesc =
+{
+   kCampaignVar,
+   "SMANTIMRVAR",
+   "ScriptMan Timer ID Counter",
+   FILEVAR_TYPE(sScriptManTimerID),
+   { 1, 0},
+   { 1, 0},
+};
+
+class cScriptManTimerID : public cFileVar<sScriptManTimerID,&gScriptManTimerIDDesc>
+{
+public:
+   void Reset()
+   {
+      id = 1;
+   }
+};
+
+static cScriptManTimerID gScriptManTimerID;
+
+BOOL gScriptStateAltEnabled;
+void *gScriptStateAltData;
+
 static void db_message(DispatchData* msg)
 {
    msgDatabaseData info;
@@ -552,7 +618,13 @@ static void db_message(DispatchData* msg)
       case kDatabaseLoad:
          // @TODO: we need a per-object script persistence api so we can do sub-partitioning.
          if (msg->subtype & kDBMission)
+         {
+            if (!gScriptStateAltData)
+               gScriptManTimerID.Reset();
             ScriptStateLoad(info.load);
+         }
+         else if (gScriptStateAltEnabled && msg->subtype == (kObjPartConcrete | kDatabaseLoad) && gScriptStateAltData)
+            ScriptStateLoadAlt(info.load);
          break;
       case kDatabasePostLoad:
          PostLoadLockBuild();
@@ -581,6 +653,8 @@ static void db_message(DispatchData* msg)
       case kDatabaseSave:
          if (msg->subtype & kDBMission)  // @TODO: see above partitioning comment
             ScriptStateSave(info.save);
+         else if (gScriptStateAltEnabled && msg->subtype == (kObjPartConcrete | kObjPartBriefcase | kDatabaseSave) && gScriptStateAltData)
+            ScriptStateSaveAlt(info.save);
          break;
    }
 
@@ -729,6 +803,7 @@ sLoopModeDesc EngineFeaturesClients =
 
 void EngineFeaturesCreate(void)
 {
+   g_pfnPersistObjRemap = ObjRemapOnLoad;
    ILoopClientFactory *factory=CreateLoopFactory(our_array);
    AutoAppIPtr(LoopManager);
    pLoopManager->AddClientFactory(factory,&our_factory_id);

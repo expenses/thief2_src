@@ -13,6 +13,7 @@
 #include <grd.h>
 #include <grmalloc.h>
 #include <valloc.h>
+#include <hw2dapi.h>
 
 #define MAX_CB 8
 typedef struct cb_entry_struct {
@@ -75,6 +76,14 @@ void gr_set_canvas (grs_canvas *c)
 
    grd_canvas = c;
 
+   if (c->bm.flags&BMF_RELOCATABLE) {
+      if (g_pHW2D) {
+         gdd_canvas_table = gdd_hw2d_canvas_table;
+         goto do_callbacks;
+      }
+   } else if (g_pHW2D)
+      IHW2DRenderer_Update(g_pHW2D, &c->bm);
+
    if (c->bm.flags&BMF_DEV_MUST_BLIT) {
       gdd_canvas_table = gdd_dispdev_canvas_table;
    } else {
@@ -100,11 +109,15 @@ void gr_set_canvas (grs_canvas *c)
       case BMT_MODEX:
          gdd_canvas_table = gdd_modex_canvas_table;
          break;
+      case BMT_FLAT32:
+         gdd_canvas_table = gdd_flat32_canvas_table;
+         break;
       default:
          Warning(("gr_set_canvas(): unsupported canvas bitmap type."));
       }
    }
 
+do_callbacks:
    cbe = cb_list;
    while (cbe!=NULL) {
       cbe->callback(c);
@@ -169,7 +182,7 @@ void gr_free_ytab(grs_canvas *c)
 
 void gr_init_canvas (grs_canvas *c, uchar *p, uint type, int w, int h)
 {
-   gr_init_bitmap (&c->bm, p, type, 0, w, h);
+   gr_init_bitmap (&c->bm, p, type, (type == BMT_FLAT32) ? BMF_RGB_888 : 0, w, h);
    gr_init_gc (c);
    c->ytab = NULL;
 }
@@ -208,7 +221,7 @@ void gr_make_canvas (grs_bitmap *bm, grs_canvas *c)
 
    // If the bits are relocatable, need to monitor the canvas bits as well.
    if (bm->flags&BMF_RELOCATABLE)
-      vMonitor(&c->bm.bits);
+      vMonitor(&c->bm.bits, &c->bm.row);
 
    gr_init_gc(c);
    c->ytab = NULL;
@@ -224,7 +237,7 @@ grs_canvas *gr_alloc_canvas (uint type, int w, int h)
    gr_init_canvas (c, NULL, type, w, h);
    p = &(c->bm.bits);
    if (c->bm.flags&BMF_DEVICE_VIDMEM) {
-      if (vAlloc(p, w, h))
+      if (vAlloc(p, &c->bm.row, w, h))
          c->bm.flags|=BMF_RELOCATABLE;
    } else {
       switch (c->bm.type) {
@@ -249,6 +262,8 @@ void gr_close_canvas(grs_canvas *c)
    if (c->ytab != NULL)
       gr_free_ytab(c);
    gr_close_bitmap(&(c->bm));
+   if (grd_canvas == c)
+      grd_canvas = NULL;
 }
 
 gr_free_canvas (grs_canvas *c)
@@ -260,6 +275,8 @@ gr_free_canvas (grs_canvas *c)
    else
       gr_free (c->bm.bits);
    gr_free (c);
+   if (grd_canvas == c)
+      grd_canvas = NULL;
 }
 
 grs_canvas *gr_alloc_sub_canvas (grs_canvas *c, int x, int y,
@@ -291,7 +308,3 @@ void gr_cset_fix_cliprect(grs_canvas* c, fix l, fix t, fix r, fix b)
    clip->f.bot=  gr_min(safe->f.bot  ,b);           
 }
 
-void gr_safe_cset_fix_cliprect(grs_canvas* c, fix l, fix t, fix r, fix b)
-{
-   gr_cset_fix_cliprect(c, l, t, r, b);
-}

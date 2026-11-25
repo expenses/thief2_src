@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/ui/uiloop.cpp,v 1.41 1999/06/09 17:28:25 ccarollo Exp $
 
 #include <stdlib.h>
@@ -80,6 +79,13 @@ static IDataSource* load_cursor(const char* resname)
 
    bm = (grs_bitmap*)pCopyBm->Lock(); 
    ubyte* bits = bm->bits; 
+
+   if (bm->type == BMT_FLAT32 || !(*(ushort *)&bm->exflags & BMF_MIPMAP))
+   {
+      pCopyBm->Unlock(); 
+      SafeRelease(pRes);
+      return pCopyBm; 
+   }
 
    // now view the cursor as a palette
    IRes* pPalRes = pResMan->Retype(pRes,RESTYPE_PALETTE,0);    

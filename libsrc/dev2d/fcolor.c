@@ -42,6 +42,23 @@ int gr_make_screen_fcolor(int lrgb)
          gr_make_pal16(0, 1, &retval, pal_entry, &bmask);
          return retval;
       }
+      case 32:
+      {
+         grs_rgb_bitmask bmask;
+         ushort retval;
+         uchar pal_entry[4];
+         pal_entry[0] = lrgb&0xff;
+         pal_entry[1] = (lrgb>>8)&0xff;
+         pal_entry[2] = (lrgb>>16)&0xff;
+         pal_entry[3] = 0xff;
+
+         bmask.red = 0xf800;
+         bmask.green = 0x7e0;
+         bmask.blue = 0x1f;
+         bmask.alpha = 0;
+         gr_make_pal16(0, 1, &retval, pal_entry, &bmask);
+         return retval;
+      }
    }
    Warning(("gr_make_screen_fcolor(): Unsupported bitdepth\n"));
    return 0;

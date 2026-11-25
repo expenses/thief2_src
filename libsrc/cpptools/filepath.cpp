@@ -29,6 +29,7 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <lg_file.h>
 
 #ifndef DEBUG_REDUCE
 #define DEBUG_REDUCE 0
@@ -179,7 +180,7 @@ BOOL cFilePath::PathExists() const
     // Previously used access(), but that doesn't distinguish between
     // a file and a directory:
     // int result = access(pName, 0);
-    int result = _stat(pName, &StatBuf);
+    int result = lg_stat(pName, &StatBuf);
     if (result == 0) {
        // Okay, it exists -- is it actually a directory?
        if (S_ISDIR(StatBuf.st_mode)) {
@@ -366,7 +367,7 @@ BOOL cFilePath::operator==(const cFilePath &FilePath) const
 //
 
 #if defined(_WIN32)
-#define IsFoundDir(fd) ((fd).dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+#define IsFoundDir(fd) ((fd).attrib & _A_SUBDIR)
 #endif
 
 BOOL sFindContext::DoFindFirst(tFindState WhatToFind, const cStr & StrSpec,
@@ -375,33 +376,33 @@ BOOL sFindContext::DoFindFirst(tFindState WhatToFind, const cStr & StrSpec,
     BEGIN_DEBUG_MSG2("sfc DoFindFirst(%d,%s,)",WhatToFind,StrSpec.BufIn());
 #if defined(_WIN32)
     DebugMsg("...Win32");
-    if (PlatformFindContext.hContext)
-        if (!FindClose(PlatformFindContext.hContext))
+    if (PlatformFindContext.hContext != -1)
+        if (_findclose(PlatformFindContext.hContext) != 0)
+        {
+            PlatformFindContext.hContext = -1;
             return FALSE;
+        }
 
-    WIN32_FIND_DATA FindData;
+    struct _finddata_t FindData;
 
-    if ((PlatformFindContext.hContext = FindFirstFile(StrSpec, &FindData)) != INVALID_HANDLE_VALUE)
+    if ((PlatformFindContext.hContext = _findfirst(StrSpec, &FindData)) != -1)
     {
-        DebugMsg2("FindFirstFile(%s) %c",(char*)FindData.cFileName, IsFoundDir(FindData)?'d':'f');
+        DebugMsg2("_findfirst(%s) %c",(char*)FindData.name, IsFoundDir(FindData)?'d':'f');
         while ((WhatToFind == kFindingFiles) ? IsFoundDir(FindData) : !IsFoundDir(FindData))
         {
-            if (!FindNextFile(PlatformFindContext.hContext, &FindData))
+            if (_findnext(PlatformFindContext.hContext, &FindData) != 0)
             {
-                FindClose(PlatformFindContext.hContext);
-                PlatformFindContext.hContext = NULL;
+                _findclose(PlatformFindContext.hContext);
+                PlatformFindContext.hContext = -1;
                 Finding = kFindingNone;
                 return FALSE;
             }
-            DebugMsg2("... skipped, trying  %s %c",(char*)FindData.cFileName, IsFoundDir(FindData)?'d':'f');
+            DebugMsg2("... skipped, trying  %s %c",(char*)FindData.name, IsFoundDir(FindData)?'d':'f');
         }
         Finding = WhatToFind;
-        StrResult = FindData.cFileName;
+        StrResult = FindData.name;
         return TRUE;
     }
-
-    PlatformFindContext.hContext = NULL;
-    Finding = kFindingNone;
 
 #else   /* Windows or Dos */
     DebugMsg("...Win/Dos");
@@ -458,29 +459,29 @@ BOOL sFindContext::DoFindFirst(tFindState WhatToFind, const cStr & StrSpec,
 BOOL sFindContext::DoFindNext(cStr & StrResult)
 {
     #if defined(_WIN32)
-    if (!PlatformFindContext.hContext)
+    if (PlatformFindContext.hContext == -1)
         return FALSE;
 
-    WIN32_FIND_DATA FindData;
+    struct _finddata_t FindData;
 
-    if (FindNextFile(PlatformFindContext.hContext, &FindData))
+    if (_findnext(PlatformFindContext.hContext, &FindData) == 0)
     {
         while ((Finding == kFindingFiles) ? IsFoundDir(FindData) : !IsFoundDir(FindData))
         {
-            if (!FindNextFile(PlatformFindContext.hContext, &FindData))
+            if (_findnext(PlatformFindContext.hContext, &FindData) != 0)
             {
-                FindClose(PlatformFindContext.hContext);
-                PlatformFindContext.hContext = NULL;
+                _findclose(PlatformFindContext.hContext);
                 Finding = kFindingNone;
+                PlatformFindContext.hContext = -1;
                 return FALSE;
             }
         }
-        StrResult = FindData.cFileName;
+        StrResult = FindData.name;
         return TRUE;
     }
 
-    FindClose(PlatformFindContext.hContext);
-    PlatformFindContext.hContext = NULL;
+    _findclose(PlatformFindContext.hContext);
+    PlatformFindContext.hContext = -1;
     Finding = kFindingNone;
     return FALSE;
 
@@ -633,10 +634,10 @@ BOOL cFilePath::FindNext(cFilePath &fp, sFindContext& FC) const
 void cFilePath::FindDone(sFindContext & fc) const
 {
     #if defined(_WIN32)
-    if (fc.PlatformFindContext.hContext)
+    if (fc.PlatformFindContext.hContext != -1)
     {
-        FindClose(fc.PlatformFindContext.hContext);
-        fc.PlatformFindContext.hContext = NULL;
+        _findclose(fc.PlatformFindContext.hContext);
+        fc.PlatformFindContext.hContext = -1;
         fc.Finding = sFindContext::kFindingNone;
     }
     #endif

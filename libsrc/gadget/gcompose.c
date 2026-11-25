@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/libsrc/gadget/gcompose.c,v 1.9 1998/04/09 14:06:24 mahk Exp $
 
 #include <string.h>
@@ -136,7 +135,7 @@ static void default_gui_clear(GUIcompose* c, Rect* r)
       gr_set_cliprect(r->ul.x,r->ul.y,r->lr.x,r->lr.y);
    else
       gr_set_cliprect(0,0,c->canv.bm.w,c->canv.bm.h);
-   gr_clear(0);
+   gd_clear_alpha(0, 255);
    grd_gc.clip = _clip;
 }
 

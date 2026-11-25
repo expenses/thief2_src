@@ -27,6 +27,10 @@
 #include <cel.h>
 #include <pjfli.h>
 #include <bitmap.h>
+#include <resmtl.h>
+#include <imgdds.h>
+#include <tga.h>
+#include <memall.h>
 
 //	----------------------------------------------------------
 //
@@ -356,7 +360,7 @@ void CelGetPall(uchar *pall, uchar *buff, int shifter)
 //
 //	CelReadFrame() reads in a frame from the .cel file.
 
-bool CelReadFrame(IStoreStream *pStream, uchar *bits, short w, short h, bool palOnly)
+bool CelReadFrame(IStoreStream *pStream, uchar *bits, short w, short h, BOOL palOnly)
 {
 	Fli_frame frameInfo;
 	Chunk_id chunk;
@@ -378,11 +382,7 @@ READFRAME:
 	if (frameInfo.type != FCID_FRAME)
 		{
 		Warning(("CelReadFrame: missing frame chunk\n"));
-		if (buff)
-			{
-			Free(buff);
-			return FALSE;
-			}
+		return FALSE;
 		}
 
 //	Allocate buffer
@@ -390,10 +390,7 @@ READFRAME:
 	if (buff == NULL)
 		{
 		fullLen = (long) w * (long) h;
-		if (fullLen < frameInfo.size)
-			buff = (uchar *) Malloc(fullLen);
-		else
-			buff = (uchar *) Malloc(frameInfo.size);
+		buff = (uchar *) Malloc(max(fullLen, frameInfo.size));
 		if (buff == NULL)
 			return FALSE;
 		}
@@ -491,28 +488,54 @@ chunk.size - sizeof(chunk), fullLen));
 
 grs_bitmap *ResCelReadImage(IStoreStream *pStream, IResMemOverride *pResMem)
 {
-	Fli_head celHead;
 	grs_bitmap *bm;
 	uchar *bits;
+	ulong pal[256];
+	Fli_head celHead;
 
 //	Read header, check for error
 
+	pStream->SetPos(0);
 	pStream->Read(sizeof(celHead), (char *) &celHead);
 	if ((celHead.type != FLIHR_MAGIC) && (celHead.type != FLIH_MAGIC))
 		return NULL;
 
+	if (g_bForce32BitTextures)
+		{
+		if (g_pResImagePal && !(g_pResImageMaterial && (g_pResImageMaterial->flags & kMtlForceLocalPal)))
+			memcpy(pal, g_pResImagePal, 256 * 3);
+		else
+			{
+			pStream->SetPos(celHead.frame1_oset);
+			if (!CelReadFrame(pStream, (uchar *) pal, celHead.width, celHead.height, TRUE))
+				return NULL;
+			}
+		ResImagePal24To32((uchar *) pal, 256);
+		}
+
 //	Seek to first frame, set up bitmap, read it
 
-	bm = (grs_bitmap *) pResMem->ResMalloc(celHead.width * celHead.height + sizeof(grs_bitmap));
+	bm = (grs_bitmap *) pResMem->ResMalloc((g_bForce32BitTextures ? 4 : 1) * celHead.width * celHead.height + sizeof(grs_bitmap));
 	bits = (uchar *) (bm + 1);
 	pStream->SetPos(celHead.frame1_oset);
-	if (!CelReadFrame(pStream, bits, celHead.width, celHead.height, FALSE))
+	if (CelReadFrame(pStream, bits, celHead.width, celHead.height, FALSE))
 		{
-		pResMem->ResFree(bm);
-		return NULL;
+		if (!g_bForce32BitTextures)
+			{
+			gr_init_bitmap(bm, bits, BMT_FLAT8, 0, celHead.width, celHead.height);
+			return bm;
+			}
+		int n = celHead.width * celHead.height;
+		uchar *src = bits + n - 1;
+		ulong *dst = (ulong *) bits + n - 1;
+
+		for (; n != 0; n--)
+			*dst-- = pal[*src--];
+		gr_init_bitmap(bm, bits, BMT_FLAT32, BMF_TRANS, celHead.width, celHead.height);
+		return bm;
 		}
-	gr_init_bitmap(bm, bits, BMT_FLAT8, 0, celHead.width, celHead.height);
-	return bm;
+	pResMem->ResFree(bm);
+	return NULL;
 }
 
 void *ResCelReadPalette(IStoreStream *pStream, IResMemOverride *pResMem)
@@ -520,16 +543,15 @@ void *ResCelReadPalette(IStoreStream *pStream, IResMemOverride *pResMem)
 	Fli_head celHead;
 	uint8 *pal;
 
+	pStream->SetPos(0);
 	pStream->Read(sizeof(celHead), (char *) &celHead);
 	if ((celHead.type != FLIHR_MAGIC) && (celHead.type != FLIH_MAGIC))
 		return NULL;
 
 	pal = (uint8 *) pResMem->ResMalloc(256 * 3);
 	pStream->SetPos(celHead.frame1_oset);
-	if (!CelReadFrame(pStream, pal, celHead.width, celHead.height, TRUE))
-		{
-		pResMem->ResFree(pal);
-		return NULL;
-		}
-	return pal;
+	if (CelReadFrame(pStream, pal, celHead.width, celHead.height, TRUE))
+		return pal;
+	pResMem->ResFree(pal);
+	return NULL;
 }

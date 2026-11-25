@@ -33,7 +33,7 @@ extern void gr_cset_fix_cliprect(grs_canvas* c, fix l, fix t, fix r, fix b);
 #define gr_set_fix_cliprect(l, t, r, b) \
          gr_cset_fix_cliprect(grd_canvas,l,t,r,b)
 
-extern void gr_safe_cset_fix_cliprect(grs_canvas* c, fix l, fix t, fix r, fix b);
+#define gr_safe_cset_fix_cliprect(c, l, t, r, b) gr_cset_fix_cliprect(c, l, t, r, b)
 
 #define gr_safe_cset_cliprect(canv, l, t, r, b)        \
       gr_safe_cset_fix_cliprect(canv,fix_make(l,0),fix_make(t,0),fix_make(r,0),fix_make(b,0))

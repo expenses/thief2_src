@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkbreth.cpp,v 1.6 1999/12/20 16:46:54 adurant Exp $
 #include <drkbreth.h>
 #include <brethprp.h>
@@ -31,6 +30,9 @@
 #include <camera.h>
 #include <objedit.h>
 #include <physapi.h>
+#include <creature.h>
+#include <creatur_.h>
+#include <crjoint.h>
 #include <phmoapi.h>
 
 // Include these last 
@@ -253,7 +255,6 @@ void BreathSimUpdateFrame(int ms)
 	   if (PhysObjHasPhysics(obj))
 	     {
 	       int cell = CellFromLoc(&loc);
-	       CameraGetLocation(PlayerCamera(),&loc.vec,NULL);
 	       PhysGetSubModLocation(obj,PLAYER_HEAD,&loc.vec);
 	       mxs_vector eye_offset = PlayerGetEyeOffset();
 	       mx_addeq_vec(&loc.vec,&eye_offset);
@@ -271,6 +272,30 @@ void BreathSimUpdateFrame(int ms)
 	       loc.cell = -1; 
 	       loc.hint = cell; 
 	     }
+	 else
+	 {
+	    int idx = obj_chandle_id(obj);
+	    cCreature* pCreature = idx > 0 ? CreatureHandle(idx)->pCreature : NULL;
+	    if (pCreature)
+	    {
+	       const sCreatureDesc* pDesc = pCreature->GetCreatureDesc();
+	       int head = pDesc->pJointMap[kCJ_Head];
+	       if (head != -1)
+	       {
+	          int neck = pDesc->pJointMap[kCJ_Neck];
+	          int cell = CellFromLoc(&loc);
+	          if (neck == -1)
+	             loc.vec = pCreature->GetJoint(head);
+	          else
+	          {
+	             mx_add_vec(&loc.vec,&pCreature->GetJoint(neck),&pCreature->GetJoint(head));
+	             mx_scaleeq_vec(&loc.vec,0.5);
+	          }
+	          loc.cell = -1;
+	          loc.hint = cell;
+	       }
+	    }
+	 }
 	 
          int cell = CellFromLoc(&loc); 
          if (cell == -1)

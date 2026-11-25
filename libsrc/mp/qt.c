@@ -47,11 +47,8 @@ void quat_to_matrix(mxs_matrix * m, quat * q)
 #endif
 
 	s = q->w*q->w + q->x*q->x + q->y*q->y + q->z*q->z;
-	if (s > 0.0)
-		s = 2.0 / s;
-	else
-		// Magnitude should always be 1, so forget the division.
-		s = 2.0;
+	// Magnitude should always be 1, so the division is only a safety net.
+	s = (s <= 0.0) ? 2.0 : 2.0 / s;
 
 	xs = q->x * s;
 	ys = q->y * s;
@@ -242,7 +239,7 @@ void quat_scale(quat * dest, quat * q, float scale)
 //
 #define MX_REAL_HALF_PI	(MX_REAL_PI / 2.0)
 
-void quat_slerp_cached_info(quat *dest, quat * q1, quat * q2, float t, mxs_vector *omega_info, bool flip)
+static __forceinline void slerp_cached_info(quat *dest, quat * q1, quat * q2, float t, mxs_vector *omega_info, bool flip)
 {
 	float cos_omega, omega, inv_sin_omega, s1, s2;
 	quat qs;
@@ -296,7 +293,7 @@ void quat_slerp_cached_info(quat *dest, quat * q1, quat * q2, float t, mxs_vecto
 	}
 }
 
-bool quat_get_slerp_info(mxs_vector *omega_info, quat * q1, quat * q2)
+static __forceinline bool get_slerp_info(mxs_vector *omega_info, quat * q1, quat * q2)
 {
 	float cos_omega, omega, sin_omega, s1, s2;
 	quat sum, dif, qs;
@@ -349,13 +346,93 @@ bool quat_get_slerp_info(mxs_vector *omega_info, quat * q1, quat * q2)
 	return flip;
 }
 
+void quat_slerp_cached_info(quat *dest, quat * q1, quat * q2, float t, mxs_vector *omega_info, bool flip)
+{
+	slerp_cached_info(dest, q1, q2, t, omega_info, flip);
+}
+
+bool quat_get_slerp_info(mxs_vector *omega_info, quat * q1, quat * q2)
+{
+	return get_slerp_info(omega_info, q1, q2);
+}
+
+
 void quat_slerp(quat * dest, quat * q1, quat * q2, float t)
 {
-	mxs_vector omega_info;
-	bool flip;
+	float cos_omega, omega, sin_omega, s1, s2;
+	quat sum, dif, qs;
 
-	flip = quat_get_slerp_info(&omega_info, q1, q2);
-	quat_slerp_cached_info(dest, q1, q2, t, &omega_info, flip);
+// Make sure we're taking the shorter arc.
+
+	sum.w = q1->w + q2->w;
+	sum.x = q1->x + q2->x;
+	sum.y = q1->y + q2->y;
+	sum.z = q1->z + q2->z;
+
+	dif.w = q1->w - q2->w;
+	dif.x = q1->x - q2->x;
+	dif.y = q1->y - q2->y;
+	dif.z = q1->z - q2->z;
+
+	s1 = dif.w * dif.w + dif.x * dif.x + dif.y * dif.y + dif.z * dif.z;
+	s2 = sum.w * sum.w + sum.x * sum.x + sum.y * sum.y + sum.z * sum.z;
+
+	if (s1 > s2)
+	{
+		qs.w = -q2->w;
+		qs.x = -q2->x;
+		qs.y = -q2->y;
+		qs.z = -q2->z;
+	}
+	else
+	{
+		quat_copy(&qs, q2);
+	}
+
+	cos_omega = q1->w * qs.w + q1->x * qs.x + q1->y * qs.y + q1->z * qs.z;
+
+// Check for cases where rotations are nearly opposite, which causes numerical
+// weirdness.
+	if ((1.0 + cos_omega) > EPSILON)
+	{
+	// Check for case where rotations are very close, which also causes 
+	// weirdness. 
+		if ((1.0 - cos_omega) > EPSILON)
+		{
+			omega = acos(cos_omega);
+			sin_omega = sin(omega);
+	
+			s1 = sin((1.0 - t) * omega) / sin_omega;
+			s2 = sin(t * omega) / sin_omega;
+		}
+		else
+		{
+		// Too close, do plain old linear interpolation.
+			s1 = 1.0 - t;
+			s2 = t;
+		}
+
+		dest->w = s1 * q1->w + s2 * qs.w;
+		dest->x = s1 * q1->x + s2 * qs.x;
+		dest->y = s1 * q1->y + s2 * qs.y;
+		dest->z = s1 * q1->z + s2 * qs.z;
+	}
+	else
+	{
+		dest->w = q1->z;
+		dest->x = -q1->y;
+		dest->y = q1->x;
+		dest->z = -q1->w;
+
+		s1 = sin((1.0 - t) * MX_REAL_HALF_PI);
+		s2 = sin(t * MX_REAL_HALF_PI);
+//#define MP_SRC	DBGSRC(31, 1)
+		dest->x = s1 * q1->x + s2 * dest->x;
+		dest->y = s1 * q1->y + s2 * dest->y;
+		dest->z = s1 * q1->z + s2 * dest->z;
+//		Spew(MP_SRC, ("using reverse quat interpolation.\n"));
+	}
+
 }
 
 //
@@ -384,6 +461,22 @@ float quat_mag(quat * q)
 {
 	float s = q->w * q->w + mx_dot_vec(&q->v, &q->v);
 	return sqrt(s);
+}
+
+void quat_rotate_vec(mxs_vector *dst, quat *q, mxs_vector *v)
+{
+   quat vq, inv, tmp;
+
+   vq.s = 0;
+   vq.v = *v;
+   inv.w = q->w;
+   inv.x = -q->x;
+   inv.y = -q->y;
+   inv.z = -q->z;
+
+   quat_mul(&tmp, q, &vq);
+   quat_mul(&vq, &tmp, &inv);
+   *dst = vq.v;
 }
 
 //

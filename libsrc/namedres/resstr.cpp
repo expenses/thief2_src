@@ -38,7 +38,7 @@ cStringResIndexHash::~cStringResIndexHash()
 	DestroyAll();
 }
 
-int cStringResource::SkipLine(IStoreStream* pStream)
+__declspec(noinline) int cStringResource::SkipLine(IStoreStream* pStream)
 {
 	short c = pStream->Getc();
 	if (c == -1)
@@ -72,16 +72,17 @@ int cStringResource::SkipWhitespace(IStoreStream* pStream)
 			if (c == -1)
 				return false;
 
-			if ((char)c == '/')
+			if (c == '/')
 			{
-				do
+				while (ch != '\n')
 				{
 					c = pStream->Getc();
+					ch = (char)c;
 					if (c == -1)
 						return false;
-				} while ((char)c != '\n');
+				}
 			}
-			else if ((char)c != '*')
+			else if (c != '*')
 			{
 				pStream->SetPos(pStream->GetPos() - 2);
 				return true;
@@ -115,28 +116,26 @@ int cStringResource::SkipWhitespace(IStoreStream* pStream)
 int cStringResource::GetStrName(IStoreStream* pStream, char* pBuf)
 {
 	int idx;
-	for (;;)
+	do
 	{
 		idx = 0;
 		if (!SkipWhitespace(pStream))
 			return false;
-		short c = pStream->Getc();
-		if (c == -1)
+		unsigned char c = pStream->Getc();
+		if (c == (unsigned char)-1)
 			return false;
 
-		while (isalnum((char)c) || (char)c == '_')
+		while (isalnum(c) || c == '_')
 		{
 			if (idx >= 64)
 			{
 				Warning(("cStringRes: name too long in %s, near char %ld\n", GetName(), pStream->GetPos()));
-				if (SkipLine(pStream))
-					goto next;
-				return false;
+				goto skip;
 			}
 
-			pBuf[idx++] = (char)c;
+			pBuf[idx++] = c;
 			c = pStream->Getc();
-			if (c == -1)
+			if (c == (unsigned char)-1)
 				return false;
 		}
 
@@ -149,26 +148,22 @@ int cStringResource::GetStrName(IStoreStream* pStream, char* pBuf)
 				return false;
 
 			c = pStream->Getc();
-			if (c == -1)
+			if (c == (unsigned char)-1)
 				return false;
 
-			if ((char)c == ':')
+			if (c == ':')
 				return true;
 
 			Warning(("cStringRes: GetStrName: expected colon in %s, near char %ld\n", GetName(), pStream->GetPos()));
-			if (SkipLine(pStream))
-				continue;
-			return false;
 		}
 		else
 		{
 			Warning(("cStringRes: GetStrName: expected name in %s, near char %ld\n", GetName(), pStream->GetPos()));
-			if (SkipLine(pStream))
-				continue;
-			return false;
 		}
-next:	;
-	}
+skip:
+		;
+	} while (SkipLine(pStream));
+	return false;
 }
 
 cStringResource::cStringResource(IStore* pStore, const char* pName, IResType* pType)
@@ -176,11 +171,13 @@ cStringResource::cStringResource(IStore* pStore, const char* pName, IResType* pT
 {
 }
 
+cStringResource::~cStringResource()
+{
+}
+
 void* cStringResource::LoadData(ulong* pSize, ulong* pTimestamp, IResMemOverride* pResMem)
 {
 	cAutoResThreadLock lock;
-
-	cGrowingBlock block;
 
 	if (!pResMem)
 		return NULL;
@@ -190,6 +187,8 @@ void* cStringResource::LoadData(ulong* pSize, ulong* pTimestamp, IResMemOverride
 	AssertMsg1(pStream, "Unable to open stream: %s", GetName());
 	if (!pStream)
 		return NULL;
+
+	cGrowingBlock block;
 
 	LGALLOC_PUSH_CREDIT();
 	sStringTable* pTable = ((sStringTable*)(pResMem->ResMalloc(sizeof(sStringTable))));
@@ -220,8 +219,8 @@ parseloop:
 			goto parseloop;
 		}
 
-		char c = (char)ci;
-		if (c != '"')
+		short c = ci;
+		if ('"' != c)
 		{
 			Warning(("cStringRes: expected quote in %s, near char %ld\n", GetName(), pStream->GetPos()));
 			if (!SkipLine(pStream))
@@ -235,7 +234,7 @@ parseloop:
 			finished = TRUE;
 			goto parseloop;
 		}
-		c = (char)ci;
+		c = ci;
 
 		long stringStart = block.GetSize();
 		while (c != '"')
@@ -248,7 +247,7 @@ parseloop:
 					finished = TRUE;
 					goto parseloop;
 				}
-				c = (char)ci;
+				c = ci;
 
 				switch (c)
 				{
@@ -261,7 +260,7 @@ parseloop:
 						finished = TRUE;
 						goto parseloop;
 					}
-					c = (char)ci;
+					c = ci;
 					break;
 				case 't':
 					block.Append('\t');
@@ -283,7 +282,7 @@ parseloop:
 				finished = TRUE;
 				goto parseloop;
 			}
-			c = (char)ci;
+			c = ci;
 		}
 
 		block.Append('\0');
@@ -309,6 +308,9 @@ parseloop:
 
 BOOL cStringResource::FreeData(void* pUntypedData, ulong nSize, IResMemOverride* pResMem)
 {
+	if (!pUntypedData)
+		return FALSE;
+
 	cAutoResThreadLock lock;
 
 	sStringTable* pData = ((sStringTable*)(pUntypedData));
@@ -336,12 +338,10 @@ STDMETHODIMP_(char*) cStringResource::StringLock(const char* pStrName)
 		return NULL;
 
 	cStringResEntry* pEntry = pTable->LookupTable->Search(pStrName);
-	if (!pEntry)
-	{
-		Unlock();
-		return NULL;
-	}
-	return &pTable->pStringData[pEntry->m_nIndex];
+	if (pEntry)
+		return &pTable->pStringData[pEntry->m_nIndex];
+	Unlock();
+	return NULL;
 }
 
 STDMETHODIMP_(void) cStringResource::StringUnlock(const char* pStrName)
@@ -357,18 +357,16 @@ STDMETHODIMP_(BOOL) cStringResource::StringExtract(const char* pStrName, char* p
 
 
 	const char* pStr = StringLock(pStrName);
-	if (!pStr)
+	if (pStr)
 	{
-		*pBuf = '\0';
-		return FALSE;
+		strncpy(pBuf, pStr, nSize - 1);
+		pBuf[nSize - 1] = '\0';
+		StringUnlock(pStrName);
+		return TRUE;
 	}
 
-	strncpy(pBuf, pStr, nSize - 1);
-	pBuf[nSize - 1] = '\0';
-
-	StringUnlock(pStrName);
-
-	return TRUE;
+	*pBuf = '\0';
+	return FALSE;
 }
 
 // ── cResourceBase<IStringRes, IID_IStringRes> explicit instantiation ──

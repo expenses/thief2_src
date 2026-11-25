@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/camovl.cpp,v 1.10 2000/03/16 19:47:18 bfarquha Exp $
 
 // "Overlay" (read "2d") effects for when we're looking through the remote camera.
@@ -16,6 +15,9 @@
 // 3) Alpha'd smudges.
 //
 
+#include <windows.h>
+#include <ddraw.h>
+#include <d3d.h>
 #include <lg.h>
 
 // For frosted edges:
@@ -35,23 +37,41 @@
 #include <palrstyp.h>
 #include <binrstyp.h>
 #include <palmgr.h>
+#include <imgdds.h>
 #include <appagg.h>
 #include <matrix.h>
 
 #include <objlight.h>
 #include <camera.h>
 #include <playrobj.h>
+#include <simtime.h>
+#include <tmgr.h>
 
 // For chips:
 #include <scrnman.h>
 
 
 #include <camovl.h>
+#include <camovlp.h>
+#include <objmodel.h>
 
 #include <mprintf.h>
 #include <dev2d.h>
+#include <config.h>
+#include <lgd3d.h>
 #include <memall.h>
+#include <d6states.h>
+#include <d6prim.h>
+#include <d8prim.h>
 #include <dbmem.h>   // must be last header!
+
+struct IDirect3DDevice9;
+class cD6States;
+extern IDirect3DDevice9 *g_lpD3D9Device;
+extern cD6States *pcStates;
+extern int g_nD8ActiveEffect;
+EXTERN BOOL UseD3DDisplay();
+EXTERN BOOL g_bD3DChips = TRUE;
 
 
 #define PI 3.14159265
@@ -60,6 +80,8 @@
 extern "C" BOOL g_lgd3d;
 
 
+EXTERN BOOL g_bD3DDistortionFX;
+
 class IRemoteCameraEffect
 {
 public:
@@ -67,6 +89,8 @@ public:
    virtual void Term() = 0;
    virtual void OnFrame() = 0;
    virtual void Render(BOOL bIsScreenLocked) = 0;
+   virtual void OnCameraSwitch() {}
+   virtual void GetDistortion(int *pEffects, int *pnEffects) {}
 };
 
 struct goddamn_stupid_r3s_point
@@ -104,11 +128,19 @@ public:
    virtual void Term();
    virtual void OnFrame();
    virtual void Render(BOOL bIsScreenLocked);
+   virtual void OnCameraSwitch() { nStartTime = GetSimTime(); }
+   virtual void GetDistortion(int *pEffects, int *pnEffects)
+   {
+      if (g_bD3DDistortionFX && nBasePoints)
+         pEffects[(*pnEffects)++] = 4;
+   }
 
 private:
    void ComputePolys();
    void ReadFrostedData();
    void SetupPoint(int pt, int x, int y, float a);
+   static void ScalePoint(g2s_point *pPt, const float *pCenter, float fScale, float fAlpha);
+   void RenderD3D();
 
    int nPointsPerQuad;
    float fInnerCircleSize;
@@ -120,6 +152,9 @@ private:
    int nNumPolygons;
    sFrostyPolygon *pPolygons;
    goddamn_stupid_r3s_point *pPoints;
+   int nBasePoints;
+   goddamn_stupid_r3s_point *pBasePoints;
+   ulong nStartTime;
 };
 
 
@@ -141,7 +176,7 @@ void cFrostedEdgesEffect::ReadFrostedData()
 
    IResMan *pResMan = AppGetObj(IResMan);
 
-   pFrostedDataRes = IResMan_Bind(pResMan, "camovl.txt", RESTYPE_BINARY, NULL, "camera\\", 0);
+   pFrostedDataRes = IResMan_Bind(pResMan, "camovl.txt", RESTYPE_RAWTEXT, NULL, "camera\\", 0);
    if (!pFrostedDataRes)
       return;
 
@@ -195,6 +230,9 @@ void cFrostedEdgesEffect::ReadFrostedData()
    if (bFailed)
       Warning(("Failed to read Frosted data\n"));
 
+   if (nBasePoints && strstr(pFrostedData, "NoFrostedShaderEffects"))
+      nBasePoints = 0;
+
    pFrostedDataRes->Unlock();
    pFrostedDataRes->Release();
 }
@@ -218,6 +256,9 @@ void cFrostedEdgesEffect::Init()
    }
    else
       bUseForcedIteratedAlpha = FALSE;
+
+   nBasePoints = g_bD3DDistortionFX && !config_is_defined("ForceCameraOverlayNormal")
+                 && !config_is_defined("ForceCameraOverlaySimple");
 }
 
 void cFrostedEdgesEffect::OnFrame()
@@ -240,14 +281,24 @@ void cFrostedEdgesEffect::Term()
    nNumPolygons = 0;
    nWidth = -1;
    nHeight = -1;
+   if (pBasePoints)
+   {
+      delete []pBasePoints;
+      pBasePoints = 0;
+   }
 }
 
+
+static float fInvWidth;
+static float fInvHeight;
 
 inline void cFrostedEdgesEffect::SetupPoint(int pt, int x, int y, float a)
 {
    pPoints[(pt)].grp.sx = fix_make((x),0);
    pPoints[(pt)].grp.sy = fix_make((y),0);
    pPoints[(pt)].grp.i = 0;
+   pPoints[(pt)].grp.u = (float)(x * fInvWidth);
+   pPoints[(pt)].grp.v = (float)(y * fInvHeight);
    pPoints[(pt)].grp.h = 0;
    pPoints[(pt)].grp.d = 0;
    pPoints[(pt)].grp.w = 1;
@@ -303,6 +354,8 @@ void cFrostedEdgesEffect::ComputePolys()
       nHeight = Mode.h;
       nMidX = nWidth/2;
       nMidY = nHeight/2;
+      fInvWidth = 1.0f / nWidth;
+      fInvHeight = 1.0f / nHeight;
 
       // from dev2d if context is available, else find some other way to get it:
       // aspect is w/h
@@ -334,7 +387,7 @@ void cFrostedEdgesEffect::ComputePolys()
       for (i = 0; i < nPointsPerSide; i++)
       {
          nX = (i/(float)nPointsPerSide)*nWidth-DUMB_ADJUST;
-         fTheta = atan2((nHeight/2),(nX-nMidX));
+         fTheta = atan2((double)(nHeight/2),(double)(nX-nMidX));
 
          // Outer points (along edge of screen)
          SetupPoint(nQuad*nQuadPoints+i*3, nX, 0-DUMB_ADJUST, 1);
@@ -355,7 +408,7 @@ void cFrostedEdgesEffect::ComputePolys()
       for (i = 0; i < nPointsPerSide; i++)
       {
          nY = (i/(float)nPointsPerSide)*nHeight - DUMB_ADJUST;
-         fTheta = atan2((nMidY-nY),(nWidth/2));
+         fTheta = atan2((double)(nMidY-nY),(double)(nWidth/2));
 
          // Outer points (along edge of screen)
          SetupPoint(nQuad*nQuadPoints+i*3, nWidth, nY, 1);
@@ -377,7 +430,7 @@ void cFrostedEdgesEffect::ComputePolys()
       for (i = 0; i < nPointsPerSide; i++)
       {
          nX = nWidth-(i/(float)nPointsPerSide)*nWidth;
-         fTheta = atan2((-nHeight/2),(nX-nMidX));
+         fTheta = atan2((double)(-nHeight/2),(double)(nX-nMidX));
 
          // Outer points (along edge of screen)
          SetupPoint(nQuad*nQuadPoints+i*3, nX, nHeight, 1);
@@ -399,7 +452,7 @@ void cFrostedEdgesEffect::ComputePolys()
       for (i = 0; i < nPointsPerSide; i++)
       {
          nY = nHeight-(i/(float)nPointsPerSide)*nHeight;
-         fTheta = atan2((nMidY-nY),(-nWidth/2));
+         fTheta = atan2((double)(nMidY-nY),(double)(-nWidth/2));
 
          // Outer points (along edge of screen)
          SetupPoint(nQuad*nQuadPoints+i*3, 0-DUMB_ADJUST, nY, 1);
@@ -435,6 +488,119 @@ void cFrostedEdgesEffect::ComputePolys()
          pPolygons[i*2+1].pPoints[2] = (r3s_point *)(pPoints+nNextPointSet*3+2);
          pPolygons[i*2+1].pPoints[3] = (r3s_point *)(pPoints+i*3+2);
       }
+
+      if (nBasePoints)
+      {
+         pBasePoints = new goddamn_stupid_r3s_point[nPointsPerSide*8];
+         for (i = 0; i < nPointsPerSide; i++)
+         {
+            pBasePoints[i*4+0] = pPoints[i*3+2];
+            pBasePoints[i*4+1] = pPoints[nQuadPoints*1+i*3+2];
+            pBasePoints[i*4+2] = pPoints[nQuadPoints*2+i*3+2];
+            pBasePoints[i*4+3] = pPoints[nQuadPoints*3+i*3+2];
+            pBasePoints[nPointsPerSide*4+i*4+0] = pPoints[i*3+1];
+            pBasePoints[nPointsPerSide*4+i*4+1] = pPoints[nQuadPoints*1+i*3+1];
+            pBasePoints[nPointsPerSide*4+i*4+2] = pPoints[nQuadPoints*2+i*3+1];
+            pBasePoints[nPointsPerSide*4+i*4+3] = pPoints[nQuadPoints*3+i*3+1];
+         }
+      }
+   }
+}
+
+
+void cFrostedEdgesEffect::ScalePoint(g2s_point *pPt, const float *pCenter, float fScale, float fAlpha)
+{
+   float x = (fix_float(pPt->sx) - pCenter[0]) * fScale + pCenter[0];
+   pPt->sx = fix_from_float(x);
+   float y = (fix_float(pPt->sy) - pCenter[1]) * fScale + pCenter[1];
+   pPt->sy = fix_from_float(y);
+   pPt->u = x * fInvWidth;
+   pPt->v = y * fInvHeight;
+   pPt->a = fAlpha;
+}
+
+#define kFrostFadeStart 800
+#define kFrostFadeEnd   1150
+
+void cFrostedEdgesEffect::RenderD3D()
+{
+   r3_set_polygon_context(R3_PL_POLYGON|R3_PL_TEXTURE|R3_PL_RGBA_GOURAUD);
+   if (r3d_state.cur_con->prim.bm)
+   {
+      r3d_state.cur_con->prim.bm = 0;
+      r3d_do_setup = TRUE;
+   }
+   if (lgd3d_begin_effect(4))
+   {
+      int nRings = nPointsPerQuad + 1;
+      int nQuadPoints = nRings * 3;
+      float center[2] = { 0.5 / fInvWidth, 0.5 / fInvHeight };
+      ulong nElapsed = GetSimTime() - nStartTime;
+      float fInnerScale = 0.6f;
+      float fOuterScale = 0.65f;
+      float fOuterAlpha = 0.95f;
+      float fAlpha = 0.6f;
+      if (nElapsed < kFrostFadeEnd)
+      {
+         double f = (nElapsed <= kFrostFadeStart)
+                  ? 0.0
+                  : sqrt((double)(nElapsed - kFrostFadeStart) / (kFrostFadeEnd - kFrostFadeStart));
+         fInnerScale = f * 0.95 * 0.6f + 0.05 * 0.6f;
+         fOuterScale = f * 0.9 * 0.65f + 0.1 * 0.65f;
+         fOuterAlpha = (1.0 - f) * 0.15 + 0.85;
+         fAlpha = f * 0.7 * 0.6f + 0.3 * 0.6f;
+      }
+
+      int i;
+      for (i = 0; i < nNumPoints; i++)
+      {
+         pPoints[i].grp.r = fAlpha;
+         pPoints[i].grp.g = fAlpha;
+         pPoints[i].grp.b = fAlpha;
+      }
+
+      for (i = 0; i < nRings; i++)
+      {
+         ScalePoint(&pPoints[i * 3 + 2].grp, center, fInnerScale, 0);
+         ScalePoint(&pPoints[nQuadPoints * 1 + i * 3 + 2].grp, center, fInnerScale, 0);
+         ScalePoint(&pPoints[nQuadPoints * 2 + i * 3 + 2].grp, center, fInnerScale, 0);
+         ScalePoint(&pPoints[nQuadPoints * 3 + i * 3 + 2].grp, center, fInnerScale, 0);
+         ScalePoint(&pPoints[i * 3 + 1].grp, center, fOuterScale, fOuterAlpha);
+         ScalePoint(&pPoints[nQuadPoints * 1 + i * 3 + 1].grp, center, fOuterScale, fOuterAlpha);
+         ScalePoint(&pPoints[nQuadPoints * 2 + i * 3 + 1].grp, center, fOuterScale, fOuterAlpha);
+         ScalePoint(&pPoints[nQuadPoints * 3 + i * 3 + 1].grp, center, fOuterScale, fOuterAlpha);
+      }
+
+      for (i = 0; i < nNumPolygons; i++)
+      {
+         r3d_do_setup = TRUE;
+         r3_draw_poly(4, pPolygons[i].pPoints);
+      }
+      lgd3d_end_effect();
+
+      for (i = 0; i < nNumPoints; i++)
+      {
+         pPoints[i].grp.r = 0;
+         pPoints[i].grp.g = 0;
+         pPoints[i].grp.b = 0;
+      }
+      for (i = 0; i < nRings; i++)
+      {
+         pPoints[i * 3 + 2] = pBasePoints[i * 4 + 0];
+         pPoints[nQuadPoints * 1 + i * 3 + 2] = pBasePoints[i * 4 + 1];
+         pPoints[nQuadPoints * 2 + i * 3 + 2] = pBasePoints[i * 4 + 2];
+         pPoints[nQuadPoints * 3 + i * 3 + 2] = pBasePoints[i * 4 + 3];
+         pPoints[i * 3 + 1] = pBasePoints[nRings * 4 + i * 4 + 0];
+         pPoints[nQuadPoints * 1 + i * 3 + 1] = pBasePoints[nRings * 4 + i * 4 + 1];
+         pPoints[nQuadPoints * 2 + i * 3 + 1] = pBasePoints[nRings * 4 + i * 4 + 2];
+         pPoints[nQuadPoints * 3 + i * 3 + 1] = pBasePoints[nRings * 4 + i * 4 + 3];
+      }
+   }
+   r3_set_polygon_context(R3_PL_RGBA_GOURAUD);
+   for (int j = 0; j < nNumPolygons; j++)
+   {
+      r3d_do_setup = TRUE;
+      r3_draw_poly(4, pPolygons[j].pPoints);
    }
 }
 
@@ -452,6 +618,7 @@ void cFrostedEdgesEffect::Render(BOOL bIsScreenLocked)
    int nStride;
    BOOL bRestoreZWrite = lgd3d_is_zwrite_on();
    BOOL bRestoreZCompare = lgd3d_is_zcompare_on();
+   int nOldAlphaRef = lgd3d_set_alpha_test_ref(0);
 
    lgd3d_set_zwrite(FALSE);
    lgd3d_set_zcompare(FALSE);
@@ -477,10 +644,15 @@ void cFrostedEdgesEffect::Render(BOOL bIsScreenLocked)
    ////////////////////////////
    // Render:
 
-   for (int i = 0; i < nNumPolygons; i++)
+   if (nBasePoints && g_bD3DDistortionFX && lgd3d_effect_available(4))
+      RenderD3D();
+   else
    {
-      r3d_do_setup = TRUE;
-      r3_draw_poly(4, pPolygons[i].pPoints);
+      for (int i = 0; i < nNumPolygons; i++)
+      {
+         r3d_do_setup = TRUE;
+         r3_draw_poly(4, pPolygons[i].pPoints);
+      }
    }
 
 
@@ -492,6 +664,7 @@ void cFrostedEdgesEffect::Render(BOOL bIsScreenLocked)
    lgd3d_set_zcompare(bRestoreZCompare);
 
    lgd3d_set_blend(FALSE);
+   lgd3d_set_alpha_test_ref(nOldAlphaRef);
 }
 
 
@@ -565,7 +738,7 @@ void cSmudgesEffect::ReadSmudgeData()
 
    IResMan *pResMan = AppGetObj(IResMan);
 
-   pSmudgeDataRes = IResMan_Bind(pResMan, "camovl.txt", RESTYPE_BINARY, NULL, "camera\\", 0);
+   pSmudgeDataRes = IResMan_Bind(pResMan, "camovl.txt", RESTYPE_RAWTEXT, NULL, "camera\\", 0);
    if (!pSmudgeDataRes)
       return;
 
@@ -773,15 +946,33 @@ void cSmudgesEffect::ComputeSmudgeData()
          else
             pSmudges[i].nPalIx = -1;
       }
+      else if (g_bForce32BitTextures)
+      {
+         g_bForce32BitTextures = FALSE;
+         pSmudges[i].pRes->Lock();
+         pSmudges[i].pRes->Unlock();
+         g_bForce32BitTextures = TRUE;
+      }
    }
 }
 
+
+// We make this 256 just in case texture is wrong. Really, we only use the first 16
+static ushort AlphaTable[256] =
+{
+   0x0fff, 0x1fff, 0x2fff, 0x3fff,
+   0x4fff, 0x5fff, 0x6fff, 0x7fff,
+   0x8fff, 0x9fff, 0xafff, 0xbfff,
+   0xcfff, 0xdfff, 0xefff, 0xffff
+};
 
 void cSmudgesEffect::Init()
 {
    ReadSmudgeData();
    fOverallLighting = -1;
    bRendered = FALSE;
+   for (int i = 16; i < 256; i++)
+      AlphaTable[i] = 0;
 }
 
 void cSmudgesEffect::Term()
@@ -804,15 +995,6 @@ void cSmudgesEffect::Term()
 }
 
 
-
-// We make this 256 just in case texture is wrong. Really, we only use the first 16
-static ushort AlphaTable[256] =
-{
-   0x0fff, 0x1fff, 0x2fff, 0x3fff,
-   0x4fff, 0x5fff, 0x6fff, 0x7fff,
-   0x8fff, 0x9fff, 0xafff, 0xbfff,
-   0xcfff, 0xdfff, 0xefff, 0xffff
-};
 
 
 // If we didn't render last frame, setup so we can compute new lighting next time we render:
@@ -843,6 +1025,7 @@ void cSmudgesEffect::Render(BOOL bIsScreenLocked)
    r3s_point *(Points[4]);
    BOOL bRestoreZWrite = lgd3d_is_zwrite_on();
    BOOL bRestoreZCompare = lgd3d_is_zcompare_on();
+   int nOldAlphaRef = lgd3d_set_alpha_test_ref(0);
 
    lgd3d_set_zwrite(FALSE);
    lgd3d_set_zcompare(FALSE);
@@ -921,6 +1104,7 @@ void cSmudgesEffect::Render(BOOL bIsScreenLocked)
    lgd3d_set_zcompare(bRestoreZCompare);
    lgd3d_set_blend(FALSE);
    lgd3d_set_alpha(1);
+   lgd3d_set_alpha_test_ref(nOldAlphaRef);
    lgd3d_enable_palette();
    gr_set_fill_type(FILL_NORM);
    r3_set_prim();
@@ -992,6 +1176,9 @@ class cChipData
 {
 public:
    void Render();
+   void RenderSoftware();
+   void ComputeUV(int i, int j, float fInvW, float fInvH, float *pU, float *pV);
+   void BuildDistortTexture();
 
    float fXPos;
    float fYPos;
@@ -1004,25 +1191,169 @@ public:
 
    int nXUpperLeft;
    int nYUpperLeft;
+   grs_bitmap *pDistortBm;
 };
 
 
-// Assumes 16-bit rendering:
 void cChipData::Render()
 {
-   int i,j;
-   ushort *dst;
-   ushort *src;
+   if (!pDistortBm)
+      return;
 
-   for (i = 0; i < CHIP_SIZE; i++)
-      for (j = StartStop[i].nStartIx; j <= StartStop[i].nEndIx; j++)
-      {
-         dst = (ushort *)&pCanvasBits[(nYUpperLeft+i)*nBitmapRow];
-         src = (ushort *)&pCanvasBits[(int)(SrcPos[i*CHIP_SIZE+j].fY)*nBitmapRow];
-         dst[nXUpperLeft+j] = src[(int)(SrcPos[i*CHIP_SIZE+j].fX)];
-      }
+   sScrnMode Mode;
+   ScrnModeGet(&Mode);
+   lgd3d_set_effect_texture(pDistortBm);
+
+   float fX0 = (float)nXUpperLeft;
+   float fY0 = (float)nYUpperLeft;
+   float fX1 = (float)(nXUpperLeft + CHIP_SIZE);
+   float fY1 = (float)(nYUpperLeft + CHIP_SIZE);
+   float fW = (float)Mode.w;
+   float fH = (float)Mode.h;
+   _MTVERTEX aVerts[4] =
+   {
+      { fX0, fY0, 1.0f, 1.0f, 0xFFFFFFFF, 0, 0.0f, 0.0f, (float)nXUpperLeft / fW, (float)nYUpperLeft / fH },
+      { fX1, fY0, 1.0f, 1.0f, 0xFFFFFFFF, 0, 1.0f, 0.0f, (float)(nXUpperLeft + CHIP_SIZE) / fW, (float)nYUpperLeft / fH },
+      { fX1, fY1, 1.0f, 1.0f, 0xFFFFFFFF, 0, 1.0f, 1.0f, (float)(nXUpperLeft + CHIP_SIZE) / fW, (float)(nYUpperLeft + CHIP_SIZE) / fH },
+      { fX0, fY1, 1.0f, 1.0f, 0xFFFFFFFF, 0, 0.0f, 1.0f, (float)nXUpperLeft / fW, (float)(nYUpperLeft + CHIP_SIZE) / fH },
+   };
+
+   if (g_lpD3D9Device && pcRenderBuffer && g_nD8ActiveEffect)
+      ((cD8Primitives *)pcRenderBuffer)->DrawMTVertices(4, aVerts);
 }
 
+void cChipData::RenderSoftware()
+{
+   int i,j;
+
+   if (grd_mode_info[grd_mode].bitDepth == 32)
+   {
+      for (i = 0; i < CHIP_SIZE; i++)
+         for (j = StartStop[i].nStartIx; j <= StartStop[i].nEndIx; j++)
+         {
+            int x = (int)(SrcPos[i*CHIP_SIZE+j].fX);
+            int y = (int)(SrcPos[i*CHIP_SIZE+j].fY);
+            ulong *src = (ulong *)&pCanvasBits[y*nBitmapRow];
+            ulong *dst = (ulong *)&pCanvasBits[(nYUpperLeft+i)*nBitmapRow];
+            dst[nXUpperLeft+j] = src[x];
+         }
+   }
+   else
+   {
+      for (i = 0; i < CHIP_SIZE; i++)
+         for (j = StartStop[i].nStartIx; j <= StartStop[i].nEndIx; j++)
+         {
+            int x = (int)(SrcPos[i*CHIP_SIZE+j].fX);
+            int y = (int)(SrcPos[i*CHIP_SIZE+j].fY);
+            ushort *src = (ushort *)&pCanvasBits[y*nBitmapRow];
+            ushort *dst = (ushort *)&pCanvasBits[(nYUpperLeft+i)*nBitmapRow];
+            dst[nXUpperLeft+j] = src[x];
+         }
+   }
+}
+
+
+
+void cChipData::ComputeUV(int i, int j, float fInvW, float fInvH, float *pU, float *pV)
+{
+   float fU = (SrcPos[i * CHIP_SIZE + j].fX - (float)(nXUpperLeft + j)) * fInvW;
+   float fV = (SrcPos[i * CHIP_SIZE + j].fY - (float)(nYUpperLeft + i)) * fInvH;
+   *pU = fU * 0.5f + 0.5f;
+   *pV = fV * 0.5f + 0.5f;
+   if (*pU < 0.0)
+      *pU = 0.0;
+   else if (*pU > 1.0)
+      *pU = 1.0;
+   if (*pV < 0.0)
+      *pV = 0.0;
+   else if (*pV > 1.0)
+      *pV = 1.0;
+}
+
+#define kChipDistortScale 0.25
+#define kChipEdgeRings 2
+#define kChipEdgeFalloff 0.15
+#define kChipNeutralTexel 0xFF7F7F7F
+
+void cChipData::BuildDistortTexture()
+{
+   BOOL bReload = FALSE;
+   if (!pDistortBm)
+   {
+      pDistortBm = gr_alloc_bitmap(BMT_FLAT32, BMF_RGB_8888, CHIP_SIZE, CHIP_SIZE);
+      if (!pDistortBm)
+         return;
+   }
+   else if (pDistortBm->flags & BMF_LOADED)
+   {
+      if (g_tmgr)
+         g_tmgr->unload_texture(pDistortBm);
+      bReload = TRUE;
+   }
+
+   sScrnMode Mode;
+   ScrnModeGet(&Mode);
+   float fInvW = 1.0f / (Mode.w * (float)kChipDistortScale);
+   float fInvH = 1.0f / ((float)kChipDistortScale * Mode.h);
+
+   ulong *pBits = (ulong *)pDistortBm->bits;
+   for (int n = pDistortBm->w * pDistortBm->h; n; n--)
+      *pBits++ = kChipNeutralTexel;
+
+   for (int i = 0; i < CHIP_SIZE; i++)
+   {
+      for (int j = StartStop[i].nStartIx; j <= StartStop[i].nEndIx; j++)
+      {
+         float u, v;
+         ComputeUV(i, j, fInvW, fInvH, &u, &v);
+         uchar *pTexel = pDistortBm->bits + pDistortBm->row * i + j * 4;
+         pTexel[0] = 0x7F;
+         pTexel[3] = 0xFF;
+         pTexel[1] = (uchar)(u * 255.0);
+         pTexel[2] = (uchar)(v * 255.0);
+      }
+   }
+
+   for (int k = 0; k < kChipEdgeRings; k++)
+   {
+      float fScale = 1.0f - (k + 1) * kChipEdgeFalloff;
+      float fScaledW = fInvW * fScale;
+      float fScaledH = fInvH * fScale;
+      uchar nAlpha = 0x80 >> k;
+      for (int i = 0; i < CHIP_SIZE; i++)
+      {
+         int nStart = StartStop[i].nStartIx;
+         int nEnd = StartStop[i].nEndIx;
+         if (nEnd >= nStart)
+         {
+            float u, v;
+            if (nStart > k)
+            {
+               int j = nStart - k;
+               ComputeUV(i, j - 1, fScaledW, fScaledH, &u, &v);
+               uchar *pTexel = pDistortBm->bits + pDistortBm->row * i + j * 4 - 4;
+               pTexel[0] = 0x7F;
+               pTexel[1] = (uchar)(u * 255.0);
+               pTexel[2] = (uchar)(v * 255.0);
+               pTexel[3] = nAlpha;
+            }
+            if (nEnd < CHIP_SIZE - 1 - k)
+            {
+               int j = nEnd + k;
+               ComputeUV(i, j + 1, fScaledW, fScaledH, &u, &v);
+               uchar *pTexel = pDistortBm->bits + pDistortBm->row * i + j * 4 + 4;
+               pTexel[0] = 0x7F;
+               pTexel[1] = (uchar)(u * 255.0);
+               pTexel[2] = (uchar)(v * 255.0);
+               pTexel[3] = nAlpha;
+            }
+         }
+      }
+   }
+
+   if (bReload && g_tmgr)
+      g_tmgr->load_texture(pDistortBm);
+}
 
 
 class cChipsEffect : public IRemoteCameraEffect
@@ -1034,11 +1365,17 @@ public:
    virtual void Term();
    virtual void OnFrame();
    virtual void Render(BOOL bIsScreenLocked);
+   virtual void GetDistortion(int *pEffects, int *pnEffects)
+   {
+      if (g_bD3DDistortionFX && nNumChips && !bNoChips)
+         pEffects[(*pnEffects)++] = 1;
+   }
 
 private:
    void ReadChipData();
    void ComputeChipData();
    void ComputeChipBits(int ix, float fStartAng, float fStopAng);
+   void RenderD3D();
 
    cChipData *pChips;
    int nNumChips;
@@ -1070,7 +1407,7 @@ void cChipsEffect::ReadChipData()
 
    IResMan *pResMan = AppGetObj(IResMan);
 
-   pChipDataRes = IResMan_Bind(pResMan, "camovl.txt", RESTYPE_BINARY, NULL, "camera\\", 0);
+   pChipDataRes = IResMan_Bind(pResMan, "camovl.txt", RESTYPE_RAWTEXT, NULL, "camera\\", 0);
    if (!pChipDataRes)
       return;
 
@@ -1178,7 +1515,7 @@ void cChipsEffect::ComputeChipBits(int ix, float fStartAng, float fStopAng)
             fAng = (TWOPI-fAng)+PI*0.50000;
 
             // normalize it:
-            fAng = fmod(fAng, TWOPI);
+            fAng = fmod(fAng, (float)TWOPI);
 
             if (fStopAng < TWOPI)
             {
@@ -1413,9 +1750,11 @@ for (int j = 0; j < CHIP_SIZE; j++)
 }
 */
    }
+
+   if (g_bD3DDistortionFX)
+      for (int nChip = 0; nChip < nNumChips; nChip++)
+         pChips[nChip].BuildDistortTexture();
 }
-
-
 
 void cChipsEffect::Init()
 {
@@ -1431,6 +1770,22 @@ void cChipsEffect::Term()
 {
    if (pChips)
    {
+      for (int i = 0; i < nNumChips; i++)
+      {
+         cChipData *pChip = &pChips[i];
+         if (pChip->pDistortBm)
+         {
+            if ((pChip->pDistortBm->flags & BMF_LOADED) && g_tmgr)
+               g_tmgr->unload_texture(pChip->pDistortBm);
+            grs_bitmap *pBm = pChip->pDistortBm;
+            if (pBm)
+            {
+               gr_close_bitmap(pBm);
+               gr_free(pBm);
+            }
+            pChip->pDistortBm = NULL;
+         }
+      }
       Free(pChips);
       pChips = 0;
       nNumChips = 0;
@@ -1441,6 +1796,30 @@ void cChipsEffect::Term()
 }
 
 
+
+void cChipsEffect::RenderD3D()
+{
+   if (!g_bD3DDistortionFX)
+      return;
+
+   BOOL bZWrite = lgd3d_is_zwrite_on();
+   BOOL bZCompare = lgd3d_is_zcompare_on();
+   lgd3d_set_zwrite(FALSE);
+   lgd3d_set_zcompare(FALSE);
+
+   float fCenter[2] = { 0.25f, 0.25f };
+   lgd3d_set_effect_param(1, 0, fCenter);
+   if (lgd3d_begin_effect(1))
+   {
+      for (int i = 0; i < nNumChips; i++)
+         pChips[i].Render();
+      lgd3d_end_effect();
+   }
+
+   lgd3d_set_zwrite(bZWrite);
+   lgd3d_set_zcompare(bZCompare);
+}
+
 void cChipsEffect::Render(BOOL bIsScreenLocked)
 {
    if (!g_lgd3d || !nNumChips || bNoChips)
@@ -1448,10 +1827,15 @@ void cChipsEffect::Render(BOOL bIsScreenLocked)
 
    ComputeChipData();
 
+   if (UseD3DDisplay())
+   {
+      RenderD3D();
+      return;
+   }
+
    if (!grd_canvas)
       return;
 
-   // This is EVIL!
    if (!bIsScreenLocked)
       ScrnLockDrawCanvas();
 
@@ -1462,7 +1846,7 @@ void cChipsEffect::Render(BOOL bIsScreenLocked)
    nBitmapRow = grd_canvas->bm.row;
 
    for (int i = 0; i < nNumChips; i++)
-      pChips[i].Render();
+      pChips[i].RenderSoftware();
 
    if (!bIsScreenLocked)
       ScrnUnlockDrawCanvas();
@@ -1487,6 +1871,211 @@ static IRemoteCameraEffect *(Effects[]) =
 
 
 static mxs_angvec FacingAng;
+
+enum eCamOvlImageMode
+{
+   kCamOvlImageStretch,
+   kCamOvlImage4x3Bars,
+   kCamOvlImage4x3,
+   kCamOvlImage16x9Bars,
+   kCamOvlImage16x9,
+};
+
+struct sCamOvlImage
+{
+   int nRes;
+   int mode;
+   uchar alpha;
+   uchar rgb[3];
+   uchar pad;
+   uchar barRGB[3];
+};
+
+__forceinline void CamOvlSetQuad(goddamn_stupid_r3s_point *pPts, int x0, int y0, int x1, int y1,
+                          float u0, float u1, const float *pColor)
+{
+   g2s_point *p = &pPts[0].grp;
+   p->sx = fix_make(x0, 0) - fix_make(0, 0x8000);
+   p->sy = fix_make(y0, 0) - fix_make(0, 0x8000);
+   p->w = 1.0;
+   p->u = u0;
+   p->v = 0.0;
+   p->r = pColor[0];
+   p->g = pColor[1];
+   p->b = pColor[2];
+   p->a = pColor[3];
+
+   p = &pPts[1].grp;
+   p->sx = fix_make(x1, 0) - fix_make(0, 0x8000);
+   p->sy = fix_make(y0, 0) - fix_make(0, 0x8000);
+   p->w = 1.0;
+   p->u = u1;
+   p->v = 0.0;
+   p->r = pColor[0];
+   p->g = pColor[1];
+   p->b = pColor[2];
+   p->a = pColor[3];
+
+   p = &pPts[2].grp;
+   p->sx = fix_make(x1, 0) - fix_make(0, 0x8000);
+   p->sy = fix_make(y1, 0) - fix_make(0, 0x8000);
+   p->w = 1.0;
+   p->u = u1;
+   p->v = 1.0;
+   p->r = pColor[0];
+   p->g = pColor[1];
+   p->b = pColor[2];
+   p->a = pColor[3];
+
+   p = &pPts[3].grp;
+   p->sx = fix_make(x0, 0) - fix_make(0, 0x8000);
+   p->sy = fix_make(y1, 0) - fix_make(0, 0x8000);
+   p->w = 1.0;
+   p->u = u0;
+   p->v = 1.0;
+   p->r = pColor[0];
+   p->g = pColor[1];
+   p->b = pColor[2];
+   p->a = pColor[3];
+}
+
+void CameraOverlayDrawImage(int nTexture, sCamOvlImage *pImg)
+{
+   if (!r3d_state.cur_con)
+      return;
+
+   BOOL bZWrite = lgd3d_is_zwrite_on();
+   BOOL bZCompare = lgd3d_is_zcompare_on();
+   int nAlphaRef = lgd3d_set_alpha_test_ref(0);
+   BOOL bWrap = lgd3d_set_texture_wrapping(0, FALSE);
+   lgd3d_set_zwrite(FALSE);
+   lgd3d_set_zcompare(FALSE);
+   lgd3d_set_fog_enable(FALSE);
+   lgd3d_set_blend(TRUE);
+   lgd3d_disable_palette();
+
+   r3_set_clipmode(R3_NO_CLIP);
+   r3_set_clip_flags(R3_CLIP_UV | R3_CLIP_RGBA);
+   r3_set_polygon_context(R3_PL_POLYGON | R3_PL_TEXTURE | R3_PL_RGBA_GOURAUD);
+   int nStride = r3d_glob.cur_stride;
+   r3d_glob.cur_stride = sizeof(goddamn_stupid_r3s_point);
+   ulong nR = pImg->rgb[0];
+   ulong nG = pImg->rgb[1];
+   ulong nB = pImg->rgb[2];
+   ulong nA = pImg->alpha;
+   r3_set_color(0xffffff);
+   r3_set_prim();
+   r3_set_texture((r3s_texture)nTexture);
+
+   sScrnMode Mode;
+   ScrnModeGet(&Mode);
+
+   float fColor[4];
+   fColor[0] = nR / 255.0f;
+   fColor[1] = nG / 255.0f;
+   fColor[2] = nB / 255.0f;
+   fColor[3] = nA / 255.0f;
+
+   int x0 = 0, x1 = Mode.w, y0 = 0, y1 = Mode.h;
+   float u0 = 0.0, u1 = 1.0;
+   int nBars = 0;
+   switch (pImg->mode)
+   {
+      case kCamOvlImage4x3Bars:
+      case kCamOvlImage4x3:
+         if (Mode.w * 3 > Mode.h * 4)
+         {
+            int nW = Mode.h * 4 / 3;
+            x0 = (Mode.w - nW) / 2;
+            x1 = x0 + nW;
+            nBars = 1;
+         }
+         else if (Mode.w * 3 < Mode.h * 4)
+         {
+            int nH = Mode.w * 3 / 4;
+            y0 = (Mode.h - nH) / 2;
+            y1 = y0 + nH;
+            nBars = 2;
+         }
+         break;
+      case kCamOvlImage16x9Bars:
+      case kCamOvlImage16x9:
+      {
+         if (Mode.w * 9 == Mode.h * 16)
+            break;
+         double fWidth = Mode.w;
+         double fAspect = Mode.h / fWidth;
+         if (fAspect >= 9.0 / 16.0 && fAspect <= 3.0 / 4.0)
+         {
+            int nTrim = Mode.h * 16 / 9 - Mode.w;
+            AssertMsg(nTrim >= 0, "trimw >= 0");
+            nTrim /= 2;
+            u0 = nTrim / fWidth;
+            u1 = (Mode.w - nTrim) / fWidth;
+         }
+         else if (Mode.w * 9 > Mode.h * 16)
+         {
+            int nW = Mode.h * 16 / 9;
+            x0 = (Mode.w - nW) / 2;
+            x1 = x0 + nW;
+            nBars = 1;
+         }
+         else
+         {
+            int nH = Mode.w * 3 / 4;
+            y0 = (Mode.h - nH) / 2;
+            y1 = y0 + nH;
+            u0 = 0.125f;
+            u1 = 0.875f;
+            nBars = 2;
+         }
+         break;
+      }
+   }
+
+   goddamn_stupid_r3s_point Pts[4];
+   r3s_point *pPts[4] = { (r3s_point *)&Pts[0], (r3s_point *)&Pts[1], (r3s_point *)&Pts[2], (r3s_point *)&Pts[3] };
+   CamOvlSetQuad(Pts, x0, y0, x1, y1, u0, u1, fColor);
+   r3_draw_poly(4, pPts);
+
+   if (nBars)
+   {
+      float fBar[4] = { 0.0, 0.0, 0.0, 1.0 };
+      if (pImg->mode == kCamOvlImage4x3Bars || pImg->mode == kCamOvlImage16x9Bars)
+      {
+         r3_set_clip_flags(R3_CLIP_RGBA);
+         r3_set_polygon_context(R3_PL_POLYGON | R3_PL_RGBA_GOURAUD);
+         fBar[0] = pImg->barRGB[0] / 255.0f;
+         fBar[1] = pImg->barRGB[1] / 255.0f;
+         fBar[2] = pImg->barRGB[2] / 255.0f;
+      }
+      if (nBars == 1)
+      {
+         CamOvlSetQuad(Pts, 0, 0, x0, Mode.h, 0, 0, fBar);
+         r3_draw_poly(4, pPts);
+         CamOvlSetQuad(Pts, x1, 0, Mode.w, Mode.h, 0, 0, fBar);
+      }
+      else
+      {
+         CamOvlSetQuad(Pts, 0, 0, Mode.w, y0, 0, 0, fBar);
+         r3_draw_poly(4, pPts);
+         CamOvlSetQuad(Pts, 0, y1, Mode.w, Mode.h, 0, 0, fBar);
+      }
+      r3_draw_poly(4, pPts);
+   }
+
+   lgd3d_set_zwrite(bZWrite);
+   lgd3d_set_zcompare(bZCompare);
+   lgd3d_set_texture_wrapping(0, bWrap);
+   lgd3d_set_blend(FALSE);
+   lgd3d_set_alpha(1.0);
+   lgd3d_set_alpha_test_ref(nAlphaRef);
+   lgd3d_enable_palette();
+   gr_set_fill_type(FILL_NORM);
+   r3_set_prim();
+   r3d_glob.cur_stride = nStride;
+}
+
 
 extern "C"
 void CameraOverlayInit()
@@ -1526,34 +2115,124 @@ void CameraOverlayOnFrame()
    }
 }
 
+BOOL D8_ColorCorrectionActive();
+void D8_FlushPostProcessing();
+EXTERN BOOL lgd3d_run_effects(int *pEffects, int nEffects);
+
+extern "C"
+void CameraOverlayCameraSwitch()
+{
+   int i = 0;
+   while (Effects[i])
+   {
+      Effects[i]->OnCameraSwitch();
+      i++;
+   }
+}
+
 extern "C"
 void CameraOverlayRender(BOOL bIsScreenLocked)
 {
    int i = 0;
-   mxs_vector OriginPos={0,0,0};
+   int nEffects;
+   int aEffects[17];
+   mxs_vector OriginPos = {0, 0, 0};
 
-   if (!bIsScreenLocked)
+   if (UseD3DDisplay() && config_is_defined("d3d_disp_camoverlay_postpost"))
+      D8_FlushPostProcessing();
+
+   if (g_lgd3d && g_bD3DDistortionFX)
    {
-      // Wow if we could just do lgd3d_g2 stuff, then we could avoid all this.
+      nEffects = 0;
+      while (Effects[i])
+      {
+         Effects[i]->GetDistortion(aEffects, &nEffects);
+         i++;
+      }
+      if (nEffects)
+      {
+         float fScale = 1.5f;
+         lgd3d_set_effect_param(nEffects + 5, nEffects, &fScale);
+         lgd3d_run_effects(aEffects, nEffects);
+      }
+   }
+
+   i = 0;
+   r3_start_frame();
+   r3_set_view_angles(&OriginPos, &FacingAng, R3_DEFANG);
+   r3_set_space(R3_CLIPPING_SPACE);
+   while (Effects[i])
+   {
+      Effects[i]->Render(FALSE);
+      i++;
+   }
+   r3_end_frame();
+}
+
+extern "C"
+BOOL CameraOverlayRenderProp(ObjID obj)
+{
+   int nTexture = 0;
+   sCamOverlayProp *pProp;
+   sCamOverlayProp *pFound;
+
+   if (!g_lgd3d || !obj)
+      return FALSE;
+
+   pFound = NULL;
+   pProp = g_pCamOverlayProp->Get(obj, &pFound) ? pFound : NULL;
+   if (!pProp || !pProp->active)
+      return FALSE;
+
+   if (pProp->filterColor.a > 0)
+   {
+      int nFrame = -1;
+      if (pProp->cachedBitmap == -1 && pProp->bitmapName[0])
+         pProp->cachedBitmap = objmodelLoadModel(pProp->bitmapName);
+      if (pProp->cachedBitmap != -1)
+      {
+         int nFrames = objmodelBitmapNumFrames(pProp->cachedBitmap);
+         if (nFrames > 1)
+         {
+            if (pProp->aniFrameTime > 0)
+               nFrame = (GetSimTime() / pProp->aniFrameTime) % nFrames;
+            else
+               nFrame = 0;
+            nTexture = (int)objmodelSetupBitmapTexture(pProp->cachedBitmap, nFrame);
+         }
+         else
+            nTexture = (int)objmodelGetModel(pProp->cachedBitmap);
+      }
+
+      if (UseD3DDisplay() && config_is_defined("d3d_disp_camoverlay_postpost"))
+         D8_FlushPostProcessing();
+
+      mxs_vector OriginPos = {0, 0, 0};
       r3_start_frame();
       r3_set_view_angles(&OriginPos, &FacingAng, R3_DEFANG);
       r3_set_space(R3_CLIPPING_SPACE);
-
-      while(Effects[i])
+      if (!nTexture)
       {
-         Effects[i]->Render(bIsScreenLocked);
-         i++;
+         BOOL bZWrite = lgd3d_is_zwrite_on();
+         BOOL bZCompare = lgd3d_is_zcompare_on();
+         lgd3d_set_zwrite(FALSE);
+         lgd3d_set_zcompare(FALSE);
+         lgd3d_disable_palette();
+         lgd3d_set_blend(TRUE);
+         lgd3d_set_alpha(pProp->filterColor.a / 255.0);
+         lgd3d_clear((pProp->filterColor.r << 16) | (pProp->filterColor.g << 8) | pProp->filterColor.b);
+         lgd3d_set_alpha(1.0);
+         lgd3d_set_blend(FALSE);
+         lgd3d_enable_palette();
+         lgd3d_set_zwrite(bZWrite);
+         lgd3d_set_zcompare(bZCompare);
+         r3d_do_setup = TRUE;
       }
-
+      else
+         CameraOverlayDrawImage(nTexture, (sCamOvlImage *)pProp);
       r3_end_frame();
+      if (nFrame >= 0)
+         objmodelReleaseBitmapTexture(pProp->cachedBitmap, nFrame);
    }
-   else
-   {
-      while(Effects[i])
-      {
-         Effects[i]->Render(bIsScreenLocked);
-         i++;
-      }
-   }
+   return TRUE;
 }
-

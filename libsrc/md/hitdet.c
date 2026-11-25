@@ -173,6 +173,7 @@ static mds_pgon *get_next(mds_pgon *p)
 // Prototype these so forward-referencing doesn't produce warnings
 void intersect_segment_node(mds_segment_hit_detect_info *hdi, uchar *n);
 void intersect_sphere_node(mds_sphere_hit_detect_info *hdi, uchar *n);
+void md_sphere_hit_detect(mds_model *m, mds_sphere_hit_detect_info *hdi);
 
 
 #ifdef USE_OLD_SEGMENT_HIT_DETECT
@@ -211,6 +212,57 @@ void md_segment_hit_detect(mds_model *m, mds_segment_hit_detect_info *hdi)
 }
 
 #endif
+
+static void intersect_segment_subobj(mds_segment_hit_detect_info *hdi, uchar *n)
+{
+   mds_subobj *sub = &hdi->subobjs[((mds_node_subobj *)n)->index];
+   mxs_vector *old_a, *old_b;
+   mxs_vector a, b, ta, tb;
+   mxs_matrix rot;
+   int parm;
+
+   switch (sub->type) {
+      case MD_SUB_ROT:
+         old_a = hdi->a;
+         old_b = hdi->b;
+         hdi->a = &a;
+         hdi->b = &b;
+         if (hdi->parms && sub->parm >= 0) {
+            mx_mk_rot_x_mat(&rot, hdi->parms[sub->parm].ang);
+            mx_trans_tmul_vec(&ta, &sub->trans, old_a);
+            mx_trans_tmul_vec(&tb, &sub->trans, old_b);
+            mx_mat_tmul_vec(&a, &rot, &ta);
+            mx_mat_tmul_vec(&b, &rot, &tb);
+         } else {
+            mx_trans_tmul_vec(&a, &sub->trans, old_a);
+            mx_trans_tmul_vec(&b, &sub->trans, old_b);
+         }
+         break;
+
+      case MD_SUB_SLIDE:
+         old_a = hdi->a;
+         old_b = hdi->b;
+         hdi->a = &a;
+         hdi->b = &b;
+         mx_trans_tmul_vec(&a, &sub->trans, old_a);
+         mx_trans_tmul_vec(&b, &sub->trans, old_b);
+         parm = sub->parm;
+         parm = sub->parm;
+         if (hdi->parms && parm >= 0) {
+            a.x -= hdi->parms[parm].slide;
+            b.x -= hdi->parms[parm].slide;
+         }
+         break;
+
+      default:
+         intersect_segment_node(hdi, n + sizeof(mds_node_subobj));
+         return;
+   }
+
+   intersect_segment_node(hdi, n + sizeof(mds_node_subobj));
+   hdi->b = old_b;
+   hdi->a = old_a;
+}
 
 void intersect_segment_node(mds_segment_hit_detect_info *hdi, uchar *n)
 {
@@ -282,8 +334,7 @@ void intersect_segment_node(mds_segment_hit_detect_info *hdi, uchar *n)
 
       case MD_NODE_SUBOBJ:
       {
-         // Continue checking at the subobject's root node
-         intersect_segment_node(hdi, (uchar *)(n + sizeof(mds_node_subobj)));
+         intersect_segment_subobj(hdi, n);
 
          break;
       }
@@ -292,22 +343,16 @@ void intersect_segment_node(mds_segment_hit_detect_info *hdi, uchar *n)
       {
          for (i=0; i<n_call(n)->pgons_after; ++i) {
             check_pgon((mds_pgon *)(hdi->pgons + n_call(n)->polys[i+n_call(n)->pgons_before]), hdi);
-            if (hdi->hit && hdi->early_out) {
-               hdi->hit = TRUE;
-               if (hdi->early_out)
-                  return;
-            }
+            if (hdi->hit && hdi->early_out)
+               return;
          }
 
          intersect_segment_node(hdi, ((uchar *)hdi->nodes + n_call(n)->node_call));
 
          for (i=0; i<n_call(n)->pgons_before; ++i) {
             check_pgon((mds_pgon *)(hdi->pgons + n_call(n)->polys[i]), hdi);
-            if (hdi->hit && hdi->early_out) {
-               hdi->hit = TRUE;
-               if (hdi->early_out)
-                  break;
-            }
+            if (hdi->hit && hdi->early_out)
+               break;
          }
          break;
       }

@@ -25,6 +25,8 @@
 #define MD_CUR_VER 3
 // Current backwards compatible number
 #define MD_COMPATIBLE_VER 3
+// Newest version the renderer accepts
+#define MD_MAX_VER 4
 
 // Enable backface intersection checking
 #define BACKFACE_INTERSECTION
@@ -279,6 +281,8 @@ typedef struct mds_node_subobj {
 typedef struct mds_segment_hit_detect_info {
    mxs_vector *a, *b;         // fill in before calling md_segment_hit_detect()
    bool early_out;            // fill in before calling md_sphere_hit_detect()
+   mds_subobj *subobjs;
+   mds_parm *parms;
    mxs_vector *hit_normal;    // set by md_segment_hit_detect()
    mxs_real r;                // set by md_segment_hit_detect()
    bool hit;                  // set by md_segment_hit_detect()

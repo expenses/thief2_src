@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ////////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phcore.cpp,v 1.344 2000/03/09 14:40:47 ccarollo Exp $
 //
@@ -42,6 +41,8 @@
 #include <aiapi.h>
 #include <plyrmov.h>
 #include <plyrmode.h>
+#include <plycbllm.h>
+#include <drkcret.h>
 #include <playrobj.h>
 #include <aiteams.h>
 #include <doorprop.h>
@@ -95,6 +96,7 @@
 ///////////////////////////////////////
 
 #include <physapi.h>
+#include <physcast.h>
 
 #include <objmedia.h>
 #include <phclimb.h>
@@ -163,6 +165,8 @@ cPhysClsns & g_PhysClsns = _g_PhysClsns;
 //
 mxs_real kFrictionFactor;
 int      kMaxFrameLen;
+int      g_iPhysFreq;
+BOOL     g_bPhysFrameSkipped;
 
 mxs_vector kGravityDir;
 mxs_real   kGravityAmt;
@@ -260,6 +264,12 @@ static BOOL SubModOnPoly(cPhysModel * pModel, tPhysSubModId subModId, cFaceConta
    return TRUE;
 }
 
+static void SetPlayerStandMode()
+{
+   if (g_pPlayerMode->GetMode() != kPM_BodyCarry)
+      g_pPlayerMode->SetMode((PlayerGetMode() == kPlayerModeBodyCarry) ? kPM_BodyCarry : kPM_Stand);
+}
+
 void ConstrainFromTerrain(cPhysModel * pModel, tPhysSubModId i)
 {
    cFaceContactList    *pFaceContactList;
@@ -334,7 +344,15 @@ void ConstrainFromTerrain(cPhysModel * pModel, tPhysSubModId i)
                          (g_pPlayerMode->GetMode() != kPM_Crouch) &&
                          (g_pPlayerMode->GetMode() != kPM_Swim) &&
                          (g_pPlayerMode->GetMode() != kPM_Dead))
-                        g_pPlayerMode->SetMode(kPM_Stand);
+                     {
+                        if (pModel->IsClimbing())
+                        {
+                           pModel->SetSpringTension(PLAYER_HEAD, DEFAULT_SPRING_TENSION);
+                           pModel->SetClimbingObj(OBJ_NULL);
+                           pModel->SetRopeSegment(-1);
+                        }
+                        SetPlayerStandMode();
+                     }
 
                      new_contact = TRUE;
                   }
@@ -534,6 +552,23 @@ BOOL ConstrainFromObjects(cPhysModel * pModel, tPhysSubModId i)
 
             DestroyObjectContact(pModel->GetObjID(), i, pModel,
                                  pModel2->GetObjID(), j, pModel2);
+
+            if ((i == PLAYER_FOOT) && pModel->IsPlayer() &&
+                (g_pPlayerMovement->GetGroundObj() == pModel2->GetObjID()))
+            {
+               cFaceContactList *pFaceContactList;
+               cPhysSubModelInst *pGroundContact;
+
+               if (!pModel->GetFaceContacts(i, &pFaceContactList))
+               {
+                  if (GetObjectContacts(pModel->GetObjID(), i, pModel, &pGroundContact))
+                     g_pPlayerMovement->SetGroundObj(pGroundContact->GetObjID());
+                  else
+                     g_pPlayerMovement->LeaveGround();
+               }
+               else
+                  g_pPlayerMovement->SetGroundObj(pFaceContactList->GetFirst()->GetObjID());
+            }
          }
          else
          {
@@ -969,12 +1004,11 @@ static void UpdateObjectContacts(cPhysModel *pModel, mxs_real dt)
 
             if ((pModel->GetType(i) == kPMT_Sphere) && (pModel2->GetType(j) == kPMT_Sphere))
             {
-               if (fabs(norm.z) < 1.0)
+               if (fabs(norm.z) < 0.999 || fabs(norm.x) > 1e-6 || fabs(norm.y) > 1e-6)
                {
                   norm.z = 0;
                   mx_normeq_vec(&norm);
-                  revnorm.z = 0;
-                  mx_normeq_vec(&revnorm);
+                  mx_scale_vec(&revnorm, &norm, -1.0);
                }
             }
 
@@ -1019,7 +1053,7 @@ static void UpdateObjectContacts(cPhysModel *pModel, mxs_real dt)
             #endif
 
             // Towards each other?
-            if ((mx_dot_vec(&relvel, &norm) < 0) && (fabs(mx_dot_vec(&relvel, &norm)) > 0.001))
+            if (mx_dot_vec(&relvel, &norm) < -0.001)
             {
                #ifndef SHIP
                if (config_is_defined("PushSpew"))
@@ -1198,7 +1232,7 @@ static void PostMovingTerrainUpdate(cPhysModel *pModel)
                   mx_copy_vec(&velocity, &pModel->GetVelocity());
                   mx_copy_vec(&add_velocity, &pModel2->GetVelocity());
 
-                  mx_normeq_vec(&add_velocity);
+                  mx_normeq_vec_safe(&add_velocity);
 
                   PhysRemNormComp(&velocity, add_velocity);
                   mx_scaleeq_vec(&add_velocity, -1.0);
@@ -1360,7 +1394,6 @@ static void UpdateModelTransDynamics(cPhysModel *pModel, BOOL base_friction, mxs
    mxs_vector     *pConveyorVel;
 
    BOOL           in_water;
-   BOOL           on_ground;
    BOOL           on_platform;
    BOOL           on_conveyor;
 
@@ -1370,7 +1403,6 @@ static void UpdateModelTransDynamics(cPhysModel *pModel, BOOL base_friction, mxs
       UpdateChangedLocation((Location *)&pModel->GetLocation(i));
 
    in_water = PhysObjInWater(pModel->GetObjID()) && !pModel->IsDoor() && !pModel->IsMovingTerrain();
-   on_ground = PhysObjOnGround(pModel->GetObjID());
    on_platform = PhysObjOnPlatform(pModel->GetObjID());
 
    // Set/Clear Base Friction
@@ -1428,10 +1460,13 @@ static void UpdateModelTransDynamics(cPhysModel *pModel, BOOL base_friction, mxs
       mxs_vector flow;
       mxs_vector buoyancy;
 
-      mx_unit_vec(&buoyancy, 2);
-      mx_scaleeq_vec(&buoyancy, (1 / pDynamics->GetDensity()) * kGravityAmt);
+      if (pDynamics->GetDensity() > 0)
+      {
+         mx_unit_vec(&buoyancy, 2);
+         mx_scaleeq_vec(&buoyancy, (1 / pDynamics->GetDensity()) * kGravityAmt);
 
-      mx_scale_addeq_vec(&sum_forces, &buoyancy, pDynamics->GetMass());
+         mx_scale_addeq_vec(&sum_forces, &buoyancy, pDynamics->GetMass());
+      }
 
 #ifndef SHIP
       if (config_is_defined("FlowConstant"))
@@ -1472,7 +1507,7 @@ static void UpdateModelTransDynamics(cPhysModel *pModel, BOOL base_friction, mxs
          mx_norm_vec(&friction, &ideal_velocity);
          mx_scaleeq_vec(&friction, -friction_amt);
 
-         if (on_platform && (ideal_velocity.z < 0))
+         if ((on_platform == TRUE) && (ideal_velocity.z < 0))
             friction.z = 0;
          else
             friction.z *= 1.4;
@@ -1566,7 +1601,7 @@ static void AdjustForRestAxes(cPhysModel *pModel, mxs_vector *rot_vel, mxs_vecto
             {
                cFaceContact faceContact((cPhysSphereModel *)pModel2, ((cPhysSphereModel *)pModel2)->GetRadius(0));
 
-               if ((faceContact.GetPoly != NULL) && (faceContact.GetNormal().z > 0))
+               if ((faceContact.GetPoly() != NULL) && (faceContact.GetNormal().z > 0))
                {
                   mx_copy_vec(&ground_normal, &faceContact.GetNormal());
                   best_z = ground_normal.z;
@@ -1607,7 +1642,7 @@ static void AdjustForRestAxes(cPhysModel *pModel, mxs_vector *rot_vel, mxs_vecto
    int        best_axis_index = -1;
    mxs_vector best_axis;
    mxs_real   axis_val;
-   mxs_real   max_axis_val;
+   mxs_real   max_axis_val = -1.0;
 
    for (i=0; i<6; i++)
    {
@@ -2655,10 +2690,14 @@ static BOOL CheckSphereVsSphere(sClsnCheckParms *pParms, cPhysClsn **ppClsn)
       return CheckSphereVsSphereHat(pParms, ppClsn);
 
    // Ghosts only care about submodel 0
-   if ((pModel1->IsFancyGhost() && (pParms->subModel1 != 0) &&
-        !(pModel2->IsProjectile() || pModel2->IsPlayer() || pModel2->IsWeapon(pParms->subModel2))) ||
-       (pModel2->IsFancyGhost() && (pParms->subModel2 != 0) &&
-        !(pModel1->IsProjectile() || pModel1->IsPlayer() || pModel1->IsWeapon(pParms->subModel1))))
+   if (pModel1->IsFancyGhost() && (pParms->subModel1 != 0) &&
+       !(pModel2->IsProjectile() || pModel2->IsPlayer() || pModel2->IsWeapon(pParms->subModel2)))
+   {
+      *ppClsn = NULL;
+      return FALSE;
+   }
+   if (pModel2->IsFancyGhost() && (pParms->subModel2 != 0) &&
+       !(pModel1->IsProjectile() || pModel1->IsPlayer() || pModel1->IsWeapon(pParms->subModel1)))
    {
       *ppClsn = NULL;
       return FALSE;
@@ -2800,6 +2839,20 @@ static BOOL CheckSphereVsOBB(sClsnCheckParms *pParms, cPhysClsn **ppClsn)
    mxs_vector end_sphere = pSphereModel->GetEndLocationVec(submodel);
    int i;
 
+   if (pOBBModel->IsEdgeTrigger())
+   {
+      mxs_vector move_vec, move_dir;
+      mx_sub_vec(&move_vec, &end_sphere, &start_sphere);
+      mxs_real move_len = mx_norm_vec_safe(&move_dir, &move_vec);
+
+      if (move_len > 0.0)
+      {
+         mx_scale_vec(&move_dir, &move_dir, -((move_len > 0.01) ? 0.01 : move_len));
+         mx_add_vec(&move_vec, &move_vec, &move_dir);
+         mx_add_vec(&end_sphere, &move_vec, &start_sphere);
+      }
+   }
+
    // Useful for AI's pathing onto objects. TRUE if is sphere model that
    // supports this, and BBox model supports it.
    // Practically speaking, the AI physics spheres will be enabled for this,
@@ -2833,8 +2886,6 @@ static BOOL CheckSphereVsOBB(sClsnCheckParms *pParms, cPhysClsn **ppClsn)
 
    mxs_real   best_start, best_end;
 
-   mxs_real   inside_epsilon = pOBBModel->IsEdgeTrigger() ? 0.01 : 0.0;
-
    for (i = 0; i < 6; ++i)
    {
       if (!bDoDiskCheck || (start_norm_list[i].z < 0.996) || (end_norm_list[i].z < 0.996)) // 0.996 is about cos(5) degrees.
@@ -2846,18 +2897,18 @@ static BOOL CheckSphereVsOBB(sClsnCheckParms *pParms, cPhysClsn **ppClsn)
       end_dist = mx_dot_vec(&end_norm_list[i], &end_sphere) - end_d_list[i];
 
       // We can ignore this face if we're completely inside it.
-      if ((start_dist <= inside_epsilon) && (end_dist <= inside_epsilon))
+      if ((start_dist <= 0.0) && (end_dist <= 0.0))
          continue;
 
       // We can ignore the whole OBB if we're outside any one side.
-      if ((start_dist > -inside_epsilon) && (end_dist > -inside_epsilon))
+      if ((start_dist > -0.0) && (end_dist > -0.0))
       {
          outside_fail = TRUE;
          break;
       }
 
       // Find time along line where intersection happens
-      time = start_dist / (start_dist - end_dist);
+      time = ((start_dist - end_dist) != 0.0) ? start_dist / (start_dist - end_dist) : 0.0;
 
       // Are we entering the OBB at this face, or exiting it?
       if (start_dist < 0.0)
@@ -2885,14 +2936,6 @@ static BOOL CheckSphereVsOBB(sClsnCheckParms *pParms, cPhysClsn **ppClsn)
       *ppClsn = NULL;
       return FALSE;
    }
-
-   mxs_vector momentum1, momentum2;
-   mxs_vector rel_momentum;
-
-   mx_scale_vec(&momentum1, &pSphereModel->GetVelocity(submodel), pSphereModel->GetDynamics()->GetMass());
-   mx_scale_vec(&momentum2, &pOBBModel->GetVelocity(), pOBBModel->GetDynamics()->GetMass());
-
-   mx_sub_vec(&rel_momentum, &momentum1, &momentum2);
 
 #if 0
    if (best_side != -1 || worst_side != -1)
@@ -3889,7 +3932,7 @@ next_coll_obj:
 
             mx_sub_vec(&move_vec, &pContact->point_on_ray, &pModel->GetLocationVec(i));
 
-            move_len = mx_norm_vec(&move_backup, &move_vec);
+            move_len = mx_norm_vec_safe(&move_backup, &move_vec);
             mx_scaleeq_vec(&move_backup, -(min(0.01, move_len)));
 
             mx_addeq_vec(&move_vec, &move_backup);
@@ -4088,7 +4131,7 @@ next_coll_obj:
          mxs_real   move_len;
 
          mx_sub_vec(&move_vec, &submod_loc, &pModel->GetLocationVec(i));
-         move_len = mx_norm_vec(&move_backup, &move_vec);
+         move_len = mx_norm_vec_safe(&move_backup, &move_vec);
 
          if (move_len > 0.0)
          {
@@ -4343,7 +4386,7 @@ static BOOL CheckTerrainContact(cPhysModel * pModel, tPhysSubModId subModId, con
             {
                g_pPlayerMovement->LandOnGround(pFaceContact->GetObjID());
                if (g_pPlayerMode->GetMode() != kPM_Dead)
-                  g_pPlayerMode->SetMode(kPM_Stand);
+                  SetPlayerStandMode();
             }
             else
             {
@@ -4351,14 +4394,18 @@ static BOOL CheckTerrainContact(cPhysModel * pModel, tPhysSubModId subModId, con
                    (g_pPlayerMode->GetMode() != kPM_Crouch) &&
                    (g_pPlayerMode->GetMode() != kPM_Swim) &&
                    (g_pPlayerMode->GetMode() != kPM_Dead))
-                  g_pPlayerMode->SetMode(kPM_Stand);
+                  SetPlayerStandMode();
                g_pPlayerMovement->SetGroundObj(pFaceContact->GetObjID());
             }
          }
+         else if ((g_pPlayerMode->GetMode() != kPM_Swim) &&
+                  (g_pPlayerMode->GetMode() != kPM_Dead) &&
+                  (g_pPlayerMovement->GetGroundObj() != pFaceContact->GetObjID()))
+            g_pPlayerMovement->SetGroundObj(pFaceContact->GetObjID());
       }
 
       if (no_contacts && !PhysObjInWater(pModel->GetObjID()) && (pFaceContact->GetNormal().z < 0.7071))
-         CheckMantle(pModel->GetObjID());
+         CheckMantle(pModel->GetObjID(), TRUE);
 
       #ifndef SHIP
       if (config_is_defined("ContactSpew"))
@@ -4409,7 +4456,7 @@ static BOOL CheckTerrainContact(cPhysModel * pModel, tPhysSubModId subModId, con
       if (no_contacts && !PhysObjInWater(pModel->GetObjID()) &&
           (pEdgeContact->GetNormal(pModel->GetLocationVec(subModId)).z < 0.0))
       {
-         CheckMantle(pModel->GetObjID());
+         CheckMantle(pModel->GetObjID(), TRUE);
       }
 
       #ifndef SHIP
@@ -4461,7 +4508,7 @@ static BOOL CheckTerrainContact(cPhysModel * pModel, tPhysSubModId subModId, con
       if (no_contacts && !PhysObjInWater(pModel->GetObjID()) &&
           (pVertexContact->GetNormal(pModel->GetLocationVec(subModId)).z < 0.0))
       {
-         CheckMantle(pModel->GetObjID());
+         CheckMantle(pModel->GetObjID(), TRUE);
       }
 
       #ifndef SHIP
@@ -4519,7 +4566,7 @@ static void CheckSpheresContact(cPhysSphereModel * pModel1, tPhysSubModId subMod
 
    // Clear our dp if we're controlling into the surface
    if ((pModel1->IsVelocityControlled() &&
-        (mx_dot_vec(&pModel1->GetControls()->GetControlVelocity(), &normal) < 0.0)) ||
+        (mx_dot_vec(&normal, &pModel1->GetControls()->GetControlVelocity()) < 0.0)) ||
        (pModel2->IsVelocityControlled() &&
         (mx_dot_vec(&pModel2->GetControls()->GetControlVelocity(), &normal) > 0.0)))
       dp = 0.0;
@@ -4548,11 +4595,27 @@ static void CheckSpheresContact(cPhysSphereModel * pModel1, tPhysSubModId subMod
       if ((pModel1->IsPlayer() && (subModId1 == PLAYER_FOOT)) ||
           (pModel2->IsPlayer() && (subModId2 == PLAYER_FOOT)))
       {
-         if ((g_pPlayerMode->GetMode() != kPM_Stand) &&
+         cPhysModel *pPlayerModel = pModel1->IsPlayer() ? pModel1 : pModel2;
+         BOOL bKeepClimb = FALSE;
+
+         if (pPlayerModel->GetClimbingObj() != OBJ_NULL)
+         {
+            cPhysModel *pOtherModel = pModel1->IsPlayer() ? pModel2 : pModel1;
+            BOOL bCanMantle;
+
+            if (pOtherModel->IsCreature() || pOtherModel->IsTranslating() ||
+                (g_pPhysCanMantleProp && g_pPhysCanMantleProp->Get(pOtherModel->GetObjID(), &bCanMantle) && !bCanMantle))
+               bKeepClimb = TRUE;
+            else
+               BreakClimb(gPlayerObj, FALSE, FALSE);
+         }
+
+         if (!bKeepClimb &&
+             (g_pPlayerMode->GetMode() != kPM_Stand) &&
              (g_pPlayerMode->GetMode() != kPM_Crouch) &&
              (g_pPlayerMode->GetMode() != kPM_Swim) &&
              (g_pPlayerMode->GetMode() != kPM_Dead))
-            g_pPlayerMode->SetMode(kPM_Stand);
+            SetPlayerStandMode();
       }
 
       if (no_contacts1 && pModel2->IsRope())
@@ -4584,7 +4647,20 @@ static void CheckSpheresContact(cPhysSphereModel * pModel1, tPhysSubModId subMod
             mprintf("  destroying contact, rope without climbing\n");
          #endif
       }
-   }
+   
+      if (g_NewMantle)
+      {
+         if (pModel1->IsPlayer())
+         {
+            if (no_contacts1 && g_pPlayerMode->IsJumping() &&
+                !pModel1->IsClimbing() && (subModId1 != PLAYER_FOOT) && pModel2->IsMantleSurface(FALSE))
+               CheckMantle(pModel1->GetObjID(), TRUE);
+         }
+         else if (pModel2->IsPlayer() && no_contacts2 && g_pPlayerMode->IsJumping() &&
+                  !pModel2->IsClimbing() && (subModId2 != PLAYER_FOOT) && pModel1->IsMantleSurface(FALSE))
+            CheckMantle(pModel2->GetObjID(), TRUE);
+      }
+}
    else
    {
       #ifndef SHIP
@@ -4646,33 +4722,63 @@ static void CheckSphereOBBContact(cPhysSphereModel *pSphereModel, tPhysSubModId 
 
       BOOL no_contacts = (!pSphereModel->InObjectContact() && !pSphereModel->InTerrainContact());
 
-#ifdef THIEF
-      BOOL was_climbing = (g_pPlayerMode->GetMode() == kPM_Climb);
-#endif
-
       CreateObjectContact(pSphereModel->GetObjID(), subModId, pSphereModel,
                           pOBBModel->GetObjID(), side, pOBBModel);
 
-      if (pSphereModel->IsPlayer() && (subModId == PLAYER_FOOT) && no_contacts)
-         g_pPlayerMovement->LandOnGround(pOBBModel->GetObjID());
-
-      if ((g_pPlayerMode->GetMode() != kPM_Stand) &&
-          (g_pPlayerMode->GetMode() != kPM_Crouch) &&
-          (g_pPlayerMode->GetMode() != kPM_Swim) &&
-          (g_pPlayerMode->GetMode() != kPM_Dead))
-         g_pPlayerMode->SetMode(kPM_Stand);
-
-	  if (pSphereModel->GetObjID() == PlayerObject())
+      if ((pSphereModel->IsPlayer() && (subModId == PLAYER_FOOT)) ||
+          (pOBBModel->IsPlayer() && ((side == PLAYER_FOOT) || (side == 4) || (side == 3))))
       {
-		  char *str;	  	   
-		  str = g_pInputBinder->ProcessCmd ("echo $climb_touch");	  	   
-		  g_climb_on_touch = ((atof (str) != 0.0) ? TRUE : FALSE);	  
-	  }
+         cPhysModel *pPlayerModel = pSphereModel->IsPlayer() ? pSphereModel : pOBBModel;
+         cPhysModel *pOtherModel = pSphereModel->IsPlayer() ? pOBBModel : pSphereModel;
+         BOOL bKeepClimb = FALSE;
 
-#ifdef THIEF
-      if ((no_contacts) || (g_climb_on_touch) || (was_climbing))
-#endif
+         if (pPlayerModel->GetClimbingObj() != OBJ_NULL)
+         {
+            BOOL bCanMantle;
+
+            if (pOtherModel->IsCreature() || pOtherModel->IsTranslating() ||
+                (g_pPhysCanMantleProp && g_pPhysCanMantleProp->Get(pOtherModel->GetObjID(), &bCanMantle) && !bCanMantle))
+               bKeepClimb = TRUE;
+            else
+               BreakClimb(gPlayerObj, FALSE, FALSE);
+         }
+
+         if (!bKeepClimb)
+         {
+            if (no_contacts)
+               g_pPlayerMovement->LandOnGround(pOtherModel->GetObjID());
+            else if (g_pPlayerMovement->GetGroundObj() == OBJ_NULL)
+               g_pPlayerMovement->SetGroundObj(pOtherModel->GetObjID());
+
+            if ((g_pPlayerMode->GetMode() != kPM_Stand) &&
+                (g_pPlayerMode->GetMode() != kPM_Crouch) &&
+                (g_pPlayerMode->GetMode() != kPM_Swim) &&
+                (g_pPlayerMode->GetMode() != kPM_Dead))
+               SetPlayerStandMode();
+         }
+      }
+
+      if ((pSphereModel->GetObjID() == PlayerObject()) || (pOBBModel->GetObjID() == PlayerObject()))
+      {
+         char *str = g_pInputBinder->ProcessCmd("echo $climb_touch");
+         g_climb_on_touch = ((atof(str) != 0.0) ? TRUE : FALSE);
+      }
+
+      if (no_contacts || g_climb_on_touch)
          CheckClimb(pSphereModel->GetObjID());
+
+      if (g_NewMantle && no_contacts && g_pPlayerMode->IsJumping())
+      {
+         if (pSphereModel->IsPlayer() && !pSphereModel->IsClimbing() && (subModId != PLAYER_FOOT) &&
+             pOBBModel->IsMantleSurface(TRUE))
+         {
+            CheckMantle(pSphereModel->GetObjID(), TRUE);
+            return;
+         }
+         if (pOBBModel->IsPlayer() && !pOBBModel->IsClimbing() && (side != PLAYER_FOOT) &&
+             pSphereModel->IsMantleSurface(TRUE))
+            CheckMantle(pOBBModel->GetObjID(), TRUE);
+      }
    }
    else
    {
@@ -5475,6 +5581,9 @@ static BOOL CheckStep(cPhysClsn * pClsn, ObjID coll_OBB)
          }
       }
 
+      if (pModel->IsPlayer())
+         g_pPlayerMovement->m_LastMantleTime = GetSimTime();
+
       #ifndef SHIP
       if (config_is_defined("StepSpew"))
       {
@@ -5511,11 +5620,21 @@ static BOOL CheckStep(cPhysClsn * pClsn, ObjID coll_OBB)
 
          g_pPlayerMovement->SetGroundObj(new_contact.GetObjID());
 
-         if ((g_pPlayerMode->GetMode() != kPM_Stand) &&
-             (g_pPlayerMode->GetMode() != kPM_Crouch) &&
-             (g_pPlayerMode->GetMode() != kPM_Swim) &&
-             (g_pPlayerMode->GetMode() != kPM_Dead))
-            g_pPlayerMode->SetMode(kPM_Stand);
+         if ((g_pPlayerMode->GetMode() == kPM_Jump) ||
+             ((pModel->GetVelocity().z < -15.0) && (g_pPlayerMode->GetMode() != kPM_Swim)))
+         {
+            g_pPlayerMovement->LandOnGround(new_contact.GetObjID());
+            if (g_pPlayerMode->GetMode() != kPM_Dead)
+               SetPlayerStandMode();
+         }
+         else
+         {
+            if ((g_pPlayerMode->GetMode() != kPM_Stand) &&
+                (g_pPlayerMode->GetMode() != kPM_Crouch) &&
+                (g_pPlayerMode->GetMode() != kPM_Swim) &&
+                (g_pPlayerMode->GetMode() != kPM_Dead))
+               SetPlayerStandMode();
+         }
 
          #ifndef SHIP
          if (config_is_defined("ContactSpew"))
@@ -5537,11 +5656,21 @@ static BOOL CheckStep(cPhysClsn * pClsn, ObjID coll_OBB)
                                 pOBBModel->GetObjID(), side, pOBBModel);
             g_pPlayerMovement->SetGroundObj(pOBBModel->GetObjID());
 
-            if ((g_pPlayerMode->GetMode() != kPM_Stand) &&
-                (g_pPlayerMode->GetMode() != kPM_Crouch) &&
-                (g_pPlayerMode->GetMode() != kPM_Swim) &&
-                (g_pPlayerMode->GetMode() != kPM_Dead))
-               g_pPlayerMode->SetMode(kPM_Stand);
+            if ((g_pPlayerMode->GetMode() == kPM_Jump) ||
+                ((pModel->GetVelocity().z < -15.0) && (g_pPlayerMode->GetMode() != kPM_Swim)))
+            {
+               g_pPlayerMovement->LandOnGround(pOBBModel->GetObjID());
+               if (g_pPlayerMode->GetMode() != kPM_Dead)
+                  SetPlayerStandMode();
+            }
+            else
+            {
+               if ((g_pPlayerMode->GetMode() != kPM_Stand) &&
+                   (g_pPlayerMode->GetMode() != kPM_Crouch) &&
+                   (g_pPlayerMode->GetMode() != kPM_Swim) &&
+                   (g_pPlayerMode->GetMode() != kPM_Dead))
+                  SetPlayerStandMode();
+            }
          }
          else
          {
@@ -5823,11 +5952,13 @@ DECLARE_TIMER(PHYS_CollideEvent, Average);
 
 ePhysClsnResult DetermineCollisionResult(cPhysClsn * pClsn)
 {
-   int bits, flags;
    int result;
+   int bits, flags;
 
    mxs_vector momentum;
-   mxs_real  dot;
+   mxs_real  dot = 0;
+
+   mx_zero_vec(&momentum);
 
    if (pClsn->GetType() & kPC_Terrain)
    {
@@ -5839,10 +5970,10 @@ ePhysClsnResult DetermineCollisionResult(cPhysClsn * pClsn)
       g_CollisionObj1 = pClsn->GetObjID();
       g_CollisionSubmod1 = pClsn->GetSubModId();
       g_CollisionObj2 = GetTextureObj(pClsn->GetTexture());
+      ObjID texture = g_CollisionObj2;
       g_CollisionSubmod2 = -1;
       g_terr_coll_normal = normal;
 
-      ObjID texture = GetTextureObj(pClsn->GetTexture());
       bits = CollideTest(pClsn->GetObjID(), OBJ_NULL);
 
       PosPropLock = TRUE;
@@ -6053,7 +6184,7 @@ static void ResolveCollision(cPhysClsn * pClsn, mxs_real dt)
       {
          sDoorProp *pDoorProp = GetDoorProperty(pModel->GetObjID());
 
-         if (pModel2->GetDynamics()->GetMass() > pDoorProp->push_mass)
+         if (pDoorProp && (pModel2->GetDynamics()->GetMass() > pDoorProp->push_mass))
             pModel->SetEndRotationVec(pModel->GetRotation());
       }
       else
@@ -6061,7 +6192,7 @@ static void ResolveCollision(cPhysClsn * pClsn, mxs_real dt)
       {
          sDoorProp *pDoorProp = GetDoorProperty(pModel2->GetObjID());
          AssertMsg1(pDoorProp, "ResolveCollision: Object %d passed IsDoor() and is missing door property.", pModel2->GetObjID());
-         if (pModel->GetDynamics()->GetMass() > pDoorProp->push_mass)
+         if (pDoorProp && (pModel->GetDynamics()->GetMass() > pDoorProp->push_mass))
             pModel2->SetEndRotationVec(pModel2->GetRotation());
       }
    }
@@ -6110,13 +6241,13 @@ static void ResolveCollision(cPhysClsn * pClsn, mxs_real dt)
 
    if (pModel->IsMantling())
    {
-      BreakMantle(pClsn->GetObjID());
+      BreakMantle(pClsn->GetObjID(), FALSE);
       delete pClsn;
       return;
    }
    if ((pClsn->GetType() & kPC_Object) && pClsn->GetModel2()->IsMantling())
    {
-      BreakMantle(pClsn->GetObjID2());
+      BreakMantle(pClsn->GetObjID2(), FALSE);
       delete pClsn;
       return;
    }
@@ -6228,26 +6359,23 @@ static void ResolveCollision(cPhysClsn * pClsn, mxs_real dt)
          break;
    }
 
-   BOOL want_to_update_1 = pModel->GetDynamics()->VelocityChanged();
-   BOOL want_to_update_2 = (pClsn->GetType() & kPC_Object) &&
-      (pModel2->GetDynamics()->VelocityChanged());
-
-   BOOL is_physical_1 = PhysObjHasPhysics(pClsn->GetObjID());
-   BOOL is_physical_2 = (pClsn->GetType() & kPC_Object) && PhysObjHasPhysics(pClsn->GetObjID2());
-
    switch (pClsn->GetType())
    {
       case kPC_SphereHatObject:
       case kPC_OBBObject:
       case kPC_MoveableObject:
       {
-         if (is_physical_1 && want_to_update_1 && is_physical_2 && want_to_update_2)
-            PostCollisionUpdate(pClsn->GetObjID(), pModel, pClsn->GetObjID2(), pModel2, pClsn->GetTime(), dt - pClsn->GetTime());
+         if (PhysObjHasPhysics(pClsn->GetObjID()) && pModel->GetDynamics()->VelocityChanged())
+         {
+            if ((pClsn->GetType() & kPC_Object) && PhysObjHasPhysics(pClsn->GetObjID2()) &&
+                pModel2->GetDynamics()->VelocityChanged())
+               PostCollisionUpdate(pClsn->GetObjID(), pModel, pClsn->GetObjID2(), pModel2, pClsn->GetTime(), dt - pClsn->GetTime());
+            else
+               PostCollisionUpdate(pClsn->GetObjID(), pModel, pClsn->GetTime(), dt - pClsn->GetTime());
+         }
          else
-         if (is_physical_1 && want_to_update_1)
-            PostCollisionUpdate(pClsn->GetObjID(), pModel, pClsn->GetTime(), dt - pClsn->GetTime());
-         else
-         if (is_physical_2 && want_to_update_2)
+         if ((pClsn->GetType() & kPC_Object) && PhysObjHasPhysics(pClsn->GetObjID2()) &&
+             pModel2->GetDynamics()->VelocityChanged())
             PostCollisionUpdate(pClsn->GetObjID2(), pModel2, pClsn->GetTime(), dt - pClsn->GetTime());
          break;
       }
@@ -6302,6 +6430,8 @@ static void ResolveCollisions(mxs_real dt)
          delete pClsn;
       }
       pClsn = g_PhysClsns.GetFirst();
+      if (++i >= 1024)
+         break;
    }
 }
 
@@ -6441,14 +6571,18 @@ static void UpdatePositions()
          mxs_real   move_len;
 
          mx_sub_vec(&move_vec, &pModel->GetEndLocationVec(), &pModel->GetLocationVec());
-         move_len = mx_norm_vec(&move_backup, &move_vec);
+         move_len = mx_norm_vec_safe(&move_backup, &move_vec);
 
-         if ((move_len > 0.0) && !pModel->IsDoor() && !pModel->IsGhost())
+         int move_coll_type;
+
+         if ((move_len > 0.0) && !pModel->IsDoor() && !pModel->IsGhost() &&
+             !(pModel->IsMovingTerrain() && !pModel->IsPushVatorAttachments() &&
+               ObjGetCollisionType(pModel->GetObjID(), &move_coll_type) && move_coll_type == 0))
          {
             mx_scaleeq_vec(&move_backup, -(min(0.01, move_len)));
             mx_addeq_vec(&move_vec, &move_backup);
 
-            mx_add_vec(&end_vec, &pModel->GetLocationVec(), &move_vec);
+            mx_add_vec(&end_vec, &move_vec, &pModel->GetLocationVec());
 
             pModel->SetEndLocationVec(end_vec);
          }
@@ -6512,6 +6646,69 @@ static void UpdatePositions()
 
 ////////////////////////////////////////
 
+// Pull pVec back along the path from pFrom toward pTarget until it is inside the world
+BOOL PullLocationIntoWorld(const Location *pTarget, mxs_vector *pVec, const Location *pFrom)
+{
+   Location test, ray_end, hit;
+   mxs_vector dir;
+   double len;
+   mxs_real scale;
+
+   test.vec = *pVec;
+   test.hint = (pFrom->cell == CELL_INVALID) ? pFrom->hint : pFrom->cell;
+   test.cell = CELL_INVALID;
+
+   if (ComputeCellForLocation(&test) == CELL_INVALID)
+   {
+      if (ComputeCellForLocation((Location *)pTarget) != CELL_INVALID)
+      {
+         mx_sub_vec(&dir, &pFrom->vec, &pTarget->vec);
+         if (0.000001 < mx_mag2_vec(&dir))
+         {
+            ray_end = test;
+            len = sqrt((double)mx_mag2_vec(&dir));
+            scale = -0.0625 / len;
+            mx_scale_addeq_vec(&test.vec, &dir, scale);
+            ComputeCellForLocation(&test);
+            if (test.hint != CELL_INVALID)
+            {
+               if (!PortalRaycast(&test, &ray_end, &hit, TRUE))
+               {
+                  mx_interpolate_vec(pVec, &test.vec, &hit.vec, PortalRaycastTime * 0.975);
+                  return TRUE;
+               }
+               *pVec = test.vec;
+               return TRUE;
+            }
+         }
+      }
+   }
+   else
+   {
+      mx_sub_vec(&dir, &pFrom->vec, &pTarget->vec);
+      if (0.000001 < mx_mag2_vec(&dir))
+      {
+         len = sqrt((double)mx_mag2_vec(&dir));
+         ray_end = test;
+         scale = 0.000244140625 / len;
+         mx_scale_add_vec(&ray_end.vec, &test.vec, &dir, scale);
+         if (ComputeCellForLocation(&ray_end) == CELL_INVALID)
+         {
+            scale = -0.0625 / len;
+            mx_scale_addeq_vec(&test.vec, &dir, scale);
+            ComputeCellForLocation(&test);
+            if (test.hint != CELL_INVALID)
+            {
+               if (!PortalRaycast(&test, &ray_end, &hit, TRUE))
+                  mx_interpolate_vec(pVec, &test.vec, &hit.vec, PortalRaycastTime * 0.975);
+               return TRUE;
+            }
+         }
+      }
+   }
+   return FALSE;
+}
+
 // We might want to validate the positions of all moving models, but for
 // now, we'll just validate the player and creatures
 
@@ -6526,6 +6723,56 @@ static void ValidatePositions()
 
       if (pModel)
       {
+         if (!pModel->IsAttached() && !pModel->IsClimbing() && !pModel->IsMantling())
+         {
+            mxs_vector foot_vec = pModel->GetLocationVec(PLAYER_FOOT);
+            mxs_vector old_foot_vec = foot_vec;
+
+            if (PullLocationIntoWorld(&pModel->GetLocation(PLAYER_BODY), &foot_vec, &pModel->GetLocation(PLAYER_FOOT)))
+            {
+               mxs_vector delta;
+
+               mx_sub_vec(&delta, &foot_vec, &old_foot_vec);
+               pModel->SetLocationVec(PLAYER_FOOT, foot_vec);
+
+               for (int i=0; i<pModel->NumSubModels(); i++)
+               {
+                  if ((i != PLAYER_FOOT) && (pModel->GetType(i) == kPMT_Sphere))
+                  {
+                     Location &loc = (Location &)pModel->GetLocation(i);
+                     Location target, hit;
+                     int      result;
+                     mxs_real sub_radius;
+
+                     target = loc;
+                     mx_addeq_vec(&target.vec, &delta);
+
+                     sub_radius = ((cPhysSphereModel *)pModel)->GetRadius(i);
+                     if (sub_radius > 0)
+                        result = PhysRaycastEx(loc, target, &hit, NULL, NULL, NULL, sub_radius, kCollideAll);
+                     else
+                        result = PortalRaycast(&loc, &target, &hit, TRUE) ? kCollideNone : kCollideTerrain;
+
+                     if (result != kCollideInvalid)
+                     {
+                        const mxs_vector *pNewVec = (result & kCollideAll) ? &hit.vec : &target.vec;
+
+                        if (i == PLAYER_BODY)
+                        {
+                           mxs_vector body_delta, model_vec;
+
+                           mx_sub_vec(&body_delta, pNewVec, &loc.vec);
+                           model_vec = pModel->GetLocationVec();
+                           mx_addeq_vec(&model_vec, &body_delta);
+                           pModel->SetLocationVec(model_vec);
+                        }
+                        pModel->SetLocationVec(i, *pNewVec);
+                     }
+                  }
+               }
+            }
+         }
+
          mxs_real radius = ((cPhysSphereModel *)pModel)->GetRadius(PLAYER_HEAD);
 
          if (!SphrSphereInWorld((Location *)&pModel->GetLocation(PLAYER_HEAD), radius, 0))
@@ -6539,7 +6786,7 @@ static void ValidatePositions()
             if (SphrSphereInWorld(&test_loc, radius, 0))
             {
                pModel->SetLocationVec(PLAYER_HEAD, test_loc.vec);
-               return;
+               goto player_done;
             }
 
             // Otherwise, try moving along the major axes
@@ -6615,51 +6862,100 @@ static void ValidatePositions()
 
          for (int j=0; j<pModel->NumSubModels(); j++)
          {
-            const Location *pLoc = &pModel->GetLocation(j);
-
-            float radius = ((cPhysSphereModel *)pModel)->GetRadius(j);
-
-            if (!SphrSphereInWorld((Location *)pLoc, radius, 0))
+            if (pModel->GetType(j) == kPMT_OBB)
             {
+               Location obb_loc = pModel->GetLocation(j);
+
+               if (CellFromLoc(&obb_loc) == CELL_INVALID)
+               {
 #ifndef SHIP
                if ( config_is_defined( "BadCretPosSpew" ) ) {
                   mprintf("Correcting %s for bad cret pos, submod %d\n", ObjEditName(pModel->GetObjID()), j);
                }
 #endif
-               // we can just move the submodel a little, because the next creature
-               // update will spherecast from where it is to where it wants to go, and
-               // should detect a collision and recover
 
-               Location test_loc;
-               mxs_vector test_vec;
+                  Location test_loc;
+                  mxs_vector test_vec;
 
-               mxs_matrix ident;
-               mx_identity_mat(&ident);
+                  mxs_matrix ident;
+                  mx_identity_mat(&ident);
 
-               float dist;
-               int x, y, z;
+                  float dist;
+                  int x, y, z;
 
-               for (dist = 0.2; dist < 1.01; dist += 0.2)
-               {
-                  for (x=0; x<2; x++)
+                  for (dist = 0.2; dist < 1.01; dist += 0.2)
                   {
-                     for (y=0; y<2; y++)
+                     for (x=0; x<2; x++)
                      {
-                        for (z=0; z<2; z++)
+                        for (y=0; y<2; y++)
                         {
-                           test_vec = pModel->GetLocationVec(j);
-
-                           mx_scale_addeq_vec(&test_vec, &ident.vec[0], dist * ((x==0) ? 1 : -1));
-                           mx_scale_addeq_vec(&test_vec, &ident.vec[1], dist * ((y==0) ? 1 : -1));
-                           mx_scale_addeq_vec(&test_vec, &ident.vec[2], dist * ((z==0) ? 1 : -1));
-
-                           MakeHintedLocationFromVector(&test_loc, &test_vec,
-                                                        &pModel->GetLocation(j));
-
-                           if (SphrSphereInWorld(&test_loc, radius, 0))
+                           for (z=0; z<2; z++)
                            {
-                              pModel->SetLocationVec(j, test_vec);
-                              goto submodel_fixed;
+                              test_vec = pModel->GetLocationVec(j);
+
+                              mx_scale_addeq_vec(&test_vec, &ident.vec[0], dist * ((x==0) ? 1 : -1));
+                              mx_scale_addeq_vec(&test_vec, &ident.vec[1], dist * ((y==0) ? 1 : -1));
+                              mx_scale_addeq_vec(&test_vec, &ident.vec[2], dist * ((z==0) ? 1 : -1));
+
+                              MakeHintedLocationFromVector(&test_loc, &test_vec,
+                                                           &pModel->GetLocation(j));
+
+                              if (CellFromLoc(&test_loc) != CELL_INVALID)
+                              {
+                                 pModel->SetLocationVec(j, test_vec);
+                                 goto submodel_fixed;
+                              }
+                           }
+                        }
+                     }
+                  }
+               }
+            }
+            else
+            {
+               const Location *pLoc = &pModel->GetLocation(j);
+
+               float radius = ((cPhysSphereModel *)pModel)->GetRadius(j);
+
+               if (!SphrSphereInWorld((Location *)pLoc, radius, 0))
+               {
+#ifndef SHIP
+               if ( config_is_defined( "BadCretPosSpew" ) ) {
+                  mprintf("Correcting %s for bad cret pos, submod %d\n", ObjEditName(pModel->GetObjID()), j);
+               }
+#endif
+
+                  Location test_loc;
+                  mxs_vector test_vec;
+
+                  mxs_matrix ident;
+                  mx_identity_mat(&ident);
+
+                  float dist;
+                  int x, y, z;
+
+                  for (dist = 0.2; dist < 1.01; dist += 0.2)
+                  {
+                     for (x=0; x<2; x++)
+                     {
+                        for (y=0; y<2; y++)
+                        {
+                           for (z=0; z<2; z++)
+                           {
+                              test_vec = pModel->GetLocationVec(j);
+
+                              mx_scale_addeq_vec(&test_vec, &ident.vec[0], dist * ((x==0) ? 1 : -1));
+                              mx_scale_addeq_vec(&test_vec, &ident.vec[1], dist * ((y==0) ? 1 : -1));
+                              mx_scale_addeq_vec(&test_vec, &ident.vec[2], dist * ((z==0) ? 1 : -1));
+
+                              MakeHintedLocationFromVector(&test_loc, &test_vec,
+                                                           &pModel->GetLocation(j));
+
+                              if (SphrSphereInWorld(&test_loc, radius, 0))
+                              {
+                                 pModel->SetLocationVec(j, test_vec);
+                                 goto submodel_fixed;
+                              }
                            }
                         }
                      }
@@ -6698,6 +6994,7 @@ static void PhysicsFrame(mxs_real dt)
    AutoAppIPtr_(ObjectSystem, pObjSys);
    pObjSys->Lock();
    CreaturePosPropLock();
+   g_nPhysFrameDepth++;
 
    g_PhysModels.ApplyDeferredVelocities();
 
@@ -6732,6 +7029,9 @@ static void PhysicsFrame(mxs_real dt)
    TIMER_Start(PHYS_UpdatePos);
    UpdatePositions();
    TIMER_MarkStop(PHYS_UpdatePos);
+
+   if (--g_nPhysFrameDepth == 0)
+      PhysDeleteDeferredModels();
 
 #ifdef PER_FRAME_TIMING
    mprintf("------------------------------------\n");
@@ -6793,7 +7093,7 @@ void PhysUpdate(long dt_msec)
    if (dt_msec == 0)
       return;
 
-   int frame_count;
+   int frame_count = 0;
    int max_frame_count;
 
    if (net_cap_physics && gpNetMan->Networking())
@@ -6817,6 +7117,18 @@ void PhysUpdate(long dt_msec)
       }
       if ((max_frame_count > 0) && (frame_count == max_frame_count))
          accum_ms = 0;
+   }
+   else if (g_iPhysFreq > 0)
+   {
+      int step_ms = 1000 / g_iPhysFreq;
+      mxs_real step = step_ms / 1000.0;
+      g_bPhysFrameSkipped = accum_ms < step_ms;
+      while (accum_ms >= step_ms)
+      {
+         phys_frames++;
+         PhysicsFrame(step);
+         accum_ms -= step_ms;
+      }
    }
    else
    {

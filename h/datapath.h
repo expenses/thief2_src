@@ -76,6 +76,7 @@
 #endif
 
 #include <types.h>
+#include <lg_file.h>
 
 #ifdef __cplusplus
 extern "C"  {
@@ -115,9 +116,10 @@ typedef struct Datapath
 #define DatapathClear(pdp) memset(pdp, 0, sizeof(Datapath))
 void DatapathFree(Datapath *pdp);
 
-FILE *DatapathOpen(Datapath *pdp, const char *fname, const char *mode);
+LGFILE *DatapathOpen(Datapath *pdp, const char *fname, const char *mode);
 int DatapathFDOpen(Datapath *pdp, const char *fname, int access, ... );
 int DatapathFind(Datapath *pdp, const char *fname, char *buff, int len);
+int DatapathFindInSubDirs(Datapath *pdp, const char *fname, char *buff, int len, char **ppszSubDirs, int nSubDirs);
 bool DatapathAdd(Datapath *pdp, const char *path);
 bool DatapathAddDir(Datapath *pdp, const char *pdir);
 char *DatapathLastPath(Datapath *pdp);
@@ -145,7 +147,7 @@ void DatapathCopy(Datapath *dst, const Datapath *src);
 
 typedef struct {
    Datapath *dp;
-   char path[128];   // name with path and wild cards added
+   char path[_MAX_PATH];   // name with path and wild cards added
    int curp;         // current datapath entry
    int cur;
 #if defined(__WATCOMC__) || defined(__SC__)

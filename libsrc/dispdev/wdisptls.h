@@ -12,6 +12,6 @@
 // scale of 2 of the screen size, returning the scale factor.  A negative
 // scale indicates the window client area is smaller than desired, a zero
 // return means client area is same as display size (toml 11-14-96)
-int AdjustWindow(HWND hwnd, int displayWidth, int displayHeight, BOOL fToDisplay = FALSE);
+int AdjustWindow(HWND hwnd, int displayWidth, int displayHeight);
 
 #endif /* !__WDISPTLS_H */

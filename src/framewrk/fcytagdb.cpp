@@ -1,9 +1,9 @@
+#line 7
 /*
 @Copyright Looking Glass Studios, Inc.
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/framewrk/fcytagdb.cpp,v 1.7 1998/06/08 17:05:21 TOML Exp $
 
 #include <fcytagdb.h>
@@ -217,7 +217,7 @@ void cFancyTagDatabase::SwizzleRequiredFlags(cTagRemapper *pRemapper)
    if (m_pTagRequired)
       delete m_pTagRequired;
 
-   m_pTagRequired  = new cPackedBoolSet(iHighestGlobalToken);
+   m_pTagRequired  = new cPackedBoolSet(iHighestGlobalToken + 1);
 
    // Our second pass sets the actual flags.
    for (i = 0; i < iSize; ++i) {
@@ -249,6 +249,8 @@ BOOL cFancyTagDatabase::GetMatches(int category, cTagDBInput *pInput,cTagDBOutpu
    for(j=0;j<size;j++)
    {
       cTagDBInputTag *ptr=&((*pInput)[j]);
+      if (ptr->m_KeyType >= (unsigned)m_pTagRequired->Size())
+         m_pTagRequired->Resize(ptr->m_KeyType + 1);
       if (m_pTagRequired->IsSet(ptr->m_KeyType))
       {
          ptr->m_iFlags|=kTagDBInputFlagRequired;

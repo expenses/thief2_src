@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sound/songplri.cpp,v 1.17 2000/02/20 15:12:37 patmac Exp $
 
 #include <songplr.h>
@@ -187,20 +186,48 @@ cSongPlayer::SetSong (ISong* pSong)
       pSection->Release();
 
       m_pResArray[i] = pResMan->Bind(sampleInfo.name, RESTYPE_SOUND, m_pWavPath);
+      if (m_pResArray[i] == NULL)
+         m_pResArray[i] = pResMan->Bind(sampleInfo.name, RESTYPE_SOUND, m_pWavPath, NULL, RES_BIND_IMAGE_TYPE_PRIO);
    }
 
-   m_pSndSample = CreateSongSoundSource ( m_pSndMixer,
-                                       numSegments,
-                                       m_pResArray,
-                                       &m_pStreamBuffer,
-                                       _song_end_callback, // SndEndCallback      endCB,
-                                       this, // void                *pEndCBData,
-                                       &m_pSndSrc,
-                                       _segment_callback,
-                                       this);//&this);
-   if ( m_pSndSample ) {
-      m_pSndSample->SetGroup( m_soundGroup );
+   IRes *pFirstRes = NULL;
+   for (i = 0; i < numSegments; i++)
+   {
+      if (m_pResArray[i] != NULL)
+      {
+         pFirstRes = m_pResArray[i];
+         break;
+      }
    }
+
+   if (pFirstRes != NULL)
+   {
+      for (i = 0; i < numSegments; i++)
+      {
+         if (m_pResArray[i] == NULL)
+         {
+            pFirstRes->AddRef();
+            m_pResArray[i] = pFirstRes;
+         }
+      }
+
+      m_pSndSample = CreateSongSoundSource ( m_pSndMixer,
+                                          numSegments,
+                                          m_pResArray,
+                                          &m_pStreamBuffer,
+                                          _song_end_callback, // SndEndCallback      endCB,
+                                          this, // void                *pEndCBData,
+                                          &m_pSndSrc,
+                                          _segment_callback,
+                                          this);//&this);
+   }
+   else
+      m_pSndSample = NULL;
+
+   if (m_pSndSample == NULL && m_pSndSrc == NULL)
+      return FALSE;
+   if (m_pSndSample != NULL)
+      m_pSndSample->SetGroup( m_soundGroup );
 
    // we are not paused
    m_isPaused = FALSE;
@@ -321,6 +348,7 @@ cSongPlayer::StopPlaying()
 
    // we are not paused
    m_isPaused = FALSE;
+   m_isPlaying = FALSE;
 
    return TRUE;
 }
@@ -411,6 +439,9 @@ cSongPlayer::SendEvent(const char* pEventString, int priority)
       Warning (("cSongPlayer::SendEvent() failed due to NULL m_pSong."));
       return FALSE;
    }
+
+   if (NULL == m_pSndSrc)
+      return FALSE;
 
    // Do nothing if lower priority.
    if (priority < m_currPriority)

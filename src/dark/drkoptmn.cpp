@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkoptmn.cpp,v 1.75 2000/03/22 18:19:55 patmac Exp $
 #include <string.h>
 #include <dev2d.h>
@@ -21,9 +20,12 @@
 #include <appsfx.h>
 #include <gamescrn.h>
 #include <scrnmode.h>
+#include <scrnman.h>
 
 #include <resapi.h>
 #include <imgrstyp.h>
+#include <imgdds.h>
+#include <palmgr.h>
 #include <strrstyp.h>
 
 #include <gcompose.h>
@@ -56,6 +58,7 @@
 #include <schbase.h>
 
 #include <dbmem.h>
+#include <lg_file.h>
 
 const int kVolumeSliderNotches = 25;
 // allow 16 notches above and below neutral setting
@@ -91,6 +94,7 @@ static int SliderVolumeLookup (int logVol, int lookupTable[], int lookupCount)
 BOOL g_diff_active = 1;
 
 static BOOL reslist = TRUE; //hack to put resolution and driver on same subpanel easily.
+static sScrnMode gInitialScrnMode;
 
 //starting difficulty
 extern int g_diff;
@@ -98,6 +102,7 @@ extern int g_diff;
 EXTERN BOOL portal_fog_on;
 EXTERN BOOL g_zbuffer_toggle;
 EXTERN BOOL g_joystickActive;
+EXTERN BOOL g_no_dx6;
 extern BOOL g_climb_on_touch;
 extern int sfx_use_channels;
 
@@ -115,6 +120,7 @@ extern int sfx_use_channels;
 #define BINDDN_BMPRES 2
 
 #define NUM_LIST 13
+#define MAX_LIST_STRS 64
 #define FILL_SUBPANEL 666
 
 #define LRMOD(x) (!strcmp (x, "lalt") || !strcmp (x, "ralt") || \
@@ -125,7 +131,7 @@ extern int sfx_use_channels;
 
 #define MIN_RES_X 400
 #define MIN_RES_Y 300
-#define MAX_RES_Y 1200
+#define MAX_RES_Y 4800
 
 //all 8-bit for software
 short soft_modes[] = {
@@ -139,8 +145,8 @@ short soft_modes[] = {
 
 
       //#define CanChangeEAX() (CanChangeDifficultyNow() && SFX_Is_EAX_Available())
-//#define CanChangeEAX() (SFX_Is_EAX_Available())
-#define CanChangeEAX() (SFX_Is_EAX_Available() && (SFX_GetSoundDevice () == SFXDEVICE_A3D))
+#define CanChangeEAX() (SFX_Is_EAX_Available())
+//#define CanChangeEAX() (SFX_Is_EAX_Available() && (SFX_GetSoundDevice () == SFXDEVICE_A3D))
 
 // this is REALLY REALLY NOT THE RIGHT THING... HOW DID THIS END UP THIS WAY
 #define CanChangeSoundDeviceNow() CanChangeDifficultyNow()
@@ -150,6 +156,33 @@ short soft_modes[] = {
 //
 static class cOptions *gpOptions = NULL; 
 
+static IRes *BindPanelImage (IResMan *pResMan, cModalButtonPanel *pPanel, const char *name, const char *path)
+{
+   IRes *pRes = pResMan->Bind (name, RESTYPE_IMAGE, NULL, path);
+   if (!pRes)
+      return NULL;
+
+   if (g_bForce32BitTextures) {
+      IPanelMode *pPanelMode = pPanel->GetPanelMode ();
+      if (pPanelMode) {
+         IDataSource *pBackground = pPanelMode->GetImage (kPanelBG);
+         if (pBackground) {
+            grs_bitmap *bm = (grs_bitmap *)pBackground->Lock ();
+            if (bm) {
+               uchar *pSavePal = g_pResImagePal;
+               g_pResImagePal = palmgr_get_pal (bm->align);
+               if (pRes->Lock ())
+                  pRes->Unlock ();
+               g_pResImagePal = pSavePal;
+               pBackground->Unlock ();
+            }
+            pBackground->Release ();
+         }
+      }
+   }
+   return pRes;
+}
+
 
 class cOptions: public cDarkPanel
 {
@@ -158,6 +191,12 @@ class cOptions: public cDarkPanel
 public:
    cOptions() : cDarkPanel(&gDesc)
    {
+      memset (&mTabButtons, 0, sizeof (mTabButtons));
+      memset (mSubPanelButtons, 0, sizeof (mSubPanelButtons));
+      memset (&mListButtons, 0, sizeof (mListButtons));
+      memset (&mBindButtons, 0, sizeof (mBindButtons));
+      memset (&mBindScrollers, 0, sizeof (mBindScrollers));
+      memset (mSliders, 0, sizeof (mSliders));
    };
 
    void SetInitialSub ()
@@ -363,12 +402,13 @@ protected:
    LGadButtonList mListButtons;
    LGadButtonListDesc mListButtonDesc;
    DrawElement mListButtonElems[NUM_LIST];
-   cStr mListButtonStrs[NUM_LIST];
+   cStr mListButtonStrs[MAX_LIST_STRS];
 
    //video-related data
    BOOL mNumVidDevices;
    int mSelectedRes;
    int m3dDriver;
+   int mPrev3dDriver;
 
    //binding-related data
    int mTopBind;
@@ -453,7 +493,7 @@ protected:
       //get our slider button bitmap
       AutoAppIPtr (ResMan);
       for (i = 0; i < 4; i++) {
-         mButtBmpRes[SLIDER_BMPRES][i] = pResMan->Bind ("slidbutt", RESTYPE_IMAGE, NULL, mResPath);
+         mButtBmpRes[SLIDER_BMPRES][i] = BindPanelImage (pResMan, this, "slidbutt", mResPath);
          if (!mButtBmpRes[SLIDER_BMPRES][i])
             AssertMsg (0, "Error loading button bitmap");
       }
@@ -464,7 +504,7 @@ protected:
       //get our slider base bitmap
       memset (&mSliderBaseBmp, 0, sizeof (DrawElement));
       mSliderBaseBmp.draw_type = DRAWTYPE_RES;
-      mSliderBaseBmp.draw_data = (void *)pResMan->Bind ("slidbase", RESTYPE_IMAGE, NULL, mResPath);
+      mSliderBaseBmp.draw_data = (void *)BindPanelImage (pResMan, this, "slidbase", mResPath);
 
       for (i = 0; i < (int)kNumSubPanelSlides; i++)
          mSlidersOn[i] = FALSE;
@@ -495,9 +535,13 @@ protected:
       }
       m_gamma = 20-(20.0 / (MAX_GAMMA - MIN_GAMMA)) * (g_gamma - MIN_GAMMA);
 
+      //let's get some info about the video card
+      mNumVidDevices = lgd3d_enumerate_devices ();
+
       m3dDriver = 0;
       if (config_is_defined("d3d_driver_index"))
          config_get_int("d3d_driver_index", &m3dDriver);
+      mPrev3dDriver = m3dDriver;
 
       //initialize our subpanels
       mSwap = mCurSub;
@@ -521,6 +565,8 @@ protected:
 
    void TermUI()
    {
+      ApplyVideoChanges ();
+
       // The comment formerly phrased as "muy sucky":
       // These tell which subscreen should be selected, after exiting the option panel
       //  and then returning.  This is so that if you escape-exit out of a sub-subscreen,
@@ -580,6 +626,8 @@ protected:
             break;
          case kSubList:
             LGadDestroyButtonList (&mListButtons);
+            if (reslist)
+               LGadDestroyButtonList (&mBindScrollers);
             break;
       }
 
@@ -610,6 +658,8 @@ protected:
          }
 
          LGadDestroyButtonList (&mListButtons);
+         if (reslist)
+            LGadDestroyButtonList (&mBindScrollers);
       }
    }
 
@@ -617,7 +667,7 @@ protected:
 
    void OnLoopMsg (eLoopMessage msg, tLoopMessageData msg_data)
    {  
-      if (SFX_GetSoundDevice () == SFXDEVICE_A3D) {
+      if (SFX_GetSoundDevice () == SFXDEVICE_A3D || SFX_GetSoundDevice () == SFXDEVICE_OPENAL) {
          mxs_vector origin = {0.0, 0.0, 0.0};
          SFX_Frame (&origin, (mxs_angvec *)&origin);
       }
@@ -639,7 +689,7 @@ protected:
       }
       //sens
       else if (mCurSub == kSubControls) {
-         char buf[32];
+         char buf[64];
          sprintf (buf, "mouse_sensitivity %8.8f", ((double)m_sens / 2.0) + 0.5);//slide goes from 0.5 (slow) to 10.5 (fast)
          g_pInputBinder->ProcessCmd (buf);
       }
@@ -695,25 +745,26 @@ protected:
 
    void BndAppendControls ()
    {
-      FILE *fp = fopen ("user.bnd", "at");
+      LGFILE *fp = lg_fopen("user.bnd", "at");
       if (fp)
       {
-         fprintf (fp, "\n");
+         lg_fprintf(fp, "\n");
 
          char *controls[] = { "bow_zoom", "joystick_enable", "mouse_invert", "lookspring",
-                              "freelook", "mouse_sensitivity", "joy_rotate", "joystick_sensitivity",
-                              "joystick_deadzone", "rudder_sensitivity", "rudder_deadzone",
+                              "freelook", "mouse_sensitivity", "mouse_sensitivity_y_scale",
+                              "mouse_sensitivity_use_aspect", "crouch_unmount", "joy_rotate", "joystick_sensitivity",
+                              "joystick_deadzone", "rudder_sensitivity", "rudder_deadzone", "mwheel_deadzone",
                               "auto_equip", "auto_search", "goal_notify", "climb_touch", "\0"};
-         char str[32];
+         char str[64];
          char **p_control = controls;
 
          while (**p_control) {
             sprintf (str, "echo $%s", *p_control);
-            fprintf (fp, "%s %s\r\n", *p_control, g_pInputBinder->ProcessCmd (str));
+            lg_fprintf(fp, "%s %s\r\n", *p_control, g_pInputBinder->ProcessCmd (str));
             p_control++;
          }
 
-         fclose (fp);
+         lg_fclose(fp);
       }
    }
 
@@ -725,13 +776,13 @@ protected:
                        &mSubPanelRects[(int)kHardwareDriver], &mSubPanelElems[(int)kHardwareDriver],
                        OnSubPanelButton, &mSubPanelStrs[(int)kHardwareDriver], "videob_", kNumBasicVideoButts, 0);
       mPerSubRectNum [(int)kSubBasicVideo] = kNumBasicVideoRects;
-      
-      //let's get some info about the video card
-      mNumVidDevices = lgd3d_enumerate_devices ();
+
+      SetScreenResString ();
 
       sScrnMode mode;
       const sScrnMode *old_mode = GetGameScreenMode ();
       memcpy (&mode, old_mode, sizeof (sScrnMode));
+      memcpy (&gInitialScrnMode, old_mode, sizeof (sScrnMode));
 
       int fog_togval;
       config_get_int("fogging",&fog_togval);
@@ -774,8 +825,11 @@ protected:
       SetUIString (mSubPanelStrs[(int)kStereoToggle], mSubPanelElems[(int)kStereoToggle], "audio_1",
          (char *)(const char *)mMiscStrs[(SFX_StereoReversed ()) ? kMiscStrOn : kMiscStrOff]);
 
-      SetUIString (mSubPanelStrs[(int)kAudio3DHWToggle], mSubPanelElems[(int)kAudio3DHWToggle], "audio_2",
-         (char *)(const char *)mMiscStrs[(SFX_GetSoundDevice () == SFXDEVICE_A3D) ? kMiscStrOn : kMiscStrOff]);
+      if (SFX_GetSoundDevice () == SFXDEVICE_OPENAL)
+         SetUIString (mSubPanelStrs[(int)kAudio3DHWToggle], mSubPanelElems[(int)kAudio3DHWToggle], "audio_2", "OpenAL");
+      else
+         SetUIString (mSubPanelStrs[(int)kAudio3DHWToggle], mSubPanelElems[(int)kAudio3DHWToggle], "audio_2",
+            (char *)(const char *)mMiscStrs[(SFX_GetSoundDevice () == SFXDEVICE_A3D) ? kMiscStrOn : kMiscStrOff]);
 
       char buf[8];
       sprintf (buf, "%d", sfx_use_channels);
@@ -909,6 +963,11 @@ protected:
       memset (&mSubPanelElems[(int)kListBack], 0, sizeof (DrawElement));
       mSubPanelElems[(int)kListBack].draw_data = (void *)(const char *)mSubPanelStrs[(int)kListBack];
       mSubPanelElems[(int)kListBack].draw_type = DRAWTYPE_TEXT;
+
+      for (int i = 0; i < NUM_LIST; i++) {
+         memset (&mListButtonElems[i], 0, sizeof (DrawElement));
+         mListButtonElems[i].draw_type = DRAWTYPE_TEXT;
+      }
 
       //description of list buttons
       {
@@ -1147,6 +1206,22 @@ protected:
 
          ret = TRUE;
       }
+      else if ( (gpOptions->mCurSub == gpOptions->kSubList) && (p_event->type == UI_EVENT_MOUSE)
+                && (pMouseEvent->wheel != 0) ) {
+
+         if ( pMouseEvent->wheel > 0 ) {
+            j = 0;
+            i = pMouseEvent->wheel;
+         } else {
+            j = 1;
+            i = (-pMouseEvent->wheel);
+         }
+         while ( i-- ) {
+            gpOptions->OnScrollList( BUTTONGADG_LCLICK, j );
+         }
+
+         ret = TRUE;
+      }
       return ret;
    }
 
@@ -1165,78 +1240,176 @@ protected:
 
       char *mode_desc = (char *)(const char *)mListButtonStrs[mSelectedRes];
       sscanf (mode_desc, "%dx%dx%d", &mode.w, &mode.h, &mode.bitdepth);
+      mode.valid_fields |= kScrnModeBitDepthValid;
 
       SetGameScreenMode (&mode);
+      SetScreenResString ();
    }
 
    //////////////////////////////////////////////////////
 
+   void SetScreenResString ()
+   {
+      const sScrnMode *mode = GetGameScreenMode ();
+      char buf[64];
+      sprintf (buf, ": %dx%dx%d", mode->w, mode->h, mode->bitdepth);
+      SetUIString (mSubPanelStrs[(int)kScreenRes], mSubPanelElems[(int)kScreenRes], "videob_0", buf);
+   }
+
+   //////////////////////////////////////////////////////
+
+   void ApplyVideoChanges ()
+   {
+      int driver = mPrev3dDriver;
+      if (config_is_defined("d3d_driver_index"))
+         config_get_int("d3d_driver_index", &driver);
+
+      if (mPrev3dDriver != driver) {
+         g_no_dx6 = TRUE;
+         g_bScrnForceSetRes = TRUE;
+      }
+      else if (config_is_defined("single_display_mode")) {
+         const sScrnMode *mode = GetGameScreenMode ();
+         if (memcmp (mode, &gInitialScrnMode, sizeof (sScrnMode)) != 0
+             && ScrnFindMode (mode->w, mode->h, mode->bitdepth) != SCR_NOMODE)
+            g_bScrnForceSetRes = TRUE;
+      }
+   }
+
+   //////////////////////////////////////////////////////
+
+   BOOL CheckDriverChange ()
+   {
+      int driver = mPrev3dDriver;
+      if (config_is_defined("d3d_driver_index"))
+         config_get_int("d3d_driver_index", &driver);
+
+      if (mPrev3dDriver != driver) {
+         mPrev3dDriver = driver;
+         g_no_dx6 = TRUE;
+         g_bScrnForceSetRes = TRUE;
+         OnButtonList (BUTTONGADG_LCLICK, kDone);
+         return TRUE;
+      }
+      return FALSE;
+   }
+
+   //////////////////////////////////////////////////////
+
+   void AppendModeAspect(char *buf, int mode)
+   {
+      char aspect[32];
+      sprintf(aspect, " / %s", gr_mode_aspect_name(mode));
+      strcat(buf, aspect);
+   }
+
    void FillVidResStrs ()
    {
-      //int mTopList;
       const sScrnMode *mode = GetGameScreenMode ();
       lgd3ds_device_info *info;
-
-      int idx = mNumVidDevices - 1; 
-      if (config_is_defined("d3d_driver_index"))
-         config_get_int("d3d_driver_index", &idx);
+      int driver = 0;
+      int idx = 0;
+      if (config_is_defined("d3d_driver_index")) {
+         config_get_int("d3d_driver_index", &driver);
+         if (driver < 0 || (uint)driver >= (uint)mNumVidDevices)
+            idx = 0;
+         else
+            idx = driver;
+      }
       info = lgd3d_get_device_info (idx);
 
+      if (info == NULL) {
+         mNumListTotal = 0;
+         for (long i = 0; i <= NUM_LIST - 1; i++) {
+            mListButtonStrs[mTopList + i] = "";
+            mListButtonElems[i].draw_data = (void *)(const char *)mListButtonStrs[mTopList + i];
+         }
+         return;
+      }
+
       int bpp;
+      int bpp_alt;
       short *cur_mode;
       char buf[32], mode_str[32];
-      
+
       if (mNumVidDevices > 0 && (mode->flags & kScrnMode3dDriver)) {
-         cur_mode = &info->supported_modes[mTopList];
+         cur_mode = info->supported_modes;
          bpp = 16;
+         bpp_alt = 32;
+         if (config_is_nonzero("force_32bit"))
+            bpp = 32;
       }
       else {
-         cur_mode = &soft_modes[mTopList];
+         cur_mode = soft_modes;
          bpp = 8;
+         bpp_alt = 8;
       }
 
-      //get current mode string so we know what to select
       sprintf (mode_str, "%dx%dx%d", mode->w, mode->h, mode->bitdepth);
-      //dunny button will be default selection if we dont have a matching res for some reason
+      int mode_len = strlen (mode_str);
       LGadRadioButtonSelect (&mListButtons, mListPrevPick = NUM_LIST - 1); 
 
+      int fullscreen_only = grd_mode_info[grd_mode].flags & GRM_CAN_FULLSCREEN;
+      int valid[167] = {0};
+      int first = 0;
+      short *first_mode = cur_mode;
       mNumListTotal = 0;
-      for (long i = 0, inc = 0; i < NUM_LIST; i += inc) {
-         inc = 0;
-         if (*cur_mode != -1 && i < NUM_LIST - 1) 
+      int n = 0;
+      short *m = cur_mode;
+      do {
+         if (*m == -1)
+            break;
+         grs_mode_info& mi = grd_mode_info[*m];
+         if ((!fullscreen_only || (mi.flags & GRM_CAN_FULLSCREEN))
+             && (mi.bitDepth == bpp || mi.bitDepth == bpp_alt)
+             && mi.w >= MIN_RES_X
+             && mi.h >= MIN_RES_Y
+             && mi.h <= MAX_RES_Y)
          {
-               grs_mode_info& info = grd_mode_info[*cur_mode]; 
-
-            if (info.bitDepth == bpp                 
-                && info.w >= MIN_RES_X
-                && info.h >= MIN_RES_Y
-                && info.h <= MAX_RES_Y) 
-
-            {
-
-               sprintf (buf, "%dx%dx%d", grd_mode_info[*cur_mode].w,
-                  grd_mode_info[*cur_mode].h, grd_mode_info[*cur_mode].bitDepth);
-
-               mListButtonStrs[i] = buf;
-            
-               if (!strcmp (buf, mode_str))
-                  LGadRadioButtonSelect (&mListButtons, mListPrevPick = i); 
-
-               inc = 1;
-               mNumListTotal++;
+            if (mTopList == mNumListTotal) {
+               first = n;
+               first_mode = m;
             }
-            cur_mode++;
+            mNumListTotal++;
+            valid[n] = 1;
          }
-         else {
-            mListButtonStrs[i] = "";
-            inc = 1;
+         n++;
+         m++;
+      } while (mNumListTotal < 64);
+
+      int i = 0;
+      n = first;
+      m = first_mode;
+      do {
+         if (n >= 167) {
+            for (; i < NUM_LIST - 1; i++) {
+               mListButtonStrs[mTopList + i] = "";
+               mListButtonElems[i].draw_data = (void *)(const char *)mListButtonStrs[mTopList + i];
+            }
+            break;
          }
+         if (*m != -1) {
+            if (valid[n]) {
+               grs_mode_info& mi = grd_mode_info[*m];
+               sprintf (buf, "%dx%dx%d", mi.w, mi.h, mi.bitDepth);
+               if (grd_mode_info[*m].flags & GRM_IS_WIDE)
+                  AppendModeAspect(buf, *m);
 
-         memset (&mListButtonElems[i], 0, sizeof (DrawElement));      
-         mListButtonElems[i].draw_data = (void *)(const char *)mListButtonStrs[i];
-         mListButtonElems[i].draw_type = DRAWTYPE_TEXT;
-      }
+               mListButtonStrs[mTopList + i] = buf;
 
+               if (!strncmp (buf, mode_str, mode_len))
+                  LGadRadioButtonSelect (&mListButtons, mListPrevPick = i);
+
+               mListButtonElems[i].draw_data = (void *)(const char *)mListButtonStrs[mTopList + i];
+               i++;
+            }
+            m++;
+         }
+         n++;
+      } while (i < NUM_LIST - 1);
+
+      mListButtonStrs[mTopList + NUM_LIST - 1] = "";
+      mListButtonElems[NUM_LIST - 1].draw_data = (void *)(const char *)mListButtonStrs[mTopList + NUM_LIST - 1];
    }
 
 
@@ -1259,7 +1432,7 @@ protected:
          mListButtonElems[i].draw_type = DRAWTYPE_TEXT;
       }
 
-      int idx = mNumVidDevices - 1; 
+      int idx = 0;
       if (config_is_defined("d3d_driver_index"))
          config_get_int("d3d_driver_index", &idx);
       LGadRadioButtonSelect (&mListButtons,  mListPrevPick = idx);
@@ -1327,7 +1500,7 @@ protected:
          DrawElement *elem = &draw_elem[i];
          memset(elem, 0, sizeof(DrawElement)); 
 
-         char buf[16];
+         char buf[32];
          sprintf(buf, "%s%d", prefix, i); 
          strs[i] = FetchUIString (panel_name, buf, mResPath); 
          elem->draw_type = DRAWTYPE_TEXT; 
@@ -1386,9 +1559,23 @@ protected:
       char *sffx [] = {"norm", "down", "hlit", "hlit"}, str[128];
       AutoAppIPtr (ResMan);
       for (int i = 0; i < 4; i++) {
-         butt_res[i] = pResMan->Bind (strcat (strcpy (str, prefix), sffx[i]), RESTYPE_IMAGE, NULL, mResPath);
+         butt_res[i] = BindPanelImage (pResMan, this, strcat (strcpy (str, prefix), sffx[i]), mResPath);
          if (!butt_res[i])
             AssertMsg (0, "Error loading button bitmap");
+         if (butt_res[i] && g_bForce32BitTextures && mpPanelMode) {
+            IDataSource *pBackground = mpPanelMode->GetImage (kPanelBG);
+            if (pBackground) {
+               grs_bitmap *bm = (grs_bitmap *)pBackground->Lock ();
+               if (bm) {
+                  g_pResImagePal = palmgr_get_pal (bm->align);
+                  if (butt_res[i]->Lock ())
+                     butt_res[i]->Unlock ();
+                  g_pResImagePal = NULL;
+                  pBackground->Unlock ();
+               }
+               pBackground->Release ();
+            }
+         }
       }
 
       memset (draw_elem, 0, sizeof (DrawElement));
@@ -1516,8 +1703,9 @@ protected:
          break;       
 
          case kSubList:
+            if (reslist)
+               DrawButtonList (&mBindScrollerDesc);
             region_expose (LGadBoxRegion (&mListButtons), LGadBoxRect (&mListButtons)); 
-//            DrawButtonList (&mBindScrollerDesc);
          break;
 
          case kSubBindBlank:
@@ -1604,7 +1792,7 @@ protected:
 
       if (new_sub == kSubControls) {
          DrawSlider ((int)kMouseSensSlider, (int)kMouseSensSliderRect, FALSE);
-         CreateSlider ((int)kMouseSensSlider, (int)kMouseSensSliderRect, &m_sens, 20, 1);
+         CreateSlider ((int)kMouseSensSlider, (int)kMouseSensSliderRect, &m_sens, 30, 1);
       }
       else if (new_sub == kSubBasicVideo) {
          DrawSlider ((int)kGammaSlider, (int)kGammaSliderRect, FALSE);
@@ -1642,8 +1830,10 @@ protected:
          LGadBoxSetUserData (VB(&mListButtons), this);
          LGadBoxSetStyle (&mListButtons, &mBindStyle); 
 
-//         LGadCreateButtonListDesc (&mBindScrollers, LGadCurrentRoot (), &mBindScrollerDesc);
-//         LGadBoxSetUserData (VB(&mBindScrollers), this);
+         if (reslist) {
+            LGadCreateButtonListDesc (&mBindScrollers, LGadCurrentRoot (), &mBindScrollerDesc);
+            LGadBoxSetUserData (VB(&mBindScrollers), this);
+         }
 
          if (mListSub == kSubBasicVideo)
 		 {
@@ -1676,7 +1866,7 @@ protected:
       parm.pan = SFX_StereoReversed() ? -10000 : 10000;
       cStr snd_name = FetchUIString (gpOptions->panel_name, "rightsound", gpOptions->mResPath);
 
-      if (SFX_GetSoundDevice () == SFXDEVICE_A3D) {
+      if (SFX_GetSoundDevice () == SFXDEVICE_A3D || SFX_GetSoundDevice () == SFXDEVICE_OPENAL) {
          //@TODO: make the a3d speaker test sound crisper, clearer, more refreshed
          mxs_vector pos = {0.0, SFX_StereoReversed() ? 10.0 : -10.0, 0.0};
          SFX_Play_Vec (SFX_3D, &parm, (char *)(const char *)snd_name, &pos);
@@ -1700,6 +1890,9 @@ protected:
    void OnTabButtonList (ushort action, int button)
    {      
       if (!(action & BUTTONGADG_LCLICK))
+         return;
+
+      if (CheckDriverChange ())
          return;
 
       switch (button)
@@ -1761,13 +1954,24 @@ protected:
       
    void OnSubPanelButtonList (ushort action, int button)
    {      
-      if (!(action & BUTTONGADG_LCLICK))
-         return;
-
+      int channel_step = 1;
       int scaled_button = button;
       int fog_togval, i;
-      for (i = 0; i < mCurSub; i++)
-         scaled_button += mPerSubRectNum[i];
+      if (!(action & BUTTONGADG_LCLICK))
+      {
+         if (!(action & BUTTONGADG_RCLICK))
+            return;
+         for (i = 0; i < mCurSub; i++)
+            scaled_button += mPerSubRectNum[i];
+         if (scaled_button != kAudioChannels)
+            return;
+         channel_step = -1;
+      }
+      else
+      {
+         for (i = 0; i < mCurSub; i++)
+            scaled_button += mPerSubRectNum[i];
+      }
 
       config_get_int("fogging",&fog_togval);
       
@@ -1842,7 +2046,7 @@ protected:
             parm.end_callback = PlayRightTest;
             cStr snd_name = FetchUIString (panel_name, "leftsound", mResPath);
 
-            if (SFX_GetSoundDevice () == SFXDEVICE_A3D) {
+            if (SFX_GetSoundDevice () == SFXDEVICE_A3D || SFX_GetSoundDevice () == SFXDEVICE_OPENAL) {
                mxs_vector pos = {0.0, SFX_StereoReversed() ? -10.0 : 10.0, 0.0};
                //@TODO: make the a3d speaker test sound crisper, clearer, more refreshed
                SFX_Play_Vec (SFX_3D, &parm, (char *)(const char *)snd_name, &pos);
@@ -1862,20 +2066,22 @@ protected:
 
          case kAudio3DHWToggle:
             if (CanChangeSoundDeviceNow()) {
-               if (SFX_GetSoundDevice () != SFXDEVICE_A3D)
+               if (SFX_GetSoundDevice () == SFXDEVICE_OPENAL)
+                  SFX_SetSoundDevice (SFXDEVICE_Software, TRUE);
+               else if (SFX_GetSoundDevice () == SFXDEVICE_A3D)
                {
-                  // Try to use 3D sound hardware
-                  if (! SFX_SetSoundDevice (SFXDEVICE_A3D, TRUE))
-                  {
-                     // If no 3D sound hardware, turn back on software.
+                  if (! SFX_SetSoundDevice (SFXDEVICE_OPENAL, TRUE))
                      SFX_SetSoundDevice (SFXDEVICE_Software, TRUE);
-                  }
                }
-               else
+               else if (! SFX_SetSoundDevice (SFXDEVICE_A3D, TRUE)
+                        && ! SFX_SetSoundDevice (SFXDEVICE_OPENAL, TRUE))
                   SFX_SetSoundDevice (SFXDEVICE_Software, TRUE);
             
-               SetUIString (mSubPanelStrs[(int)kAudio3DHWToggle], mSubPanelElems[(int)kAudio3DHWToggle], "audio_2",
-                  (char *)(const char *)mMiscStrs[(SFX_GetSoundDevice () == SFXDEVICE_A3D) ? kMiscStrOn : kMiscStrOff]);
+               if (SFX_GetSoundDevice () == SFXDEVICE_OPENAL)
+                  SetUIString (mSubPanelStrs[(int)kAudio3DHWToggle], mSubPanelElems[(int)kAudio3DHWToggle], "audio_2", "OpenAL");
+               else
+                  SetUIString (mSubPanelStrs[(int)kAudio3DHWToggle], mSubPanelElems[(int)kAudio3DHWToggle], "audio_2",
+                     (char *)(const char *)mMiscStrs[(SFX_GetSoundDevice () == SFXDEVICE_A3D) ? kMiscStrOn : kMiscStrOff]);
                FillBlack (kAudio3DHWToggle);
                // RedrawDisplay ();
 
@@ -1900,28 +2106,13 @@ protected:
             if (CanChangeSoundDeviceNow())
             {  //4, 8, 12
                SFXClose ();
-               sfx_use_channels += 4;
-#define AUDIO_CHANNEL_LIMIT 24
+               sfx_use_channels += channel_step * 4;
+#define AUDIO_CHANNEL_LIMIT 48
                if (sfx_use_channels > AUDIO_CHANNEL_LIMIT)
                   sfx_use_channels = 4;
+               else if (sfx_use_channels < 1)
+                  sfx_use_channels = AUDIO_CHANNEL_LIMIT;
                config_set_int("sfx_channels", sfx_use_channels);
-
-               // evil hack - modify the caps on the different types of sounds
-               //   based on number of channels - patmc
-               extern int gSoundTypeCaps[];
-               for ( i = 0; i < kNumSchemaTypes; i++ ) {
-                  gSoundTypeCaps[i] = 4;
-               }
-               if ( sfx_use_channels > 8 ) {
-                  if ( sfx_use_channels > 12 ) {
-                     for ( i = 0; i < kNumSchemaTypes; i++ ) {
-                        gSoundTypeCaps[i] = 6;
-                     }
-                     gSoundTypeCaps[kSchemaTypeAmbient] = 10;
-                  } else {
-                     gSoundTypeCaps[kSchemaTypeAmbient] = 8;
-                  }
-               }
 
                SFXInit ();
                
@@ -2186,8 +2377,10 @@ protected:
             if (mListSub == kSubBasicVideo) {
 			   if (reslist)
 				   SetVidRes();
-			   else
-                   config_set_int ("d3d_driver_index", m3dDriver = LGadRadioButtonSelection (&mListButtons));			   
+			   else {
+                   config_set_int ("d3d_driver_index", m3dDriver = LGadRadioButtonSelection (&mListButtons));
+                   CheckDriverChange ();
+			   }
 			}
 
          break;
@@ -2246,7 +2439,7 @@ protected:
          case 1:
             switch (mCurSub) {
                case kSubBind:
-                  if (mTopBind <= mNumBindable - NUM_BIND_SLOTS) {
+                  if (mTopBind < mNumBindable - NUM_BIND_SLOTS) {
                      mTopBind++;
                      FillBindStrs ();
                   }
@@ -2257,7 +2450,7 @@ protected:
                //resolutions
                case kSubList:
 				  if (reslist)                  					 
-					  if (mNumListTotal >= NUM_LIST - 1) {                     
+					  if (mTopList <= mNumListTotal - NUM_LIST) {                     
 						  mTopList++;					 
 						  FillVidResStrs ();                  
 					  }

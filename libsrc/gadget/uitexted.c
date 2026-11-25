@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 /*
  * $Source: r:/t2repos/thief2/libsrc/gadget/uitexted.c,v $
  * $Revision: 1.10 $
@@ -168,7 +167,7 @@ void textgadg_draw_call(void* data, LGadBox* box)
 //--------------------------------------
 // Keyboard handler
 
-#define tt_space_for_a_char(t) (!(t)->at_end && ((t)->last_char+2<(t)->text.len))
+#define tt_space_for_a_char(t) (((t)->last_char+2<(t)->text.len) && (((t)->flags&TEXTGADG_OVERFLOW_FLAG) || !(t)->at_end))
 #define tt_at_last_char(t) ((t)->last_char == (t)->cursor)
 
 // hello mother hello we doing on this fine day?
@@ -178,7 +177,7 @@ void textgadg_draw_call(void* data, LGadBox* box)
 int _texttool_scan_space(TextGadg *t, int dir, bool look_for_empty, int n_pos)
 {
    while ((n_pos>=0)&&(n_pos<t->last_char))
-      if (isspace(t->text.buf[n_pos]))
+      if (isspace((unsigned char)t->text.buf[n_pos]))
          if (look_for_empty) return n_pos; else n_pos+=dir;
       else
          if (look_for_empty) n_pos+=dir; else return n_pos; 
@@ -331,7 +330,7 @@ int _texttool_take_inp(TextGadg *t, int icode)
                {
                   tt_clear(t);
                }
-               if ((tgadg_edit_flg(t,NOSPACES))&&(isspace(kb2ascii(icode))))
+               if ((tgadg_edit_flg(t,NOSPACES))&&(isspace((uchar)kb2ascii(icode))))
                   can_do=0;
                else if (tt_space_for_a_char(t))
                {

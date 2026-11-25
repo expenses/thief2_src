@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phmod.h,v 1.81 2000/01/29 13:32:51 adurant Exp $
 //
@@ -99,8 +98,10 @@ enum ePhysModelFlags
    kPMF_Inactive          = 0x00000004,     // not current detail level
    kPMF_Stationary        = 0x00000008,     // not moving, but active
    kPMF_Moved             = 0x00000010,     // moved this frame
+   kPMF_PushVatorAttachments = 0x00000020,
    kPMF_Sleeping          = 0x00000040,     // i'm asleep
    kPMF_CollisionChecked  = 0x00000080,     // computed collisions for this object/frame
+   kPMF_PlatformFriction  = 0x00000100,
    kPMF_NonMoveable       = 0x00000200,     // can't move
    kPMF_Uncontrollable    = 0x00000400,     // can't be controlled
    kPMF_Player            = 0x00000800,     // is a player's physics model
@@ -123,6 +124,7 @@ enum ePhysModelFlags
    kPMF_FancyGhost        = 0x10000000,     // boo, it's a fancy (ooh la la) ghost
    kPMF_TrueGhost         = 0x20000000,     // a true ghost
    kPMF_DiskCheck         = 0x40000000,     // Do OBB vs. sphere disk check
+   kPMF_Deleted           = 0x80000000,     // deregistered during a physics frame, deleted at its end
 };
 
 ///////////////////////////////////////
@@ -430,6 +432,7 @@ public:
    // Do we have dynamics?
    //
    BOOL IsMoveable() const;
+   BOOL IsMantleSurface(BOOL bAnyMass) const;
 
    ////////////////////////////////////
    //
@@ -520,6 +523,10 @@ public:
    //
    BOOL     IsPressurePlate() const;
    void     SetPressurePlate(BOOL state);
+   BOOL     IsPlatformFriction() const;
+   void     SetPlatformFriction(BOOL state);
+   BOOL     IsPushVatorAttachments() const;
+   void     SetPushVatorAttachments(BOOL state);
 
    mxs_real GetPPlateActivationWeight() const;
    mxs_real GetPPlateTravel() const;
@@ -565,6 +572,12 @@ public:
    BOOL IsMantling() const;
    int  GetMantlingState() const;
    void SetMantlingState(int state);
+   long GetLastMantleTime() const { return m_lastMantleTime; }
+   void SetLastMantleTime(long time) { m_lastMantleTime = time; }
+   mxs_real GetMantlingTime() const { return m_mantleTime; }
+   void SetMantlingTime(mxs_real time) { m_mantleTime = time; }
+   void GetMantlingDir(mxs_vector *dir) const { dir->x = m_mantleDir[0]; dir->y = m_mantleDir[1]; dir->z = 0; }
+   void SetMantlingDir(mxs_real x, mxs_real y) { m_mantleDir[0] = x; m_mantleDir[1] = y; }
 
    void GetMantlingTargVec(mxs_vector *targ_vec) const;
    void SetMantlingTargVec(mxs_vector &targ_vec);
@@ -716,7 +729,7 @@ protected:
    void SetType(tPhysSubModId subModId, ePhysModelType type);
 
 private:
-   friend tHashSetKey cPhysModelTable::GetKey(tHashSetNode) const;
+   friend class cPhysModelTable;
    void UpdateDiskInfo();
 
    #define AssertSubModIdInRange(subModId) \
@@ -792,6 +805,9 @@ private:
    cDynClassArray<cPhysCtrlData> m_pControlData;     // one per submodel, if we're controllable
 
    BOOL bDiskCheck; // We need to set our bits first time we're asked for them
+   long             m_lastMantleTime;
+   mxs_real         m_mantleTime;
+   mxs_real         m_mantleDir[2];
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1079,6 +1095,26 @@ inline BOOL cPhysModel::IsGhost() const
 
 ///////////////////////////////////////
 
+inline BOOL cPhysModel::IsPlatformFriction() const
+{
+   return !!(m_flags & kPMF_PlatformFriction);
+}
+
+inline void cPhysModel::SetPlatformFriction(BOOL state)
+{
+   SetFlagState(kPMF_PlatformFriction, state);
+}
+
+inline BOOL cPhysModel::IsPushVatorAttachments() const
+{
+   return !!(m_flags & kPMF_PushVatorAttachments);
+}
+
+inline void cPhysModel::SetPushVatorAttachments(BOOL state)
+{
+   SetFlagState(kPMF_PushVatorAttachments, state);
+}
+
 inline BOOL cPhysModel::IsPressurePlate() const
 {
    return !!(m_flags & kPMF_PressurePlate);
@@ -1178,7 +1214,7 @@ inline void cPhysModel::SetRopeSegmentPct(mxs_real percent)
 
 inline BOOL cPhysModel::IsMantling() const
 {
-   return ((m_mantlingState > 0) && (m_mantlingState <= 4));
+   return ((m_mantlingState > 0) && ((m_mantlingState & 0xF) <= 4));
 }
 
 ///////////////////////////////////////

@@ -8,8 +8,13 @@ enum eImgKind
 	kImgCEL,
 	kImgGIF,
 	kImgPCX,
-	kImgTGA
+	kImgTGA,
+	kImgPNG,
+	kImgDDS
 };
+
+struct grs_bitmap;
+grs_bitmap* ResReadImage(eImgKind kind, IStoreStream* pStream, IResMemOverride* pResMem);
 
 class cImageResource : public cResourceBase<IRes, &IID_IRes>
 {
@@ -18,6 +23,7 @@ public:
 		const char* pName,
 		IResType* pType,
 		eImgKind kind);
+	~cImageResource();
 
 	void* STDMETHODCALLTYPE LoadData(ulong* pSize,
 		ulong* pTimestamp,
@@ -36,6 +42,9 @@ public:
 		tResBlockCallback,
 		void* pCallbackData);
 
-protected:
+	BOOL LoadMaterial();
+	BOOL MtlParseText(char *pText, const char *pszMaterial, const char *pszRelPath, int depth);
+
 	eImgKind m_Kind;
+	struct sMaterial *m_pMaterial;
 };

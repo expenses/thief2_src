@@ -23,6 +23,7 @@
 typedef void (*fCreatureReadWrite) (void *buf, size_t elsize, size_t nelem);
 
 #ifdef __cplusplus
+EXTERN BOOL g_bCreatureHeadTracking;
 EXTERN void CreaturesInit(int nCreatureTypes, const sCreatureDesc **ppCreatureDescs, const char **pCreatureTypeNames, const cCreatureFactory **ppCreatureFactories);
 
 EXTERN cCreature *CreatureCreate(int type, const ObjID objID);

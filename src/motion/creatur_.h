@@ -63,6 +63,7 @@ typedef struct sCreatureDesc
    BOOL  alwaysBallistic; // whether creature never self-propells via motions
    BOOL  canHeadTrack;
    BOOL hasSpecialPhysics; // do our physics models use the "special" flag?
+   char *pJointUsesOrient; // guess: per-joint flag, indexed by mapped joint
 } sCreatureDesc;
 
 #endif

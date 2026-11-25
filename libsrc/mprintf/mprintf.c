@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <windows.h>
 #include <sys\stat.h>
 #ifdef _MSC_VER
 #include <msconv.h>
@@ -83,6 +84,8 @@ static uchar mono_mode = MONO_OFF;
 
 /* cursor position on the mono screen. - abs cursor pos */
 static uchar mono_x = 0;
+int mono_console;
+int mono_console_color = TRUE;
 static uchar mono_y = 0;
 
 typedef struct {
@@ -298,7 +301,7 @@ void mono_set_flags(int flags, char *msg)
 
 /* fire up the monochrome screen printer.  returns TRUE if there is a
    monochrome screen present. */
-bool mono_init(void)
+__forceinline bool mono_init(void)
 {
    bool r;
 
@@ -413,13 +416,35 @@ uchar *_maddr(int x, int y)
 /* returns whether the gotten coordinates are or are not on the screen */
 static bool _mget(int *x, int *y, bool always)
 {
+   if (mono_console)
+   {
+      CONSOLE_SCREEN_BUFFER_INFO info = { 0 };
+      if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info))
+      {
+         *x = info.dwCursorPosition.X;
+         *y = info.dwCursorPosition.Y;
+      }
+      return TRUE;
+   }
  	if (always||(*x==-1)) *x=mono_x-split_x;
  	if (always||(*y==-1)) *y=mono_y-split_y;
-   return (!(((*x)<0)||((*x)>=MONO_WID)||((*y)<0)||((*y)>=MONO_HGT)));
+   if (((*x)<0)||((*x)>=MONO_WID)||((*y)<0)||((*y)>=MONO_HGT))
+      return FALSE;
+   return TRUE;
 }
 
 static bool _mset(int x, int y)
 {
+   if (mono_console)
+   {
+      COORD pos;
+      if ((x<0)||(y<0)) return FALSE;
+      pos.X = (SHORT)x;
+      pos.Y = (SHORT)y;
+      SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), pos);
+      mono_x = x; mono_y = y;
+      return TRUE;
+   }
    if ((x<0)||(x>=split_w)||(y<0)||(y>split_h)) return FALSE;
  	mono_x=split_x+x; mono_y=split_y+y; return TRUE;
 }
@@ -432,7 +457,6 @@ static bool _out_of_win(int x, int y)
 /* the beginning of all mono_ external calls - returns true to really do it */
 static bool _mono_top(void)
 {
-   if (!mono_done_init) mono_init ();
    return (mono_mode != MONO_OFF);
 }
 
@@ -529,7 +553,7 @@ int mono_getwin(void)
 }
 
 /* direct page set/get */
-bool mono_setpage(int pageid, bool focus)
+__forceinline bool mono_setpage(int pageid, bool focus)
 {
    if (!_mono_top()) return FALSE;
    if (_cur_mono_page==pageid) return FALSE;
@@ -623,6 +647,8 @@ void mono_setattr (uchar attrib)
 /* set the (x,y) location of the cursor. - window relative */
 bool mono_setxy (int x, int y)
 {
+   if (mono_console)
+      return _mset(x,y);
 	if (!_mset(x,y)) return FALSE;				/* set even if screen disabled */
    if (!_mono_top()) return FALSE;
    if (_mono_focused())
@@ -746,19 +772,81 @@ int _mscroll_us(int n, int *x, int *y)
 }
 
 /* internal print a buffer a length n to the mono screen */
+static void mono_console_write(HANDLE hOut, const char *s, DWORD n)
+{
+   DWORD written;
+   DWORD nLeft = n;
+   do
+   {
+      DWORD chunk = (nLeft > 0x1000) ? 0x1000 : nLeft;
+      WriteConsoleA(hOut, s, chunk, &written, NULL);
+      s += chunk;
+      nLeft -= chunk;
+   } while (nLeft);
+}
+
 int _mprint(const char *s, int n)
 {
    int i,cur_x,cur_y;
    uchar *p;                           /* pointer to current line. */
 
+   if (mono_console)
+   {
+      WORD attr = 0;
+      if (mono_console_color)
+      {
+         if (!strncmp(s, "WARNING", 7) || !strncmp(s, "ASSERT", 6))
+            attr = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_INTENSITY;
+         else if (!strncmp(s, "ERROR", 5))
+            attr = FOREGROUND_RED | FOREGROUND_INTENSITY;
+         else if (!strncmp(s, "INFO", 4))
+            attr = FOREGROUND_GREEN | FOREGROUND_INTENSITY;
+         else if (!strncmp(s, "STATUS", 6))
+            attr = FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY;
+         else if (!strncmp(s, "LOG:", 4) || !strncmp(s, "SPEW>", 5))
+            attr = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY;
+      }
+      if (attr)
+      {
+         HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+         SetConsoleTextAttribute(hOut, attr);
+         mono_console_write(hOut, s, n);
+         SetConsoleTextAttribute(hOut, FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE);
+      }
+      else
+         mono_console_write(GetStdHandle(STD_OUTPUT_HANDLE), s, n);
+   }
+
    if (_mono_log())
-      write (mono_file, s, n);			/* write even if no screen */
-#ifdef _WIN32
-   if (mono_to_debugger)
-      OutputDebugString (s);
-#endif
-      
+      _write (mono_file, s, n);			/* write even if no screen */
+
    _mono_spc_check((char *)s,n);
+
+   if (mono_console)
+   {
+      for (i = 0; i < n; i++)
+      {
+         switch (s[i])
+         {
+         case '\b':
+            _mget(&cur_x,&cur_y,TRUE);
+            if (cur_x > 0)
+               cur_x--;
+            else if (cur_y > 0)
+               cur_y--;
+            mono_setxy(cur_x, cur_y);
+            break;
+         case '\r':
+            if (s[i+1] != '\n')
+            {
+               _mget(&cur_x,&cur_y,TRUE);
+               cur_x = 0;
+               mono_setxy(cur_x, cur_y);
+            }
+            break;
+         }
+      }
+   }
 
 	if (mono_mode==MONO_OFF || !mono_screen) return n;/* no screen, so dont print */
 
@@ -807,20 +895,15 @@ static int in_mprintf;
 
 int mprintf(const char *fmt, ...)
 {
-   char buf[1024];
+   char buf[3072];
    int n;
    va_list ap;
-
-   if (in_mprintf)
-      return 0;
-   in_mprintf = 1;
 
    CoreThreadLock();
 
    if (!_mono_top())
-      if (!_mono_log())
+      if (!_mono_log() && !mono_console)
       {
-         in_mprintf = 0;
          CoreThreadUnlock();
 	      return -1;
 	   }
@@ -832,7 +915,6 @@ int mprintf(const char *fmt, ...)
    /* punt if there was an error. */
    if (n < 0)
    {
-      in_mprintf = 0;
       CoreThreadUnlock();
       return n;
    }
@@ -840,7 +922,6 @@ int mprintf(const char *fmt, ...)
    /* write this string if we're logging. */
    _mprint(buf,n);
 
-   in_mprintf = 0;
    CoreThreadUnlock();
    return n;
 }

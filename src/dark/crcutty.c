@@ -130,6 +130,8 @@ static limb g_aDefLimbs[5]= {\
 
 static int g_FootJoints[2]={ LANKLE, RANKLE };
 
+static char g_aJointUsesOrient[20];
+
 const sCreatureDesc sCrCuttyDesc = \
 {
      kDATYPE_Humanoid, // actor type
@@ -150,4 +152,6 @@ const sCreatureDesc sCrCuttyDesc = \
      &g_WeaponPhysTable, // weapon physics model offsets
      TRUE,    // always ballistic
      TRUE,    // uses head tracking
+     FALSE,    // special physics
+     g_aJointUsesOrient, // per-joint orient flags
 };

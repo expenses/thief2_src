@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkmislp.cpp,v 1.25 2000/01/27 14:34:41 adurant Exp $
 #include <loopapi.h>
 #include <appagg.h>
@@ -587,7 +586,7 @@ ulong cMissionLoopClient::LoadNextMission(int mission)
 const char* cMissionLoopClient::LoadEndMovie(int mission)
 {
   char buf[64];
-  char endmovie[64];
+  static char endmovie[64];
   int  gotnewmovie = 0;
   sprintf(buf,"miss_%d_endmovie",mission);
   
@@ -661,6 +660,11 @@ void SetNextMission(int m)
 #endif
 }
 
+void SetFollowingMission(int m)
+{
+   gMissLoop.next_mission = m; 
+}
+
 static sLoopModeInitParm parm_list[] = 
 {
    { NULL} // terminator
@@ -719,13 +723,15 @@ void PushMovieOrBookMode(const char* name)
       // look up which art to use in cfg 
       char art[16]; 
       char var[32]; 
+      art[0] = '\0';
       sprintf(var,"%s_text_bg",name);
       if (!config_get_raw(var,art,sizeof(art)))
           config_get_raw("default_text_bg",art,sizeof(art));
 
       // strip trailing whitespace
-      for (char* t = art+strlen(art)-1; t >= art && isspace(*t); t--)
-         *t = '\0'; 
+      if (art[0] != '\0')
+         for (char* t = art+strlen(art)-1; t >= art && isspace((uchar)*t); t--)
+            *t = '\0'; 
 
       if (!TestBookExists(name,art))
 	return;

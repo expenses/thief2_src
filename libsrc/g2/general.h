@@ -2,6 +2,9 @@
 
 #ifndef __GENERAL_H
 #define __GENERAL_H
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern void gen_upoly_setup();
 extern void gen_uspoly_setup();
 extern void gen_ulmap_setup();
@@ -19,4 +22,7 @@ extern void gen_uscale_expose();
 extern void gen_uscale();
 extern void gen_scale_expose();
 extern void gen_scale();
+#ifdef __cplusplus
+}
+#endif
 #endif

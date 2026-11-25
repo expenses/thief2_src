@@ -37,6 +37,9 @@ extern int SphrSpherecast(Location *start_loc, Location *end_loc,
 extern int SphrSpherecastStatic(Location *start_loc, Location *end_loc, 
                                 mxs_real sphere_radius, uchar flags);
 
+extern bool SphrRaycast(Location *start_loc, Location *end_loc, Location *hit_loc, float *hit_time,
+                        int *hit_polygon, mxs_vector *hit_normal, mxs_real sphere_radius);
+
 // This returns FALSE if the sphere intersects even one polygon.
 extern bool SphrSphereInWorld(Location *center, mxs_real radius,
                               uchar portal_flags);

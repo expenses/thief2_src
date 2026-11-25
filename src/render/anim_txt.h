@@ -18,8 +18,9 @@ F_DECLARE_INTERFACE(IRes);
 EXTERN int   ectsAnimTxtTime;
 EXTERN BOOL  ectsAnimLoading;
 
-EXTERN BOOL  ectsAnimTxtIgnore(const char *name);
-EXTERN void  ectsAnimTxtCheckLoad(IRes *me, BOOL portal_tmap, char *path, int txt_id);
+EXTERN BOOL  ectsAnimTxtIgnore(const char *name, const char *path);
+EXTERN int   ectsAnimTxtCheckLoad(IRes *me, BOOL portal_tmap, char *path, int txt_id);
+EXTERN int   ectsAnimBitmapAlpha(struct grs_bitmap *bm);
 EXTERN void *ectsAnimTxtGetFrame(IRes *me);
 EXTERN void  ectsAnimTxtCheckFree(IRes *me);
 EXTERN void  ectsAnimTxtUpdateAll(void);

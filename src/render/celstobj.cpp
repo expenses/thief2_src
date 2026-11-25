@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/celstobj.cpp,v 1.10 2000/03/20 16:11:02 bfarquha Exp $
 
 //
@@ -28,6 +27,7 @@
 #include <command.h>
 
 #include <palmgr.h>
+#include <imgdds.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -47,6 +47,7 @@
 
 extern "C" BOOL g_lgd3d;
 extern "C" BOOL portal_fog_on;
+extern "C" int g_nMipmapMode;
 
 
 #define PI 3.14159265359
@@ -289,7 +290,7 @@ void cCelestialObject::Init()
 
    // Create Res interface.
    IResMan *pResMan = AppGetObj(IResMan);
-   pCelestRes = IResMan_Bind(pResMan, pCelestialObj->TextureName, RESTYPE_IMAGE, NULL, "fam\\skyhw\\", 0);
+   pCelestRes = IResMan_Bind(pResMan, pCelestialObj->TextureName, RESTYPE_IMAGE, NULL, "fam\\skyhw\\", RES_BIND_IMAGE_FLAGS);
    if (!pCelestRes)
       return;
 
@@ -364,11 +365,23 @@ void cCelestialObject::Init()
    for (i = 16; i < 256; i++)
       AlphaTable[i] = 0;
 
-   // Load palette
-   if (!pCelestialObj->bIsAlphaTexture)
+   int bForce32 = g_bForce32BitTextures;
+   g_bForce32BitTextures = FALSE;
+   BOOL bPalettized = FALSE;
+   grs_bitmap *pBm = (grs_bitmap *)pCelestRes->Lock();
+   if (pBm)
    {
-      IRes *pPalRes = IResMan_Bind(pResMan, IRes_GetName(pCelestRes), RESTYPE_PALETTE,
-                             NULL, "fam\\skyhw\\", 0);
+      if (g_nMipmapMode)
+         pBm->flags |= BMF_MIPMAP;
+      bPalettized = (pBm->type <= BMT_FLAT8);
+   }
+   pCelestRes->Unlock();
+   g_bForce32BitTextures = bForce32;
+
+   // Load palette
+   if (!pCelestialObj->bIsAlphaTexture && bPalettized)
+   {
+      IRes *pPalRes = pResMan->Retype(pCelestRes, RESTYPE_PALETTE, 0);
       if (pPalRes)
       {
          // Okay, we've got the palette -- set it up and dump it

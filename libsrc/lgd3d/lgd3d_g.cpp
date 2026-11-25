@@ -22,6 +22,9 @@ int bSpewOn = FALSE;
 extern "C" {
 BOOL lgd3d_punt_buffer = FALSE;
 BOOL lgd3d_punt_d3d = FALSE;
+ulong lgd3d_mtl_time;
+ulong lgd3d_mtl_frame_time;
+grs_bitmap *lgd3d_mtl_env_texture;
 }
 
 extern "C" void lgd3d_set_zlinear(BOOL lin)

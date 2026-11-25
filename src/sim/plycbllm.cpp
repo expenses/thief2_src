@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sim/plycbllm.cpp,v 1.55 1999/05/15 10:32:31 JON Exp $
 
 #include <plyrbase.h>
@@ -121,6 +120,9 @@ void cPlayerCerebellum::DestroyBody()
       ObjID oldObj=m_RightArmObj;
 
       m_RightArmObj=OBJ_NULL;
+      AutoAppIPtr(ObjectSystem);
+      if (!pObjectSystem->Exists(oldObj))
+         return;
       AutoAppIPtr(DamageModel);
       pDamageModel->SlayObject(oldObj, OBJ_NULL);
    }
@@ -602,7 +604,7 @@ void PlayerSwitchMode(int mode)
    {
       if(g_NextPlayerMode==kPlayerModeInvalid) // so not already finishing
       {
-         g_pPlayerCerebellum->FinishMode();
+         g_pPlayerCerebellum->AbortAction();
       }
       g_NextPlayerMode=mode;
    }

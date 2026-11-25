@@ -23,6 +23,7 @@ errtype _mouse_check_btn(int button, bool* result);
 errtype _mouse_extremes( short *xmin, short *ymin, short *xmax, short *ymax);
 errtype _mouse_get_rate(short* xr, short* yr, short* thold);
 errtype _mouse_get_xy(short* x, short* y);
+errtype _mouse_get_xy_f(float* x, float* y);
 errtype _mouse_look_next(lgMouseEvent* result);
 errtype _mouse_next(lgMouseEvent* result);
 

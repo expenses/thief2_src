@@ -8,6 +8,8 @@
 
 #include <clip.h>
 #include <gdbm.h>
+#include <grd.h>
+#include <hw2dapi.h>
 extern void (*gen_bitmap_func[])();
 
 static int gdi_bitmap(grs_bitmap *bm, int x, int y, gdubm_func *ubm_func)
@@ -25,7 +27,11 @@ static int gdi_bitmap(grs_bitmap *bm, int x, int y, gdubm_func *ubm_func)
       code |= CLIP_BOT;
 
    if (code != CLIP_NONE)
+   {
+      if (g_pHW2D && (grd_canvas->bm.flags & BMF_RELOCATABLE))
+         IHW2DRenderer_Cache(g_pHW2D, bm);
       ((gdbm_func *)gen_bitmap_func[bm->type])(bm, x, y, code, ubm_func);
+   }
    else
       ubm_func(bm, x, y);
 

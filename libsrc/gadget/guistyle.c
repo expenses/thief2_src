@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/libsrc/gadget/guistyle.c,v 1.1 1996/07/30 19:27:26 mahk Exp $
 
 #include <2d.h>
@@ -66,11 +65,18 @@ static bool default_setpal_func(StylePalette palette)
 
 static bool default_setfont_func(StyleFont font)
 {
-   if (font == NULL)
-      return FALSE;
+   grs_font *pFont;
 
-   gr_set_font((grs_font*)IDataSource_Lock(font));
-   return TRUE;
+   if (font != NULL)
+   {
+      pFont = (grs_font*)IDataSource_Lock(font);
+      if (pFont != NULL)
+      {
+         gr_set_font(pFont);
+         return TRUE;
+      }
+   }
+   return FALSE;
 }
 
 static bool default_unsetfont_func(StyleFont font)
@@ -160,18 +166,18 @@ bool guiStyleSetupPalette(guiStyle* style)
    return METHOD_CALL(setpal_func,style->pal);
 }
 
-bool guiStyleSetupFont(guiStyle* style, StyleFontKind font)
+__forceinline bool guiStyleSetupFont(guiStyle* style, StyleFontKind font)
 {
    SET_STYLE(style);
-   if (style == NULL) return METHOD_CALL(setfont_func,LGadGetDefaultFont());
+   if (style == NULL) return FALSE;
    return METHOD_CALL(setfont_func,style->fonts[font]);
 }
 
 
-bool guiStyleCleanupFont(guiStyle* style, StyleFontKind font)
+__forceinline bool guiStyleCleanupFont(guiStyle* style, StyleFontKind font)
 {
    SET_STYLE(style);
-   if (style == NULL) return METHOD_CALL(unsetfont_func,LGadGetDefaultFont());
+   if (style == NULL) return FALSE;
    return METHOD_CALL(unsetfont_func,style->fonts[font]);
 }
 

@@ -100,6 +100,8 @@ static limb g_aDefLimbs[5]= {\
 
 static int g_FootJoints[2]={ LANKLE, RANKLE };
 
+static char g_aJointUsesOrient[18];
+
 const sCreatureDesc sCrRobotDesc = \
 {
      kDATYPE_Robot, // actor type
@@ -121,6 +123,7 @@ const sCreatureDesc sCrRobotDesc = \
      FALSE,    // is player limb
      FALSE,    // uses head tracking
      TRUE,     // special physics
+     g_aJointUsesOrient, // per-joint orient flags
 };
 
 

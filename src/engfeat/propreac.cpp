@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/engfeat/propreac.cpp,v 1.12 1999/11/16 12:47:11 porges Exp $
 
 #include <appagg.h>
@@ -35,6 +34,8 @@
 
 
 // Must be last header 
+#include <drkset.h>
+
 #include <dbmem.h>
 
 
@@ -159,7 +160,10 @@ static eReactionResult LGAPI add_metaprop_func(sReactionEvent* event,
    if (meta != OBJ_NULL)
    {
       AutoAppIPtr_(TraitManager,TraitMan);
-      TraitMan->AddObjMetaProperty(event->sensor_obj,meta);
+      if (gDarkSettingsVar.bCustomMetaPropActionTargets)
+         TraitMan->AddObjMetaProperty(obj,meta);
+      else
+         TraitMan->AddObjMetaProperty(event->sensor_obj,meta);
    }
    return kReactionNormal;
 }
@@ -202,7 +206,12 @@ static eReactionResult LGAPI rem_metaprop_func(sReactionEvent* event,
    if (meta != OBJ_NULL)
    {
       AutoAppIPtr_(TraitManager,TraitMan);
-      if (TraitMan->ObjHasDonor(event->sensor_obj, meta)) {
+      if (gDarkSettingsVar.bCustomMetaPropActionTargets)
+      {
+         if (TraitMan->ObjHasDonor(obj, meta))
+            TraitMan->RemoveObjMetaProperty(obj,meta);
+      }
+      else if (TraitMan->ObjHasDonor(event->sensor_obj, meta)) {
          TraitMan->RemoveObjMetaProperty(event->sensor_obj,meta);
       }
    }

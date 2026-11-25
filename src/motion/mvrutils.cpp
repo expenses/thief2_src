@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/motion/mvrutils.cpp,v 1.37 2000/03/06 09:42:29 adurant Exp $
 
 #include <matrixs.h>
@@ -109,6 +108,9 @@ void InitGroundHeightObjects()
    citer.Start();
    while (citer.Next(&objID))
    {
+      BOOL pathable;
+      if (!g_pObjPathableProperty->Get(objID, &pathable) || !pathable)
+         continue;
       BOOL found = FALSE;
 
       for (i=0; i<standableObjectList.Size(); i++)
@@ -177,7 +179,7 @@ void MvrSetStandingObj(ObjID standingObj, ObjID supportObj)
    cCreature *pCreature = CreatureFromObj(standingObj);
 
    // Create contact with our ground object
-   if ((standingObj != OBJ_NULL) && (standingObj != supportObj) && !IsTextureObj(supportObj))
+   if (!IsTextureObj(supportObj) && (standingObj != supportObj) && (standingObj != OBJ_NULL))
    {
       cPhysModel *pModel1 = g_PhysModels.Get(standingObj);
       cPhysModel *pModel2 = g_PhysModels.Get(supportObj);

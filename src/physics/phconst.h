@@ -88,6 +88,12 @@ extern mxs_real kFrictionFactor;
 //
 extern int kMaxFrameLen;
 
+// fixed physics frequency (config phys_freq), 0 = variable frame length
+#define PHYS_FREQ_MIN 30
+#define PHYS_FREQ_MAX 120
+extern int g_iPhysFreq;
+extern BOOL g_bPhysFrameSkipped;
+
 //
 // Period of being squished
 //

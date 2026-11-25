@@ -91,6 +91,11 @@ EXTERN float GetRoomGravity(ObjID objID);
 void LoudRoomInit();
 void LoudRoomTerm();
 
+void RoomRendPropInit();
+void RoomPropsInit(void);
+void RoomPropsTerm(void);
+void RoomRendPropTerm();
+
 
 ///////////////////////////////////////////////////////////////////////////////
 

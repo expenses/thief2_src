@@ -20,6 +20,11 @@
 EXTERN ObjID highlit_obj;
 
 EXTERN void reset_object_lighting(void);
+EXTERN void reset_object_lighting_wr(void);
+EXTERN int sunlight_index;
+EXTERN int first_light;
+
+#define NO_SUNLIGHT_INDEX 0x800
 EXTERN void reset_dynamic_lighting(void);
 
 // add lights to world
@@ -50,6 +55,7 @@ EXTERN float compute_object_lighting(ObjID o);
 
 // for highlighting currently focused object
 EXTERN float objlight_highlight_level;
+EXTERN BOOL g_bObjShadowCasters;
 
 // when an object moves, shadows on it may change...
 EXTERN void objShadowUncache(ObjID o);
@@ -57,7 +63,7 @@ EXTERN void ObjShadowInit(void);
 EXTERN void ObjShadowTerm(void);
 EXTERN void ObjShadowClearCache(void);
 
-#define MAX_STATIC   768
+#define MAX_STATIC   2048
 #define MAX_DYNAMIC  32
 
 // if you want to see what is lighting a given object (listed on the mono)

@@ -333,7 +333,7 @@ BOOL __stdcall ReduceDots(char *psz)
     const char cFirstChar = *psz;
     if (cFirstChar)
         {
-        const cSecondChar = *(psz+1);
+        const char cSecondChar = *(psz+1);
         // Set back stop to slash after drive...
         if (cSecondChar == ':')
             {
@@ -352,8 +352,7 @@ BOOL __stdcall ReduceDots(char *psz)
     }
 
     if (!*pBackStop)
-        return !fHasIllegalChar; // assume empty path, "c:", and "\\domain" all ok (@TBD: good assumptions?)
-
+        return !fHasIllegalChar;
 
     static char Pattern[] = ".\\";
     const char * pPattern = Pattern;
@@ -365,7 +364,7 @@ BOOL __stdcall ReduceDots(char *psz)
     char cLead1;
     char cLead2;
 
-    while ((cCopyFrom = *pCopyFrom) != 0)
+    while ((cCopyFrom = (unsigned char)*pCopyFrom) != 0)
         {
         if (cCopyFrom == '/')
             cCopyFrom = '\\';

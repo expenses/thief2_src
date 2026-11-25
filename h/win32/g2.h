@@ -98,7 +98,7 @@ typedef struct g2s_point {
 
 // $Header: x:/prj/tech/libsrc/g2/RCS/scancvt.h 1.1 1998/03/03 12:13:30 KEVIN Exp $
 
-#define G2C_MAX_HEIGHT 1024
+#define G2C_MAX_HEIGHT 4800
 
 extern void g2_reset_scan_buffer(void);
 extern void g2_scan_convert(g2s_point *p1, g2s_point *p2);

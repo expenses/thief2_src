@@ -70,6 +70,7 @@ public:
       kDisperseNone,       // constant 
       kDisperseLinear,     // -kX
       kDisperseInvSquare,  // 1/X^2 
+      kDisperseQuartic,    // 1-X^4
    }; 
 
    struct sShape

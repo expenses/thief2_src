@@ -56,7 +56,7 @@ static float CalcSpecularTerm(mxs_vector *norm)
    if (val < 0.0f)
       val = 0.0f;
 
-   return (float)pow(val,mdd_lt_spec) * (mdd_lt_spec * 0.5 + 1.0);
+   return pow(val,mdd_lt_spec) * (mdd_lt_spec * 0.5 + 1.0);
 }
 
 
@@ -140,7 +140,30 @@ void md_mesh_light_cback(int num,float *ivals,mds_light *lights)
    if (light_invalid)
       md_light_recompute();
 
-   if (!mdd.use_illum) {
+   if (mdd.use_illum) {
+      m = mdd.model;
+      if (ltype & (MD_LT_DIFF | MD_LT_SPEC)) {
+         for (i = 0; i < num; i++) {
+            norm.x = X_NORM(lights[i].norm);
+            norm.y = Y_NORM(lights[i].norm);
+            norm.z = Z_NORM(lights[i].norm);
+
+            if (ltype & MD_LT_SPEC) {
+               diffuse = CalcSpecularTerm(&norm);
+            } else {
+               diffuse = mx_dot_vec(&norm,&obj_sun);
+               if (diffuse < 0.0f)
+                  diffuse = 0.0f;
+            }
+
+            ivals[i] = (diffuse *= mdd_lt_diff) + amb + md_amat(m, lights[i].mat)->illum;
+         }
+      } else {
+         for (i = 0; i < num; i++) {
+            ivals[i] = amb + md_amat(m, lights[i].mat)->illum;
+         }
+      }
+   } else {
       if (ltype & (MD_LT_DIFF | MD_LT_SPEC)) {
          // Diffuse and/or specular
          for (i = 0; i < num; i++) {
@@ -162,30 +185,6 @@ void md_mesh_light_cback(int num,float *ivals,mds_light *lights)
          // Just ambient
          for (i = 0; i < num; i++) {
             ivals[i] = amb;
-         }
-      }
-   } else {
-      m = mdd.model;
-      if (ltype & (MD_LT_DIFF | MD_LT_SPEC)) {
-         for (i = 0; i < num; i++) {
-            norm.x = X_NORM(lights[i].norm);
-            norm.y = Y_NORM(lights[i].norm);
-            norm.z = Z_NORM(lights[i].norm);
-
-            if (ltype & MD_LT_SPEC) {
-               diffuse = CalcSpecularTerm(&norm);
-            } else {
-               diffuse = mx_dot_vec(&norm,&obj_sun);
-               if (diffuse < 0.0f)
-                  diffuse = 0.0f;
-            }
-
-            ivals[i] = (diffuse *= mdd_lt_diff) + amb + md_amat(m, lights[i].mat)->illum;
-         }
-      } else {
-         for (i = 0; i < num; i++) {
-            ivals[i] = amb;
-            ivals[i] += md_amat(m, lights[i].mat)->illum;
          }
       }
    }

@@ -139,12 +139,19 @@ extern void lgd3d_shutdown(void);
 extern void lgd3d_start_frame(int frame);  // frame count passed to texture manager
 extern void lgd3d_end_frame(void);
 
+struct sMaterial;
+extern int g_nMipmapMode;
+extern ulong lgd3d_mtl_time;
+extern ulong lgd3d_mtl_frame_time;
+extern struct grs_bitmap *lgd3d_mtl_env_texture;
+
 extern BOOL lgd3d_overlays_master_switch( BOOL bOverlaysOn );
 
 
 
 extern void lgd3d_blit();
 extern void lgd3d_clear(int color_index);
+extern void lgd3d_flush(void);
 
 // application direct interface: death to COM!
 extern void lgd3d_set_zwrite(BOOL zwrite);
@@ -172,6 +179,14 @@ extern double lgd3d_set_zbias(double zbias);
 
 // 0 <= nZbias <= 16
 extern void lgd3d_push_zbias_i( int nZBias );
+extern void lgd3d_set_zbias_table( int nScale, double fRange );
+extern int lgd3d_set_alpha_test_ref( int nRef );
+extern BOOL lgd3d_begin_effect( int nEffect );
+extern void lgd3d_end_effect( void );
+extern BOOL lgd3d_effect_available( int nEffect );
+extern BOOL lgd3d_set_effect_param( int nEffect, int nParam, const void *pValue );
+extern BOOL lgd3d_get_effect_param( int nEffect, int nParam, void *pValue );
+extern void lgd3d_set_effect_texture( grs_bitmap *pBm );
 extern void lgd3d_pop_zbias( void );
 
 // States
@@ -186,8 +201,10 @@ extern BOOL lgd3d_is_smooth_shading_on( void );
 
 //alpha blending
 extern int lgd3d_is_alpha_blending_on( void );
+extern int lgd3d_set_cull_mode( int mode );
 
 extern void lgd3d_set_alpha(float alpha);             // 0.0 <= alpha <= 1.0
+extern float lgd3d_get_alpha(void);
 extern void lgd3d_set_blend(BOOL do_blend);
 extern void lgd3d_blend_normal(void);
 
@@ -240,6 +257,7 @@ extern void lgd3d_set_linear_fog_distance( float fDistance );  //please, check t
 
 //Textures:
 
+extern void lgd3d_set_lightmap_scale(int scale);
 extern void lgd3d_set_texture_level( int n );
 extern void lgd3d_get_texblending_modes( ulong* pulLevel0Mode, ulong* pulLevel1Mode );
 
@@ -262,6 +280,8 @@ extern void lgd3d_hack_light_extra(r3s_point *p, float r, grs_bitmap *bm);
 //  FALSE == clamp the texture (texture is a closed rectangle)
 extern BOOL lgd3d_get_texture_wrapping( DWORD dwLevel );
 extern BOOL lgd3d_set_texture_wrapping( DWORD dwLevel, BOOL bSetSmooth );
+extern void lgd3d_flush_post_processing(void);
+extern BOOL lgd3d_set_texture_wrapping_for_bitmap( grs_bitmap* bm );
 
 
 // palettes
@@ -318,6 +338,8 @@ extern int lgd3d_lit_trifan(int n, r3s_point **vpl);
 extern int lgd3d_poly(int n, r3s_point **vpl);
 extern int lgd3d_spoly(int n, r3s_point **vpl);
 extern int lgd3d_g2upoly(int n, g2s_point **vpl);
+extern int lgd3d_g2tex_poly(int n, g2s_point **vpl, int alpha);
+extern int lgd3d_g2tex_clip_poly(int n, g2s_point **vpl, int alpha);
 extern int lgd3d_g2poly(int n, g2s_point **vpl);
 extern int lgd3d_g2utrifan(int n, g2s_point **vpl);
 extern int lgd3d_g2trifan(int n, g2s_point **vpl);
@@ -377,6 +399,7 @@ extern void lgd3d_set_texture_map_method( ulong flag );
 #define LGD3D_MULTITEXTURE_ALPHA       1L  
 
 #define LGD3D_MULTITEXTURE_NO_STATES   2L
+#define LGD3D_MULTITEXTURE_FOGGED_OUT  3L
 
 extern void lgd3d_set_light_map_method( ulong flag ); //from the above
 
@@ -390,6 +413,8 @@ typedef struct {
 
 
 extern int lgd3d_TrifanMTD( int n, r3s_point **ppl, LGD3D_tex_coord **pptc );
+extern int lgd3d_draw_material(struct sMaterial *pMtl, int n, r3s_phandle *vlist, LGD3D_tex_coord **lmlist,
+                               const mxs_vector *pNormal, const mxs_vector *pPoint);
 extern int lgd3d_LitTrifanMTD( int n, r3s_point **ppl, LGD3D_tex_coord **pptc );
 extern int lgd3d_RGBlitTrifanMTD( int n, r3s_point **ppl, LGD3D_tex_coord **pptc );
 extern int lgd3d_RGBAlitTrifanMTD( int n, r3s_point **ppl, LGD3D_tex_coord **pptc );
@@ -402,6 +427,9 @@ extern int lgd3d_g2TrifanMTD( int n, g2s_point **vpl, LGD3D_tex_coord **vptc );
 
 
 // error codes:( the first argument of "lgd3d_get_error" )
+#define LGD3D_MAX_TEXTURES 16384
+#define LGD3D_NUM_TEX_FORMATS 6
+
 #define LGD3D_EC_OK                             0L
 #define LGD3D_EC_DD_KAPUT                       1L
 #define LGD3D_EC_RESTORE_ALL_SURFS              2L

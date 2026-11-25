@@ -3,6 +3,9 @@
 #ifndef __FL8TF_H
 #define __FL8TF_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern void translucent_8to16_setup();
 extern void opaque_8to16_setup();
 extern void opaque_lit_8to16_setup();
@@ -11,5 +14,8 @@ extern void opaque_clut_8to16_setup();
 extern void trans_8to16_setup();
 extern void trans_lit_8to16_setup();
 extern void trans_clut_8to16_setup();
+#ifdef __cplusplus
+}
+#endif
 
 #endif

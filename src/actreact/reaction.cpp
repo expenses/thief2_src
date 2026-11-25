@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/actreact/reaction.cpp,v 1.11 2000/01/28 11:28:21 adurant Exp $
 #include <appagg.h>
 #include <reactio_.h>
@@ -34,6 +33,10 @@
 // for spew
 #include <config.h>
 #include <cfgdbg.h>
+
+#include <crjoint.h>
+#include <creature.h>
+#include <creatur_.h>
 
 // Must be last header
 #include <dbmem.h>
@@ -215,6 +218,7 @@ struct sWeakPointParam
    mxs_real      yoffset;
    mxs_real      zoffset;
    mxs_real      radius;
+   int           parent_joint;
 };
 
 static eReactionResult LGAPI WeakPoint_func(sReactionEvent* ev, const sReactionParam* param, tReactionFuncData )
@@ -243,20 +247,37 @@ static eReactionResult LGAPI WeakPoint_func(sReactionEvent* ev, const sReactionP
 //   if (realclsnev==NULL) return kReactionNormal; 
 
    
-   //now for some tricky matrix stuff
-   Position *targetPos = ObjPosGet(targetobj);
-   mxs_angvec targetfac = targetPos->fac;
-   mxs_matrix targetorien;
-   mx_ang2mat(&targetorien,&targetfac);
-   mxs_vector weakpointoldvec;
-   weakpointoldvec.x=coeff->xoffset;
-   weakpointoldvec.y=coeff->yoffset;
-   weakpointoldvec.z=coeff->zoffset;
-   mxs_vector weakpointnewvec;
-   mx_mat_mul_vec(&weakpointnewvec,&targetorien,&weakpointoldvec);
-   mxs_vector targetloc = targetPos->loc.vec;
    mxs_vector weakpointrealpos;
-   mx_add_vec(&weakpointrealpos,&weakpointnewvec,&targetloc);
+   cCreature *pCreature;
+   int jointid;
+   if (coeff->parent_joint != 0 && targetobj != OBJ_NULL
+       && (pCreature = CreatureFromObj(targetobj)) != NULL
+       && (jointid = GetCreatureJointID(targetobj, coeff->parent_joint)) >= 0)
+   {
+      mxs_vector weakpointoldvec;
+      weakpointoldvec.x=coeff->xoffset;
+      weakpointoldvec.y=coeff->yoffset;
+      weakpointoldvec.z=coeff->zoffset;
+      mxs_matrix jointorien = pCreature->GetJointOrient(jointid);
+      mxs_vector weakpointnewvec;
+      mx_mat_mul_vec(&weakpointnewvec,&jointorien,&weakpointoldvec);
+      mx_add_vec(&weakpointrealpos,&weakpointnewvec,&pCreature->GetJoint(jointid));
+   }
+   else
+   {
+      Position *targetPos = ObjPosGet(targetobj);
+      mxs_angvec targetfac = targetPos->fac;
+      mxs_matrix targetorien;
+      mx_ang2mat(&targetorien,&targetfac);
+      mxs_vector weakpointoldvec;
+      weakpointoldvec.x=coeff->xoffset;
+      weakpointoldvec.y=coeff->yoffset;
+      weakpointoldvec.z=coeff->zoffset;
+      mxs_vector weakpointnewvec;
+      mx_mat_mul_vec(&weakpointnewvec,&targetorien,&weakpointoldvec);
+      mxs_vector targetloc = targetPos->loc.vec;
+      mx_add_vec(&weakpointrealpos,&weakpointnewvec,&targetloc);
+   }
 
    //is there a straight line distance function?  Can I get my location?
    //ok right now this is just a proof of concept for putting in the
@@ -322,7 +343,8 @@ static sFieldDesc WeakPoint_fields[] =
    { "X Offset",kFieldTypeFloat,FieldLocation(sWeakPointParam,xoffset) },
    { "Y Offset",kFieldTypeFloat,FieldLocation(sWeakPointParam,yoffset) },
    { "Z Offset",kFieldTypeFloat,FieldLocation(sWeakPointParam,zoffset) },
-   { "Radius",kFieldTypeFloat,FieldLocation(sWeakPointParam,radius) }
+   { "Radius",kFieldTypeFloat,FieldLocation(sWeakPointParam,radius) },
+   { "Parent Joint",kFieldTypeEnum,FieldLocation(sWeakPointParam,parent_joint),kFieldFlagNone,0,22,22,g_pJointNames }
 };
 
 static sStructDesc WeakPoint_sdesc = StructDescBuild(sWeakPointParam,kStructFlagNone,WeakPoint_fields);

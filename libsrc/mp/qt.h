@@ -60,6 +60,7 @@ EXTERN void quat_identity(quat * q);
 // For debug purposes. A quaternion that represents a 3D rotation always
 // has unit magnitude.
 EXTERN float quat_mag(quat * q);
+EXTERN void quat_rotate_vec(mxs_vector *dst, const quat *q, const mxs_vector *v);
 
 #endif
 

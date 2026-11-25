@@ -59,6 +59,11 @@ extern float portal_fog_dist;
   // This flags controls whether Portal is using fog.  It's for option
   // panels and config settings and such.
 extern BOOL portal_fog_on;
+extern BOOL portal_fog_config_on;
+extern int portal_fog_zone;
+extern int portal_env_zone;
+extern void portal_set_fog_zone(int zone);
+extern void portal_set_env_zone(int zone);
 
   // Like medium-haze clut, except per motion index.  Overrides 
   // medium haze if non-zero. 
@@ -166,7 +171,7 @@ extern void (*lightmap_callback)(PortalLightMap *lightmap);
 extern void clear_surface_cache(void);
 
   // clear all texture cache entries for a given texture id
-extern void clear_surfaces_for_texture(uchar texture_id);
+extern void clear_surfaces_for_texture(ushort texture_id);
 
   // This oversamples static lighting.  Dynamic lighting is not affected.
 extern bool portal_quadruple_lighting;
@@ -258,10 +263,13 @@ extern unsigned char *portal_allocate_mem_rect(int x, int y);
 extern void portal_free_mem_rect(unsigned char *p, int x, int y);
 
   // lightmap aggregation stuff
+extern void portal_free_point_pool(void);
+extern int portal_render_depth;
 extern void porthw_init(void);
 extern void porthw_shutdown(void);
 extern void porthw_start_frame(int frame);
 extern void porthw_end_frame(void);
+extern void porthw_end_frame_hw2d(void);
 
 
 //////                         Moving Surfaces at Medium Boundaries
@@ -269,6 +277,10 @@ extern void porthw_end_frame(void);
   // The number of cell motion structures is fixed.
 #define MAX_CELL_MOTION 256
 extern PortalCellMotion portal_cell_motion[];
+#define DEFAULT_MOTION_PROJ_THRESH 0.005
+#define MIN_MOTION_PROJ_THRESH     0.000001
+#define MAX_MOTION_PROJ_THRESH     0.707
+extern float portal_motion_proj_thresh;
 extern void (*portal_anim_medium_callback)(long time_change_millisec);
 
 

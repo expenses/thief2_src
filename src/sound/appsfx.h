@@ -37,7 +37,7 @@ typedef struct {
 
 #define SFX_LOOP_INFINITE 0
 
-#define SFX_MAX_MODE_COUNT 16
+#define SFX_MAX_MODE_COUNT 48
 #define SFX_MAX_COUNT (SFX_MAX_MODE_COUNT * 2)
 #define SFX_CHANNELS  8
 
@@ -99,14 +99,17 @@ typedef enum sfx_mode {
 // setup functions
 EXTERN void SFXClose(void);
 EXTERN BOOL SFXInit(void);
+EXTERN void SoundInitTypeCaps(void);
 EXTERN BOOL SFXReset(void);
 
 #define SFXDEVICE_NoSound      (0)
 #define SFXDEVICE_Software     (1)
 #define SFXDEVICE_A3D          (2)
 #define SFXDEVICE_QMIXER       (3)
+#define SFXDEVICE_OPENAL       (4)
 
 EXTERN BOOL SFX_SetSoundDevice(int device, BOOL reset);
+EXTERN void SFX_SetLoadingMixerTimeout(BOOL bLoading);
 EXTERN int  SFX_GetSoundDevice();
 
 // pass in an sfx_mode
@@ -153,9 +156,9 @@ EXTERN void SFX_SetMusicVolume (int vol);
 EXTERN int  SFX_GetMusicVolume ();
 
 // Distance override
-EXTERN void SFX_Slam_Dist(int hnd, int distance, BOOL force_update);
+EXTERN void SFX_Slam_Dist(int hnd, int distance);
 // Distance override with blocking factor
-EXTERN void SFX_Slam_Dist_BF(int hnd, int distance, mxs_real blocking_factor, BOOL force_update);
+EXTERN void SFX_Slam_Dist_BF(int hnd, int distance, mxs_real blocking_factor, mxs_real eff_distance);
 
 
 // Attenuation stuff
@@ -192,5 +195,10 @@ EXTERN BOOL SFX_Is_EAX_Enabled (void);
 EXTERN BOOL SFX_Is_EAX_Available (void);
 // TRUE IFF we are using EAX 2+ occlusion for doors and such
 EXTERN BOOL SFX_Use_Occlusion( int sfxHandle );
+
+// submerged sound occlusion (config submerged_sound_occlusion)
+#define SUBMERGED_NO_MIN_BLOCKING (-1000000.0)
+extern float g_fSubmergedMinBlocking;
+extern float g_fSubmergedDistScale;
 
 #endif //  __APPSFX_H

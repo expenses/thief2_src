@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/cloudobj.cpp,v 1.9 2000/03/06 13:18:48 bfarquha Exp $
 
 
@@ -19,6 +18,7 @@
 #include <imgrstyp.h>
 #include <palrstyp.h>
 #include <palmgr.h>
+#include <imgdds.h>
 #include <simtime.h>
 #include <command.h>
 
@@ -40,6 +40,7 @@
 
 extern "C" BOOL g_lgd3d;
 extern "C" BOOL portal_fog_on;
+extern "C" int g_nMipmapMode;
 
 
 // We make this 256 just in case texture is wrong. Really, we only use the first 16
@@ -1066,18 +1067,30 @@ void cCloudDeck::Init()
 
    // Create Res interface.
    IResMan *pResMan = AppGetObj(IResMan);
-   pRes = IResMan_Bind(pResMan, g_CloudObj.TextureName, RESTYPE_IMAGE, NULL, "fam\\skyhw\\", 0);
+   pRes = IResMan_Bind(pResMan, g_CloudObj.TextureName, RESTYPE_IMAGE, NULL, "fam\\skyhw\\", RES_BIND_IMAGE_FLAGS);
    if (!pRes)
       return;
 
    for (i = 16; i < 256; i++)
       AlphaTable[i] = 0;
 
-   // Load palette
-   if (!g_CloudObj.bIsAlphaTexture)
+   int bForce32 = g_bForce32BitTextures;
+   g_bForce32BitTextures = FALSE;
+   BOOL bPalettized = FALSE;
+   grs_bitmap *pBm = (grs_bitmap *)pRes->Lock();
+   if (pBm)
    {
-      IRes *pPalRes = IResMan_Bind(pResMan, IRes_GetName(pRes), RESTYPE_PALETTE,
-                             NULL, "fam\\skyhw\\", 0);
+      if (g_nMipmapMode)
+         pBm->flags |= BMF_MIPMAP;
+      bPalettized = (pBm->type <= BMT_FLAT8);
+   }
+   pRes->Unlock();
+   g_bForce32BitTextures = bForce32;
+
+   // Load palette
+   if (!g_CloudObj.bIsAlphaTexture && bPalettized)
+   {
+      IRes *pPalRes = pResMan->Retype(pRes, RESTYPE_PALETTE, 0);
       if (pPalRes)
       {
          // Okay, we've got the palette -- set it up and dump it
@@ -1437,18 +1450,11 @@ void cCloudDeck::Render()
 
    nCurrentTime = GetSimTime();
 
-   if (nCurrentTime == nLastTime)
-   {
-      fUOffset = 0;
-      fVOffset = 0;
-   }
-   else
-   {
-      fUOffset = (g_CloudObj.WindVelocity.x/g_CloudObj.fTileSize)*(nCurrentTime/(float)SIM_TIME_SECOND);
-      fVOffset = (g_CloudObj.WindVelocity.y/g_CloudObj.fTileSize)*(nCurrentTime/(float)SIM_TIME_SECOND);
-      fUOffset = fmod(fUOffset, 1);
-      fVOffset = fmod(fVOffset, 1);
-   }
+   double fTime = (float)nCurrentTime/(double)SIM_TIME_SECOND;
+   fUOffset = (g_CloudObj.WindVelocity.x/g_CloudObj.fTileSize)*fTime;
+   fVOffset = (g_CloudObj.WindVelocity.y/g_CloudObj.fTileSize)*fTime;
+   fUOffset = fmod(fUOffset, 1);
+   fVOffset = fmod(fVOffset, 1);
 
    nLastTime = nCurrentTime;
 
@@ -1485,6 +1491,7 @@ void cCloudDeck::Render()
    bRestoreZCompare = lgd3d_is_zcompare_on();
    lgd3d_set_zwrite(FALSE);
    lgd3d_set_zcompare(FALSE);
+   int nOldAlphaRef = lgd3d_set_alpha_test_ref(0);
    lgd3d_set_alpha(1);
 
    lgd3d_set_fog_enable(portal_fog_on && g_CloudObj.bEnableFog);
@@ -1619,6 +1626,7 @@ void cCloudDeck::Render()
    lgd3d_set_zcompare(bRestoreZCompare);
    lgd3d_enable_palette();
    lgd3d_set_fog_enable(portal_fog_on);
+   lgd3d_set_alpha_test_ref(nOldAlphaRef);
    r3_set_space(nOldSpace);
    r3_set_view(&OldPos);
    pRes->Unlock();

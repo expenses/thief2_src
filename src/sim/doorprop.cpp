@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/sim/doorprop.cpp,v 1.23 2000/03/07 19:54:00 toml Exp $
 //
@@ -34,6 +33,9 @@
 #include <phprop.h>
 
 #include <objnotif.h>
+#include <objarray.h>
+#include <wrtype.h>
+#include <wrfunc.h>
 
 // Must be last header
 #include <dbmem.h>
@@ -42,6 +44,104 @@
 
 IRotDoorProperty   *g_pRotDoorProperty;
 ITransDoorProperty *g_pTransDoorProperty;
+
+IBoolProperty *g_pDoorStaticLightProp = NULL;
+
+static cObjArray<Location *, kOAF_NoAbstracts|kOAF_Static> g_DoorStaticLightLocs;
+
+static void DoorStaticLightFreeAll(void)
+{
+   for (int i = 0; i < g_DoorStaticLightLocs.Bounds().max; i++)
+   {
+      if (g_DoorStaticLightLocs[i])
+      {
+         delete g_DoorStaticLightLocs[i];
+         g_DoorStaticLightLocs[i] = NULL;
+      }
+   }
+}
+
+static void DoorStaticLightRemove(ObjID obj)
+{
+   if (obj < g_DoorStaticLightLocs.Bounds().max && g_DoorStaticLightLocs[obj])
+   {
+      delete g_DoorStaticLightLocs[obj];
+      g_DoorStaticLightLocs[obj] = NULL;
+   }
+}
+
+__forceinline void DoorStaticLightReset(void)
+{
+   DoorStaticLightFreeAll();
+   g_DoorStaticLightLocs.Clear();
+}
+
+void DoorStaticLightTerm(void)
+{
+   DoorStaticLightReset();
+   SafeRelease(g_pDoorStaticLightProp);
+}
+
+void DoorStaticLightBuild(void)
+{
+   sPropertyObjIter iter;
+   ObjID obj;
+   BOOL bStatic;
+   sRotDoorProp *pRotProp;
+   sTransDoorProp *pTransProp;
+
+   DoorStaticLightFreeAll();
+   sObjBounds bounds = { 0, gMaxObjID };
+   g_DoorStaticLightLocs.Resize(bounds);
+
+   g_pRotDoorProperty->IterStart(&iter);
+   while (g_pRotDoorProperty->IterNext(&iter, &obj))
+   {
+      if (OBJ_IS_ABSTRACT(obj))
+         continue;
+      g_pRotDoorProperty->Get(obj, &pRotProp);
+      if (g_pDoorStaticLightProp->Get(obj, &bStatic) && bStatic)
+      {
+         Location *pLoc = new Location;
+         pLoc->hint = CELL_INVALID;
+         pLoc->vec = pRotProp->base_closed_location;
+         ComputeCellForLocation(pLoc);
+         g_DoorStaticLightLocs[obj] = pLoc;
+      }
+   }
+   g_pRotDoorProperty->IterStop(&iter);
+
+   g_pTransDoorProperty->IterStart(&iter);
+   while (g_pTransDoorProperty->IterNext(&iter, &obj))
+   {
+      if (OBJ_IS_ABSTRACT(obj))
+         continue;
+      g_pTransDoorProperty->Get(obj, &pTransProp);
+      if (g_pDoorStaticLightProp->Get(obj, &bStatic) && bStatic)
+      {
+         Location *pLoc = new Location;
+         pLoc->hint = CELL_INVALID;
+         pLoc->vec = pTransProp->base_closed_location;
+         ComputeCellForLocation(pLoc);
+         g_DoorStaticLightLocs[obj] = pLoc;
+      }
+   }
+   g_pTransDoorProperty->IterStop(&iter);
+}
+
+Location *DoorGetStaticLightLoc(ObjID obj)
+{
+   if ((uint)obj < (uint)g_DoorStaticLightLocs.Bounds().max)
+      return g_DoorStaticLightLocs[obj];
+   return NULL;
+}
+
+Location **DoorGetStaticLightLocSlot(ObjID obj)
+{
+   if ((uint)obj < (uint)g_DoorStaticLightLocs.Bounds().max)
+      return &g_DoorStaticLightLocs[obj];
+   return NULL;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -60,6 +160,21 @@ sDoorProp *GetDoorProperty(int o_id)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+static sPropertyDesc DoorStaticLightDesc =
+{
+   "DoorStaticLight",
+   0,
+   NULL,
+   1,
+   0,
+   { "Door", "Static Light Pos" },
+};
+
+void DoorStaticLightPropInit(void)
+{
+   g_pDoorStaticLightProp = CreateBoolProperty(&DoorStaticLightDesc, kPropertyImplSparse);
+}
 
 // Constraints
 static sPropertyConstraint door_constraints[] = 
@@ -151,6 +266,7 @@ static sFieldDesc RotDoorPropFields[] =
    { "Hard Limits?",   kFieldTypeBool,   FieldLocation(sRotDoorProp, hard_limits),     kFieldFlagNone },
    { "Blocks Vision?", kFieldTypeBool,   FieldLocation(sRotDoorProp, vision_blocking), kFieldFlagNone },
    { "Blocks Sound %", kFieldTypeFloat,  FieldLocation(sRotDoorProp, sound_blocking),  kFieldFlagNone },
+   { "Lean Blocks Sound %", kFieldTypeFloat, FieldLocation(sRotDoorProp, lean_sound_blocking), kFieldFlagNone },
    { "Push Mass",      kFieldTypeFloat,  FieldLocation(sRotDoorProp, push_mass),       kFieldFlagNone },
    { "Clockwise?",     kFieldTypeBool,   FieldLocation(sRotDoorProp, clockwise),       kFieldFlagNone },
    { "Room ID #1",     kFieldTypeInt,    FieldLocation(sRotDoorProp, room1),           kFieldFlagNotEdit },
@@ -224,6 +340,10 @@ STDMETHODIMP cRotDoorOps::Read(sDatum* pdat, IDataOpsFile* file, int v)
       file->Read(&pRotDoorProp->base_closed_facing, sizeof(mxs_angvec));
       file->Read(&pRotDoorProp->base_open_facing, sizeof(mxs_angvec));
    }
+   if (v >= 1002)
+      file->Read(&pRotDoorProp->lean_sound_blocking, sizeof(mxs_real));
+   else
+      pRotDoorProp->lean_sound_blocking = 0.0;
 
    return S_OK;
 }
@@ -373,6 +493,8 @@ void LGAPI RotDoorListener(sPropertyListenMsg *msg, PropListenerData data)
    // Deletion
    if (msg->type & kListenPropUnset)
    {
+      if (OBJ_IS_CONCRETE(msg->obj))
+         DoorStaticLightRemove(msg->obj);
       return;
    }
 }
@@ -428,6 +550,7 @@ static sFieldDesc TransDoorPropFields[] =
    { "Hard Limits?",     kFieldTypeBool,   FieldLocation(sTransDoorProp, hard_limits),   kFieldFlagNone },
    { "Blocks Vision?",   kFieldTypeBool,   FieldLocation(sRotDoorProp, vision_blocking), kFieldFlagNone },
    { "Blocks Sound %",   kFieldTypeFloat,  FieldLocation(sRotDoorProp, sound_blocking),  kFieldFlagNone },
+   { "Lean Blocks Sound %", kFieldTypeFloat, FieldLocation(sTransDoorProp, lean_sound_blocking), kFieldFlagNone },
    { "Push Mass",        kFieldTypeFloat,  FieldLocation(sRotDoorProp, push_mass),       kFieldFlagNone },
    { "Room ID #1",       kFieldTypeInt,    FieldLocation(sRotDoorProp, room1),           kFieldFlagNotEdit },
    { "Room ID #2",       kFieldTypeInt,    FieldLocation(sRotDoorProp, room2),           kFieldFlagNotEdit },
@@ -494,6 +617,10 @@ STDMETHODIMP cTransDoorOps::Read(sDatum* pdat, IDataOpsFile* file, int v)
    file->Read(&pTransDoorProp->base, sizeof(mxs_real));
    file->Read(&pTransDoorProp->room1, sizeof(int));
    file->Read(&pTransDoorProp->room2, sizeof(int));
+   if (v >= 1001)
+      file->Read(&pTransDoorProp->lean_sound_blocking, sizeof(mxs_real));
+   else
+      pTransDoorProp->lean_sound_blocking = 0.0;
 
    return S_OK;
 }
@@ -628,6 +755,8 @@ void LGAPI TransDoorListener(sPropertyListenMsg *msg, PropListenerData data)
    // Deletion
    if (msg->type & kListenPropUnset)
    {
+      if (OBJ_IS_CONCRETE(msg->obj))
+         DoorStaticLightRemove(msg->obj);
       return;
    }
 }

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/palmgr.c,v 1.25 2000/02/23 09:08:16 toml Exp $
 #include <string.h>
 
@@ -319,6 +318,38 @@ void palmgr_update_pal_slot(int slot)
 #endif // HARDWARE_ONLY
 
             break;
+         case 32:
+            if (g_lgd3d)
+               lgd3d_set_pal_slot(0, 256, info->pal_data, slot);
+
+            bmask.red = 0xf800;
+            bmask.green = 0x7e0;
+            bmask.blue = 0x1f;
+            bmask.alpha = 0;
+            if (info->pal16 == NULL)
+               info->pal16 = Malloc(256 * sizeof(ushort));
+            gr_make_pal16(0, 256, info->pal16, info->pal_data, &bmask);
+            gr_set_pal16(info->pal16, slot);
+
+#ifndef HARDWARE_ONLY
+            if( info->ltab816 == NULL )
+            {
+               MallocPushCreditTagged(" [palmgr_update_pal_slot]");
+               info->ltab816=Malloc(NUM_LIGHT_ROWS * 256 * sizeof(ushort));
+               MallocPopCredit();
+
+               grd_ltab816_list[slot] = info->ltab816;
+            }
+
+            compute_ltab816(info->ltab816, info->pal_data, &bmask);
+#ifdef SOFTWARE_RGB
+            compute_ltab816_rgb(info->ltab816, info->pal_data, &bmask);
+#endif
+#else
+            Assert_(info->ltab816 == NULL);
+#endif // HARDWARE_ONLY
+
+            break;
    }
 
 
@@ -397,6 +428,11 @@ int palmgr_alloc_pal(uchar *pal)
    }
 
    AssertMsg(i<256, "palmgr_alloc_pal(): no free palette slot!");
+   if (i>=256)
+   {
+      pal_list[255].ref_count++;
+      return 255;
+   }
    ConfigSpew("palmgr_spew",("alloc_pal() returning new slot %d\n",i));
 
    // Free ipal if it exists, since we don't necessarily need one.

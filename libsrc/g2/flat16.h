@@ -10,6 +10,9 @@
 
 #ifndef __FLAT16_H
 #define __FLAT16_H
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern void flat16_uscale_expose();
 extern void flat16_uscale();
 extern void flat16_scale_expose();
@@ -20,4 +23,7 @@ extern void flat16_ulmap_setup();
 extern void flat16_lit_ulmap_setup();
 extern void flat16_upmap_setup();
 extern void flat16_lit_upmap_setup();
+#ifdef __cplusplus
+}
+#endif
 #endif

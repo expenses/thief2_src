@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aipthloc.cpp,v 1.13 2000/03/01 13:02:54 bfarquha Exp $
 //
@@ -186,12 +185,13 @@ void __fastcall AIFindCloseCells(const mxs_vector & location)
 
 ///////////////////////////////////////
 
-inline tAIPathCellID AIFindClosestOfCloseCells(const mxs_vector & location)
+static const sAIPathCell * AIFindClosestOfCloseCellsNoRetry(const mxs_vector & location)
 {
-   float       z, highestZ = -10000;
+   float       z, highestZ = -10000, highestConnectedZ = -10000;
 
    const sAIPathCell * pCell;
-   const sAIPathCell * pMatch = g_AIPathDB.GetCell(0);
+   const sAIPathCell * pMatch = NULL;
+   const sAIPathCell * pConnectedMatch = NULL;
 
    for (int i = 0; i < g_nCloseCells; i++)
    {
@@ -200,21 +200,44 @@ inline tAIPathCellID AIFindClosestOfCloseCells(const mxs_vector & location)
       {
          z = GetZAtXYOnCell(pCell, location);
 
-         if (aflt(location.z - z, kAIEpsilon))
+         if (pCell->cellCount)
          {
-            pMatch = pCell;
-            break;
-         }
+            if (aflt(location.z - z, kAIEpsilon))
+               return pCell;
 
-         if (location.z > z && z > highestZ)
+            if (location.z > z && z > highestConnectedZ)
+            {
+               pConnectedMatch = pCell;
+               highestConnectedZ = z;
+            }
+         }
+         else
          {
-            pMatch = pCell;
-            highestZ = z;
+            if (z < location.z && z > highestZ)
+            {
+               pMatch = pCell;
+               highestZ = z;
+            }
          }
       }
    }
 
-   tAIPathCellID result = pMatch - g_AIPathDB.GetCell(0);
+   if (pMatch)
+   {
+      if (pConnectedMatch && highestZ - 2.0 <= highestConnectedZ)
+         return pConnectedMatch;
+      return pMatch;
+   }
+   if (pConnectedMatch)
+      return pConnectedMatch;
+   return g_AIPathDB.GetCell(0);
+}
+
+///////////////////////////////////////
+
+inline tAIPathCellID AIFindClosestOfCloseCells(const mxs_vector & location)
+{
+   tAIPathCellID result = AIFindClosestOfCloseCellsNoRetry(location) - g_AIPathDB.GetCell(0);
    static BOOL recursing;
 
    if (!result && !recursing)

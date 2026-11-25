@@ -19,7 +19,6 @@ cLoopDispatch::cLoopDispatch(ILoopMode* loop, sLoopModeInitParmList parmList, tL
 	: m_msgs( msgs | 3),
 	m_Queue(),
 	m_DispatchLists(),
-	m_pLoopMode( loop),
 	m_aClientInfo(),
 #ifndef SHIP
 	m_fDiagnostics( 0),
@@ -31,6 +30,7 @@ cLoopDispatch::cLoopDispatch(ILoopMode* loop, sLoopModeInitParmList parmList, tL
 #endif
 	m_Parms( parmList)
 {
+	m_pLoopMode = loop;
 	ConstraintTable constraints;
 	AddClientsFromMode(loop, constraints);
 
@@ -66,14 +66,13 @@ static void TableAddClientConstraints(ConstraintTable& table, const sLoopClientD
 		sAbsoluteConstraint absoluteConstraint;
 		MakeAbsolute(pRel->constraint, desc->pID, absoluteConstraint);
 
-		unsigned currentMessage = 1;
 		unsigned i = 0;
-		while (currentMessage)
+		unsigned currentMessage = 1;
+		for (; i < 32; i++)
 		{
 			if (currentMessage & pRel->messages)
 				table[i].Append(absoluteConstraint);
 
-			++i;
 			currentMessage <<= 1;
 		}
 	}
@@ -84,30 +83,28 @@ void cLoopDispatch::AddClientsFromMode(ILoopMode* pLoop, ConstraintTable& constr
 	if (!pLoop)
 		return;
 
+	BOOL fFirstWarning = TRUE;
 	AutoAppIPtr(LoopManager);
 
 	if (!pLoopManager)
 #line 179
 		CriticalMsg("Failed to locate ILoopManager implementation");
 
-	BOOL fFirstWarning = TRUE;
 	const sLoopModeDesc* desc = pLoop->Describe();
 
-	tLoopClientID** ppIDs = desc->ppClientIDs;
-	tLoopClientID** ppLimit = &ppIDs[desc->nClients];
 
 	cInitParmTable& initParmTable = m_Parms;
 
-	for (; ppIDs < ppLimit; ++ppIDs)
+	for (unsigned iClient = 0; iClient < desc->nClients; ++iClient)
 	{
-		tLoopClientID* pID = *ppIDs;
+		tLoopClientID* pID = desc->ppClientIDs[iClient];
 
-		if (*pID == GUID_NULL)
+		if (cHashFunctions::IsEqual(pID, &GUID_NULL))
 			continue;
 
 		bool next_client = false;
 		for (int idx = 0; idx < m_aClientInfo.Size(); ++idx)
-			if (*pID == *m_aClientInfo[idx].priIntInfo.pID)
+			if (cHashFunctions::IsEqual(pID, m_aClientInfo[idx].priIntInfo.pID))
 			{
 				next_client = true;
 				break;
@@ -458,16 +455,13 @@ static char LoopTrack(uint message, const char* pszClient)
 
 static unsigned MessageToIndex(eLoopMessage message)
 {
-	unsigned currentMessage = 1;
-	unsigned i = 0;
-
-	while (currentMessage && !(currentMessage & message))
+	for (unsigned i = 0, currentMessage = 1; i < 32; ++i, currentMessage <<= 1)
 	{
-		++i;
-		currentMessage <<= 1;
+		if (currentMessage & message)
+			return i;
 	}
 
-	return i;
+	return 0;
 }
 HRESULT cLoopDispatch::SendSimpleMessage(eLoopMessage message)
 {
@@ -501,16 +495,15 @@ HRESULT cLoopDispatch::PostSimpleMessage(eLoopMessage message)
 HRESULT cLoopDispatch::ProcessQueue()
 {
 	sLoopQueueMessage message;
-	HRESULT result = S_FALSE;
 
 	while (m_Queue.GetMessage(&message))
 	{
-		result = SendMessage(message.message, message.hData, message.flags);
+		HRESULT result = SendMessage(message.message, message.hData, message.flags);
 		if (result != S_OK)
-			break;
+			return result;
 	}
 
-	return result;
+	return S_OK;
 }
 
 const sLoopModeName* cLoopDispatch::Describe(sLoopModeInitParmList* list)
@@ -557,7 +550,7 @@ inline void cLoopQueue::Append(const sLoopQueueMessage& message)
 {
 	if (m_nInsertPoint < kQueueSize)
 	{
-		m_Messages[m_nInsertPoint] = message;
+		m_Messages[m_nInsertPoint].msg = message;
 		++m_nInsertPoint;
 	}
 	else
@@ -571,7 +564,7 @@ inline BOOL cLoopQueue::GetMessage(sLoopQueueMessage* pMessage)
 	if (m_nRemovePoint == m_nInsertPoint)
 		return FALSE;
 
-	*pMessage = m_Messages[m_nRemovePoint];
+	*pMessage = m_Messages[m_nRemovePoint].msg;
 	++m_nRemovePoint;
 
 	return TRUE;

@@ -23,17 +23,23 @@ typedef void cPhysModel;
 #endif
 
 EXTERN BOOL PhysObjIsClimbing(ObjID objID);
+EXTERN BOOL PhysObjIsRopeClimbing(ObjID objID);
 EXTERN BOOL PhysObjIsMantling(ObjID objID);
 
 EXTERN void BreakClimb(ObjID objID, BOOL jumping, BOOL jump_thru);
 EXTERN BOOL CheckClimb(ObjID objID);
 
-EXTERN void BreakMantle(ObjID objID);
-EXTERN BOOL CheckMantle(ObjID objID);
+EXTERN void BreakMantle(ObjID objID, BOOL jumping);
+EXTERN BOOL CheckMantle(ObjID objID, BOOL bLedge);
+EXTERN int g_NewMantle;
 
 EXTERN void UpdateMantling(cPhysModel *pModel, mxs_real dt);
 
 EXTERN void GetClimbingDir(ObjID objID, mxs_vector *dir);
+
+#ifdef __cplusplus
+void UnstickPlayer();
+#endif
 
 
 #endif

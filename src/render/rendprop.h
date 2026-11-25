@@ -27,8 +27,21 @@ EXTERN void ObjSetHasRefs(ObjID obj, BOOL hasrefs);
 // 'render transparency' property
 
 #define PROP_ALPHA_NAME "RenderAlpha"
+#define PROP_ALPHAREF_NAME "RendAlphaRef"
 
 EXTERN IFloatProperty *gAlphaRenderProp;
+EXTERN IFloatProperty *gAlphaRefRenderProp;
+
+struct sRenderOrder
+{
+   short pass;
+   ushort flags;
+};
+
+#define kRenderOrderNoZWrite 0x0001
+
+EXTERN BOOL ObjHasDistAlpha(ObjID obj);
+EXTERN BOOL ObjApplyDistAlpha(ObjID obj, float *pAlpha);
 
 //
 // 'Self illumination' Property
@@ -46,6 +59,9 @@ EXTERN IFloatProperty *g_pSelfIlluminationProp;
 #define PROP_OBJSHAD_NAME "ObjShad"
 
 EXTERN IBoolProperty *g_pObjShadowProp;
+EXTERN IBoolProperty *g_pObjShadowCastFilter;
+EXTERN void ObjShadowCastIgnoreObj(ObjID obj);
+EXTERN BOOL ObjShadowPropAnyObjs(void);
 
 
 //
@@ -60,12 +76,14 @@ enum eRenderType_
    kRenderNotAtAll,
    kRenderUnlit,
    kRenderEditorOnly,
+   kRenderCoronaOnly,
 };
 
 typedef int eRenderType;
 
 EXTERN eRenderType ObjRenderType(ObjID obj);
 EXTERN void        ObjSetRenderType(ObjID obj, eRenderType rtype);
+EXTERN BOOL        ObjRenderUnlit(ObjID obj);
 
 //
 // Joint Pos Property
@@ -91,6 +109,7 @@ DECLARE_PROPERTY_INTERFACE(IJointPosProperty)
 
 EXTERN float *ObjJointPos(ObjID obj);
 EXTERN void   ObjSetJointPos(ObjID obj, float *parms);
+EXTERN void ObjUpdateModelLod(ObjID obj);
 
 //
 // Bitmap worldspace property
@@ -105,7 +124,21 @@ typedef struct {
    float m_fYSize;
    float m_fXFeetPerTile;
    float m_fYFeetPerTile;
+   ulong m_iFlags;
+   float m_fAxialFade;
 } sBitmapWorldspace;
+
+#define kBitmapWSDoubleSided   0x01
+#define kBitmapWSFlipBackUV    0x02
+#define kBitmapWSLit           0x04
+#define kBitmapWSFaceCamera    0x08
+#define kBitmapWSNoUVTiling    0x10
+
+#define kBWSDoubleSided      0x01
+#define kBWSFlipBacksideUV   0x02
+#define kBWSLit              0x04
+#define kBWSFaceCameraAxial  0x08
+#define kBWSNoUVTiling       0x10
 
 EXTERN BOOL ObjBitmapWorldspace(ObjID obj, sBitmapWorldspace **ppBWS);
 
@@ -126,11 +159,13 @@ EXTERN BitmapFlags ObjBitmapFlags(ObjID obj);
 /////////////////
 
 EXTERN IIntProperty *g_pIsInvisibleProperty;
+EXTERN IIntProperty *g_pBitmapColorProp;
 
 /////////////////////////////
 // Initialization
 
 EXTERN void RenderPropsInit(void);
 EXTERN void RenderPropsShutdown(void);
+EXTERN void RenderPropsReset(void);
 
 #endif // __RENDPROP_H

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/starhack.c,v 1.20 2000/02/19 12:35:48 toml Exp $
 // starfield setup/initializers/so on
 
@@ -33,6 +32,7 @@
 #include <dbmem.h>   // must be last header! 
 
 extern BOOL g_lgd3d;
+extern BOOL r3d_using_g2;
 extern BOOL g_zbuffer;
 ////////////
 // silly starfield code for now
@@ -63,6 +63,19 @@ static void lgd3d_pixfunc(int c, int x, int y)
    p.p.z = star_z;
    gr_set_fcolor(c);
    lgd3d_draw_point(&p);
+}
+
+EXTERN int do_hw2d_point(r3s_phandle p);
+
+static void hw2d_pixfunc(int c, int x, int y)
+{
+   r3s_point p;
+   p.grp.sx = fix_make(x,0);
+   p.grp.sy = fix_make(y,0);
+   p.grp.w = star_w;
+   p.p.z = star_z;
+   gr_set_fcolor(c);
+   do_hw2d_point(&p);
 }
 
 typedef struct sfs_point
@@ -102,7 +115,7 @@ void starfield_set_z(double z)
 }
 
 
-void starfield_renderframe(Position *campos, float zoom)
+void starfield_renderframe(Position *campos, float zoom, BOOL in_frame)
 {
    fixang star_heading;
    mxs_vector zero = {0,0,0};
@@ -110,18 +123,22 @@ void starfield_renderframe(Position *campos, float zoom)
    if (any_stars)
    {
       //      ulong start_time=tm_get_millisec(), end_time;
-      r3_start_frame();
+      if (!in_frame)
+         r3_start_frame();
       r3_set_view_angles(&zero,&campos->fac,R3_DEFANG);
       r3_set_zoom(zoom);
       star_heading=(tm_get_millisec()*star_rate/16)&0xffff;
       r3_start_object_n(&zero,star_heading,star_axis);
       r3_start_block();
       StarSky();    // for now, we always assume we are around...
-      StarSetCheckBkgnd(!g_lgd3d && !g_span_sky);
+      StarSetCheckBkgnd(!g_lgd3d && !r3d_using_g2 && !g_span_sky);
       StarRender();
       r3_end_block();
       r3_end_object();
-      r3_end_frame();
+      if (!in_frame)
+         r3_end_frame();
+      if (g_lgd3d)
+         lgd3d_flush();
       //      end_time=tm_get_millisec();
       //      mprintf("stars took %d\n",end_time-start_time);
    }
@@ -129,7 +146,7 @@ void starfield_renderframe(Position *campos, float zoom)
 
 void starfield_startframe(Position *campos, float zoom)
 {
-   if ((g_lgd3d) && (g_d3d_stars)) {
+   if (g_lgd3d) {
       if (g_zbuffer) {
          ptsky_set_type(PTSKY_ZBUFFER);
       } else {
@@ -143,15 +160,17 @@ void starfield_startframe(Position *campos, float zoom)
             StarSetPixFunc(lgd3d_pixfunc);
             ptsky_set_type(PTSKY_NONE);
          }
-         starfield_renderframe(campos, zoom);
+         starfield_renderframe(campos, zoom, FALSE);
       }
+   } else if (r3d_using_g2) {
+      ptsky_set_type(PTSKY_ZBUFFER);
    } else {
       if (g_span_sky) {
          num_star_pixels = 0;
          pixfunc = gd_upix8_expose(0,0,0);
          StarSetPixFunc(buffer_pixfunc);
          ptsky_set_type(PTSKY_SPAN);
-         starfield_renderframe(campos, zoom);
+         starfield_renderframe(campos, zoom, FALSE);
       } else
          ptsky_set_type(PTSKY_NORMAL);
    }
@@ -160,15 +179,20 @@ void starfield_startframe(Position *campos, float zoom)
 
 void starfield_endframe(Position *campos, float zoom)
 {
-   if (g_lgd3d && g_d3d_stars && g_zbuffer)
+   if (g_lgd3d && g_zbuffer)
    {
       StarSetPixFunc(lgd3d_pixfunc);
-      starfield_renderframe(campos, zoom);
+      starfield_renderframe(campos, zoom, TRUE);
    }
-   if ((!g_lgd3d) && (!g_span_sky))
+   else if (r3d_using_g2)
+   {
+      StarSetPixFunc(hw2d_pixfunc);
+      starfield_renderframe(campos, zoom, TRUE);
+   }
+   if ((!g_lgd3d) && (!r3d_using_g2) && (!g_span_sky))
    {
       StarSetPixFunc(NULL);
-      starfield_renderframe(campos, zoom);
+      starfield_renderframe(campos, zoom, TRUE);
    }
 }
 
@@ -209,7 +233,7 @@ Command star_keys[] =
 void starfield_enter_mode(void)
 {
    // set default sky mode...
-   if (g_lgd3d)
+   if (g_lgd3d || r3d_using_g2)
       g_span_sky = TRUE;
    else
       g_span_sky = FALSE;

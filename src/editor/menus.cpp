@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Source: r:/t2repos/thief2/src/editor/menus.cpp,v $
 // $Author: henrys $
@@ -36,6 +35,8 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #define kMenuCommandBase 1000
+#define kMenuRecentFileBase 0x1000
+#define kMaxRecentFiles 8
 
 class cMenuCommands
 {
@@ -106,19 +107,27 @@ public:
    cWinMenu* GetMenuByNumber(int number);
 
 private:
+   friend void MenuCommand(unsigned id);
+
    HWND                  m_hWnd;
    int                   m_iCurrentMenu;
    cDynArray<cWinMenu *> m_Menus;
    cDynArray<int>        m_MenuStack;
-
+   cWinMenu *            m_pRecentMenu;
+   int                   m_nRecentFiles;
+   char *                m_RecentFiles[kMaxRecentFiles];
 };
 
 ///////////////////////////////////////
 
 inline cMenuSet::cMenuSet()
  : m_hWnd(0),
-   m_iCurrentMenu(-1)
+   m_iCurrentMenu(-1),
+   m_pRecentMenu(NULL),
+   m_nRecentFiles(0)
 {
+   for (int i = 0; i < kMaxRecentFiles; i++)
+      m_RecentFiles[i] = NULL;
 }
 
 ///////////////////////////////////////
@@ -126,6 +135,8 @@ inline cMenuSet::cMenuSet()
 inline cMenuSet::~cMenuSet()
 {
    DestroyAll();
+   for (int i = 0; i < m_nRecentFiles; i++)
+      free(m_RecentFiles[i]);
 }
 
 ///////////////////////////////////////
@@ -215,6 +226,11 @@ void cMenuSet::DestroyAll()
    m_iCurrentMenu = -1;
    m_MenuStack.SetSize(0);
    m_Menus.SetSize(0);
+   if (m_pRecentMenu)
+   {
+      delete m_pRecentMenu;
+      m_pRecentMenu = NULL;
+   }
 }
 
 ///////////////////////////////////////
@@ -372,12 +388,24 @@ void SetMainMenu(const char * pszName)
 
 void MenuCommand(unsigned id)
 {
-   const char * pszMenuCommand = g_MenuCommands.Lookup(id);
+   char buf[MAX_PATH + 128];
+   const char * pszMenuCommand;
 
-   if (pszMenuCommand)
+   if (id >= kMenuRecentFileBase)
    {
-      CommandExecute((char *)pszMenuCommand);
+      int i = id - kMenuRecentFileBase;
+      if (i >= g_MenuSet.m_nRecentFiles)
+         return;
+      sprintf(buf, "load_file %s", g_MenuSet.m_RecentFiles[i]);
+      pszMenuCommand = buf;
    }
+   else
+   {
+      pszMenuCommand = g_MenuCommands.Lookup(id);
+      if (!pszMenuCommand)
+         return;
+   }
+   CommandExecute((char *)pszMenuCommand);
 }
 
 ///////////////////////////////////////////////////////////////////////////////

@@ -34,6 +34,7 @@ static const char pszKbsEventTag[]      = "kbs_event";
 static const char pszKeyFlagsTag[]      = "key flags";
 static const char pszKeyCookedTag[]     = "cooked key";
 static const char pszMouseCoordTag[]    = "mouse coord";
+static const char pszMouseCoordFltTag[] = "mouse coord flt";
 static const char pszErrTypeTag[]       = "errtype";
 static const char pszBoolTag[]          = "bool";
 static const char pszShortTag[]         = "short";
@@ -42,7 +43,7 @@ static const char pszMouseNextTag[]     = "lgMouseNextEvent";
 
 ///////////////////////////////////////////////////////////////////////////////
 
-uchar kb_state(uchar code)
+__declspec(noinline) uchar kb_state(uchar code)
 {
    uchar returnState = _kb_state(code);
 
@@ -158,6 +159,17 @@ errtype mouse_get_xy(short* x, short* y)
 }
 
 ///////////////////////////////////////
+
+errtype mouse_get_xy_f(float* x, float* y)
+{
+   errtype returnErr = _mouse_get_xy_f(x, y);
+
+   RecStreamAddOrExtract(g_pInputRecorder, x, sizeof(float), pszMouseCoordFltTag);
+   RecStreamAddOrExtract(g_pInputRecorder, y, sizeof(float), pszMouseCoordFltTag);
+   RecStreamAddOrExtract(g_pInputRecorder, &returnErr, sizeof(returnErr), pszErrTypeTag);
+
+   return returnErr;
+}
 
 errtype mouse_look_next(lgMouseEvent* result)
 {

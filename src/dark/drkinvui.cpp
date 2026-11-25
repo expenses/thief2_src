@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkinvui.cpp,v 1.78 2000/03/19 16:09:37 patmac Exp $
 
 #include <lg.h>
@@ -62,7 +61,7 @@
 #include <aiaware.h>
 #include <aiprcore.h>
 #include <weapcb.h>
-#include <quest.h>
+#include <questapi.h>
 
 // Hacks
 #include <esnd.h>
@@ -97,6 +96,8 @@
 #include <drkstats.h>
 
 #include <config.h>
+#include <drkovrly.h>
+#include <hw2dapi.h>
 
 #include <dbmem.h>
 
@@ -236,6 +237,28 @@ static BOOL gAutoFrob = FALSE;
 // USE ITEM
 //
 
+extern IBoolProperty *g_pBlockFrobProp;
+extern BOOL PickObjVisible(ObjID obj);
+extern IBoolProperty *RefProp;
+
+BOOL BlockFrobRaycastFilter(ObjID obj, const cPhysModel *pModel, void *pData)
+{
+   BOOL bBlock;
+   return g_pBlockFrobProp->Get(obj, &bBlock) && bBlock;
+}
+
+BOOL FrobIsBlocked(ObjID obj)
+{
+   if (obj)
+   {
+      BOOL bHasRefs = TRUE;
+      RefProp->Get(obj, &bHasRefs);
+      if (bHasRefs && !PickObjVisible(obj))
+         return TRUE;
+   }
+   return FALSE;
+}
+
 static void use_item_command(BOOL finish)
 {
    tSimTime now = GetSimTime();
@@ -249,7 +272,7 @@ static void use_item_command(BOOL finish)
    ObjID inv = pInventory->Selection(kCurrentItem);
 
    // special case, no world frobs if we have junk
-   if (pInventory->WieldingJunk())
+   if (pInventory->WieldingJunk() || (world != OBJ_NULL && FrobIsBlocked(world)))
       world = OBJ_NULL;
 
    // special case: item has timed out
@@ -422,7 +445,15 @@ void cycle_weapon_command(int dir)
 
    // if there's no item frob going on, wield the weapon
    if (gItemStartTime == NO_START_TIME)
+   {
+      if (weapon != OBJ_NULL)
+      {
+         Camera *cam = PlayerCamera();
+         if (CameraIsRemote(cam))
+            CameraAttach(cam,PlayerObject());
+      }
       pInventory->Wield(kCurrentWeapon);
+   }
 }
 
 void next_weapon_command( int count )
@@ -555,7 +586,7 @@ static void select_command(char* arg)
 {
    // blast trailing whitespace
    char* s = arg + strlen(arg) - 1;
-   for (; s >= arg && isspace(*s); s--)
+   for (; s >= arg && isspace((uchar)*s); s--)
       *s = '\0';
 
    AutoAppIPtr_(ObjectSystem,pObjSys);
@@ -1222,11 +1253,22 @@ void AnnotateObject(ObjID obj, int wid, int hgt)
 // Actually render the transparent item and weapon selections
 //
 
+enum eHideUIElements
+{
+   kHideUILightGem  = 1 << 0,
+   kHideUIHealthBar = 1 << 1,
+   kHideUIAirBar    = 1 << 2,
+   kHideUIWeapon    = 1 << 3,
+   kHideUIItem      = 1 << 4,
+   kHideUIScriptHUD      = 1 << 16,
+   kHideUIScriptTOverlay = 1 << 17,
+};
+
+static int gHideUIElements;
+
 static void render_selection_display(ulong time)
 {
-   int i;
-
-   for (i = 0; i < kNumItemSels; i++)
+   for (int i = 0; i < kNumItemSels; i++)
    {
       sRendState& state = gRendState[i];
 
@@ -1247,14 +1289,14 @@ static void render_selection_display(ulong time)
       AutoAppIPtr_(ObjectSystem,pObjSys);
       AutoAppIPtr_(TraitManager,pTraitMan);
 
-#ifdef PLAYTEST
-      ObjID compass1_arch = pObjSys->GetObjectNamed("Compass");
-      BOOL compass1=pTraitMan->ObjHasDonor(state.obj,compass1_arch);
-#else
-      #define compass1 FALSE
-#endif
       ObjID compass2_arch = pObjSys->GetObjectNamed("Compass2");
-      BOOL compass2=pTraitMan->ObjHasDonor(state.obj,compass2_arch);
+      BOOL compass2=compass2_arch != OBJ_NULL && pTraitMan->ObjHasDonor(state.obj,compass2_arch);
+      BOOL compass1=FALSE;
+      if (!compass2)
+      {
+         ObjID compass1_arch = pObjSys->GetObjectNamed("Compass");
+         compass1=compass1_arch != OBJ_NULL && pTraitMan->ObjHasDonor(state.obj,compass1_arch);
+      }
 
       if (is_expired(i))
          continue;
@@ -1275,6 +1317,13 @@ static void render_selection_display(ulong time)
 
       state.last_msec = time;
 
+      if (gHideUIElements & (kHideUIWeapon << i))
+      {
+         if (compass1 || compass2)
+            gSelExpired[i] = NO_EXPIRATION;
+         continue;
+      }
+
       // compute canvas, perhaps this should be a GUISetup?
       const Rect& draw = state.last;
       Rect screen = { 0, 0, grd_canvas->bm.w, grd_canvas->bm.h } ;
@@ -1285,7 +1334,17 @@ static void render_selection_display(ulong time)
       if (!RECT_ENCLOSES(&screen,&draw))
          continue;
 
-      grs_canvas* pcanv = gr_alloc_canvas(grd_canvas->bm.type,RectWidth(&draw),RectHeight(&draw));
+      grs_canvas subcanv;
+      grs_canvas* pcanv;
+      BOOL allocated = TRUE;
+      if (g_pHW2D && (grd_canvas->bm.flags & BMF_RELOCATABLE))
+      {
+         gr_init_sub_canvas(grd_canvas,&subcanv,draw.ul.x,draw.ul.y,RectWidth(&draw),RectHeight(&draw));
+         pcanv = &subcanv;
+         allocated = FALSE;
+      }
+      else
+         pcanv = gr_alloc_canvas(grd_canvas->bm.type,RectWidth(&draw),RectHeight(&draw));
       // @TODO: fix clipping (?) bug so that we can go to a sub-canvas
       // of grd_canvas rather than an off-screen canvas
       // What we really want is to render using hardware. To do this,
@@ -1305,7 +1364,6 @@ static void render_selection_display(ulong time)
       else
          state.render = invRendBuildState(state.flags, state.obj, &draw, NULL);
 
-#ifdef PLAYTEST
       if (compass1)
       {
          sInvRendView view;
@@ -1321,7 +1379,6 @@ static void render_selection_display(ulong time)
          ObjSetJointPos(state.obj,new_parms);
          gSelExpired[i] = NO_EXPIRATION;
       }
-#endif
 
       if (compass2)
       {
@@ -1355,10 +1412,15 @@ static void render_selection_display(ulong time)
       AnnotateObject(state.obj,RectWidth(&draw),RectHeight(&draw));
       gr_pop_canvas();
 
-      pcanv->bm.flags |= BMF_TRANS;
-      gr_set_cliprect(0,0,grd_canvas->bm.w,grd_canvas->bm.h);
-      gr_bitmap(&pcanv->bm,draw.ul.x,draw.ul.y);
-      gr_free_canvas(pcanv);
+      if (allocated)
+      {
+         pcanv->bm.flags |= BMF_TRANS;
+         gr_set_cliprect(0,0,grd_canvas->bm.w,grd_canvas->bm.h);
+         gr_bitmap(&pcanv->bm,draw.ul.x,draw.ul.y);
+         gr_free_canvas(pcanv);
+      }
+      else
+         gr_close_canvas(&subcanv);
    }
 }
 
@@ -1380,6 +1442,11 @@ static void setup_selection_display(ulong time, short bottom_margin)
    // compute dimensions
    int w = (grd_canvas->bm.w * gObjW)/100;
    int h = (grd_canvas->bm.h * gObjH)/100;
+
+   if (grd_canvas->bm.w > grd_canvas->bm.h)
+      w = ((grd_canvas->bm.h * 4)/3 * gObjW)/100;
+   else if (grd_canvas->bm.h > grd_canvas->bm.w)
+      h = ((grd_canvas->bm.w * 3)/4 * gObjH)/100;
 
    for (i = 0; i < kNumItemSels; i++)
    {
@@ -1537,7 +1604,7 @@ public:
    {
       invRendState *rend;
       Rect r = {0, 0, grd_canvas->bm.w, grd_canvas->bm.h};
-      rend = invRendBuildStateFromType(nBaseFlags,&RenderType,&r,NULL);
+      rend = invRendBuildStateFromType(nBaseFlags | INVREND_NOMIPMAP,&RenderType,&r,NULL);
 
       sInvRendView view;
       invRendGetView(rend,&view);
@@ -1567,6 +1634,8 @@ public:
       config_get_int("hpbar_ang",&ang);
       zoom = 100;
       config_get_int("hpbar_zoom",&zoom);
+      brightness = 1.0;
+      config_get_float("hpbar_brightness",&brightness);
    }
 
    void Stop()
@@ -1588,6 +1657,7 @@ protected:
    sInvRenderType RenderType;
    int ang;
    int zoom;
+   float brightness;
    BOOL bDidStart;
 
    BOOL MakeDrawCanvas()   { return FALSE; }
@@ -1636,7 +1706,8 @@ protected:
          UseMe.ul.x = mScreenRect.ul.x+rw*i/n;
          UseMe.lr.x = UseMe.ul.x+w;
 
-         view.lighting = 0.50 + 0.50*(i+1)/val;
+         float lighting = 0.50 + 0.50*(i+1)/val;
+         view.lighting = lighting * brightness;
          invRendSetView(rends[i],&view);
          invRendSetRect(rends[i],&UseMe);
          invRendUpdateState(rends[i], 0, OBJ_NULL, NULL, NULL);
@@ -1770,7 +1841,8 @@ static void render_stat_bars(ulong time, int top_margin, int bot_margin)
    Rect r= { hp_x[0]*w/kExtentX, top_margin, hp_x[1]*w/kExtentX, bot_margin };
 
    hpbar.SetScreenRect(r);
-   hpbar.Update(time);
+   if (!(gHideUIElements & kHideUIHealthBar))
+      hpbar.Update(time);
 
    // Air
 
@@ -1786,7 +1858,8 @@ static void render_stat_bars(ulong time, int top_margin, int bot_margin)
       r.lr.x = air_x[1]*w/kExtentX;
 
       airbar.SetScreenRect(r);
-      airbar.Update(time);
+      if (!(gHideUIElements & kHideUIAirBar))
+         airbar.Update(time);
    }
 }
 
@@ -1835,6 +1908,9 @@ static float gStatusMargin = 1.0/480; // %of screen
 
 void InvUIInit(void)
 {
+   if (config_is_defined("hide_maxed_hpbar"))
+      hpbar.flags |= SB::kHideAtMax;
+
    pInventory = AppGetObj(IInventory);
    pContainSys = AppGetObj(IContainSys);
    COMMANDS(commands,HK_ALL);
@@ -1925,6 +2001,8 @@ void InvUIEnterMode(BOOL resuming)
    config_get_float("inv_status_margin",&gStatusMargin);
 
    config_get_int("inv_enabled",&enable_inv);
+
+   DarkOverlayOnUIEnterMode();
 }
 
 void InvUIRefresh(void)
@@ -1954,6 +2032,7 @@ void InvUIAbortAllFrobs(void)
 
 void InvUIExitMode(BOOL suspending)
 {
+   DarkOverlayRemoveTOverlays();
    InvUIRefresh();
    hpbar.Stop();
    airbar.Stop();
@@ -1969,6 +2048,9 @@ void InvUIRender(ulong msec)
 {
    if (enable_inv)
    {
+      AutoAppIPtr(QuestData);
+      gHideUIElements = pQuestData->Get("HIDE_UI_ELEMENTS");
+
       ScrnLockDrawCanvas();
 
       // @TODO: compute top and bottom margins for real
@@ -1981,7 +2063,15 @@ void InvUIRender(ulong msec)
       Rect vis_r = { 0, top, 0, bot};
       vis_r.ul.x = hp_x[1]*grd_canvas->bm.w/kExtentX;
       vis_r.lr.x = air_x[0]*grd_canvas->bm.w/kExtentX;
-      VisMeterUpdate(msec,&vis_r);
+      if (grd_mode_info[grd_mode].flags & GRM_IS_WIDE)
+      {
+         int mid = (vis_r.ul.x + vis_r.lr.x)/2;
+         int w43 = (grd_canvas->bm.h*4)/3;
+         int half = ((air_x[0]*w43)/kExtentX - (hp_x[1]*w43)/kExtentX)/2;
+         vis_r.ul.x = mid - half;
+         vis_r.lr.x = mid + half;
+      }
+      VisMeterUpdate(msec,&vis_r,gHideUIElements & kHideUILightGem);
 
       setup_selection_display(msec,top);
 
@@ -2000,7 +2090,11 @@ void InvUIRender(ulong msec)
       }
 
       render_selection_display(msec);
+      if (!(gHideUIElements & kHideUIScriptHUD))
+         DarkOverlayDrawHUD();
       ScrnUnlockDrawCanvas();
+      if (!(gHideUIElements & kHideUIScriptTOverlay))
+         DarkOverlayDrawTOverlay();
    }
 
    // Move the player's current item to his location.

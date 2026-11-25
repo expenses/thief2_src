@@ -27,6 +27,7 @@ extern "C" {
    ((gdubm_expose_func *)(gdd_canvas_table[GDC_UBITMAP_EXPOSE]))
 
 extern int gd_bitmap(grs_bitmap *bm, int x, int y);
+extern int gd_rgba_bitmap(grs_bitmap *bm, int x, int y);
 extern int gd_bitmap_opt(grs_bitmap *bm, int x, int y, gdubm_func *ubm_func);
 
 extern void gd_get_bitmap(grs_bitmap *bm, int x, int y);

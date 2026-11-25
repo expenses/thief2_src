@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/object/linkarry.cpp,v 1.7 1998/10/03 20:52:27 mahk Exp $
 #include <linktype.h>
 #include <relation.h>
@@ -112,6 +111,8 @@ void LinkArray::Remove(LinkID link)
 
    int part = LINKID_PARTITION(link); 
    uint idx = LINKID_IDX(link);
+   if (LINK_IN_USE(links[part][idx]) == OBJ_NULL)
+      return;
    LINK_NEXT_FREE(links[part][idx]) = FreeHead[part];
    LINK_IN_USE(links[part][idx]) = OBJ_NULL;
    FreeHead[part] = idx;

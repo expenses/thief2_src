@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $ Header: $
 
 /* ----- /-/-/-/-/-/-/-/-/ <<< (((((( /\ )))))) >>> \-\-\-\-\-\-\-\-\ ----- *\
@@ -16,6 +15,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <windows.h>
+#include <ddraw.h>
+#include <d3d.h>
 #include <lg.h>
 #include <2d.h>
 #include <r3d.h>
@@ -25,6 +27,11 @@
 
 #include <fxspans.h>
 #include <fxspan.h>
+#include <fxdisk.h>
+#include <lgd3d.h>
+#include <d6states.h>
+#include <d6prim.h>
+#include <d8prim.h>
 #include <memall.h>
 #include <dbmem.h>   // must be last header! 
 
@@ -34,6 +41,15 @@
 static sFXSpan span_list[kUnclippedDiskMaxSpans];
 static sFXSpanSet disk_set = { &span_list[0], 0, 0, 0, 0 };
 static sFXSpanSnarf disk_snarf = { 0, 0, 0, 0, 0 };
+DWORD g_dwDiskVertexColor = 0xffffffff;
+
+struct IDirect3DDevice9;
+extern IDirect3DDevice9 *g_lpD3D9Device;
+extern int g_nD8ActiveEffect;
+extern "C" BOOL g_lgd3d;
+extern "C" BOOL UseD3DDisplay(void);
+
+#define FIX_TO_FLOAT (1.0f / 65536.0f)
 
 
 /* ----- /-/-/-/-/-/-/-/-/ <<< (((((( /\ )))))) >>> \-\-\-\-\-\-\-\-\ ----- *\
@@ -175,7 +191,7 @@ void FXDiskDrawHeatDisks(fix first_x, fix first_y, fix first_radius,
 \* ----- \-\-\-\-\-\-\-\-\ <<< (((((( \/ )))))) >>> /-/-/-/-/-/-/-/-/ ----- */
 void FXDiskDrawHeatDisksUnclipped(fix first_x, fix first_y, fix first_radius, 
                                   fix last_x, fix last_y, fix last_radius,
-                                  int num_disks)
+                                  int num_disks, float first_z, float last_z)
 {
    int i;
    fix x_source, y_source, x_destination, y_destination;
@@ -190,6 +206,98 @@ void FXDiskDrawHeatDisksUnclipped(fix first_x, fix first_y, fix first_radius,
    fix x_in_square = fix_make(0, 0);
    fix y_in_square = fix_make(0, 0);
    fix radius = first_radius;
+
+   if (g_lgd3d && UseD3DDisplay()) {
+      int z_compare = pcFrame ? pcStates->IsZCompareOn() : -1;
+      _MTVERTEX v[4];
+      float width = (float)grd_canvas->bm.w;
+      float height = (float)grd_canvas->bm.h;
+      float inv_width = 1.0f / width;
+      float inv_height = 1.0f / height;
+      float z = first_z;
+      float delta_z = (last_z - first_z) / num_disks;
+      float z_2d = 1.0f;
+      float u_min = 0.0f;
+      float u_max = 1.0f;
+      float v_min = 0.0f;
+      float v_max = 1.0f;
+      float w_2d = 1.0f;
+      fix diameter = radius * 2;
+
+      v[0].color = v[1].color = v[2].color = v[3].color = g_dwDiskVertexColor;
+      v[0].specular = v[1].specular = v[2].specular = v[3].specular = 0;
+
+      for (i = 0; i < num_disks; ++i) {
+         float size, x0, y0, x1, y1;
+
+         x_in_canvas += delta_x_in_canvas;
+         y_in_canvas += delta_y_in_canvas;
+
+         if (z_compare) {
+            lgd3d_set_z(z);
+            z_2d = (float)::z2d;
+            w_2d = (float)::w2d;
+         }
+
+         size = (float)diameter * FIX_TO_FLOAT;
+         x0 = (float)(x_in_canvas + x_in_square + delta_x_in_canvas) * FIX_TO_FLOAT;
+         y0 = (float)(y_in_square + y_in_canvas + delta_y_in_canvas) * FIX_TO_FLOAT;
+
+         x1 = x0 + size;
+         y1 = y0 + size;
+         v[0].sx = x0;        v[0].sy = y0;
+         v[0].sz = z_2d;      v[0].rhw = w_2d;
+         v[0].tu = u_min;     v[0].tv = v_min;
+         v[1].sx = x1;        v[1].sy = y0;
+         v[1].sz = z_2d;      v[1].rhw = w_2d;
+         v[1].tu = u_max;     v[1].tv = v_min;
+         v[2].sx = x1;        v[2].sy = y1;
+         v[2].sz = z_2d;      v[2].rhw = w_2d;
+         v[2].tu = u_max;     v[2].tv = v_max;
+         v[3].sx = x0;        v[3].sy = y1;
+         v[3].sz = z_2d;      v[3].rhw = w_2d;
+         v[3].tu = u_min;     v[3].tv = v_max;
+
+         if (v[0].sx < 0.0f) {
+            if (v[1].sx <= 0.0f)
+               continue;
+            v[0].tu = v[3].tu = (-v[0].sx / size) * (u_max - u_min) + u_min;
+            v[0].sx = v[3].sx = 0.0f;
+         }
+         if (v[1].sx > width) {
+            if (width <= v[0].sx)
+               continue;
+            v[1].tu = v[2].tu = ((width - v[0].sx) / size) * (u_max - u_min) + u_min;
+            v[1].sx = v[2].sx = width;
+         }
+         if (v[0].sy < 0.0f) {
+            if (v[2].sy <= 0.0f)
+               continue;
+            v[0].tv = v[1].tv = (-v[0].sy / size) * (v_max - v_min) + v_min;
+            v[0].sy = v[1].sy = 0.0f;
+         }
+         if (v[2].sy > height) {
+            if (height <= v[0].sy)
+               continue;
+            v[2].tv = v[3].tv = ((height - v[0].sy) / size) * (v_max - v_min) + v_min;
+            v[2].sy = v[3].sy = height;
+         }
+
+         v[0].tu2 = v[0].sx * inv_width; v[0].tv2 = v[0].sy * inv_height;
+         v[1].tu2 = v[1].sx * inv_width; v[1].tv2 = v[1].sy * inv_height;
+         v[2].tu2 = v[2].sx * inv_width; v[2].tv2 = v[2].sy * inv_height;
+         v[3].tu2 = v[3].sx * inv_width; v[3].tv2 = v[3].sy * inv_height;
+
+         if (g_lpD3D9Device && pcRenderBuffer && g_nD8ActiveEffect)
+            ((cD8Primitives *)pcRenderBuffer)->DrawMTVertices(4, v);
+
+         z += delta_z;
+         x_in_square -= delta_radius;
+         y_in_square -= delta_radius;
+         diameter += delta_radius * 2;
+      }
+      return;
+   }
 
    for (i = 0; i < num_disks; ++i) {
 
@@ -310,7 +418,9 @@ void FXDiskDrawHeatDisksInWorld(mxs_vector *center_1,
                                    screen_points[1].grp.sx, 
                                    screen_points[1].grp.sy, 
                                    fix_last_radius, 
-                                   num_disks);
+                                   num_disks,
+                                   screen_points[0].p.z,
+                                   screen_points[0].p.z);
    else
       FXDiskDrawHeatDisksUnclipped(screen_points[0].grp.sx, 
                                    screen_points[0].grp.sy, 
@@ -318,7 +428,9 @@ void FXDiskDrawHeatDisksInWorld(mxs_vector *center_1,
                                    screen_points[1].grp.sx, 
                                    screen_points[1].grp.sy, 
                                    fix_last_radius, 
-                                   num_disks);
+                                   num_disks,
+                                   screen_points[0].p.z,
+                                   screen_points[0].p.z);
 
 finished:
    r3_end_block();

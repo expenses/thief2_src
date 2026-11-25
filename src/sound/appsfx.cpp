@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sound/appsfx.cpp,v 1.127 2000/03/24 22:57:27 adurant Exp $
 // remedial sound system for DromEd/Dark/AIR/So on
 
@@ -106,11 +105,24 @@ typedef struct {
    ulong  play_time; // when did we first get sample
    char* pStreamBuffer;  // Buffer used when streaming.  NULL if not streamed.
    mxs_real blocking_factor;  // current blocking factor
+   int    reverb_state;
+   int    subtitle;
+   int    subtitle_id;
 } _sfx;              // maybe name should be for all, extension generates type
+
+#define SFXFLG_KILLED      (1<<24) // stopped by SFX_Kill_Hnd
 
 
 int                  sfx_use_channels           = 8; // SFX_CHANNELS;
 static _sfx          fxlist[SFX_MAX_COUNT];
+
+class cSubtitleDisplay;
+extern cSubtitleDisplay *g_pSubDisplay;
+EXTERN BOOL g_bSubtitles;
+EXTERN int SubtitleStart(BOOL b3D, const char *pName, ISndSample *pSample, int dist, int *pId);
+EXTERN void __stdcall SubtitleStop(int id);
+EXTERN void __stdcall SubtitleSetVolume(int id, int vol);
+EXTERN int SubVolumeLevel(int dist);
 static ISndMixer*    pSndMixer                  = NULL;
 static sfx_parm      def_parms                  = {0,0,0,0,0,-1,0,0,0,-1,NULL,NULL};
 static float         attenuation_factor         = 55;
@@ -122,6 +134,18 @@ static BOOL          sfxCheckChannels           = TRUE;
 static int           sgLastVolumeSetting        = 0; // So we can restore volume between close and init.
 static int           sgLastRoomType;
 static float         sgSourceReverbMix          = 0.6;
+enum eSfxReverbState
+{
+   kSfxReverbSubmerged = 1,
+   kSfxReverbTracked   = 2,
+};
+
+float                g_fSubmergedMinBlocking    = SUBMERGED_NO_MIN_BLOCKING;
+float                g_fSubmergedDistScale      = 1.0;
+static float         sgSubmergedReverbMix       = -1.0;
+static BOOL          sgUseSubmergedReverbMix    = FALSE;
+static uint          sgForceUnderwaterReverb    = 0;
+static int           sgPlayerMediaState         = kMS_Invalid;
 static float         sgGainScale                = 1.0;
 static int           sgMixerTimeout             = -1;
 static BOOL          rev_stereo                 = FALSE;
@@ -318,6 +342,7 @@ void SFX_Store_Config()
    config_set_int       ("sfx_vol_2d",          sgVol2D);
    config_set_int       ("sfx_vol_3d",          sgVol3D);
    config_set_int       ("sfx_vol_music",       sgVolMusic);
+   config_set_int       ("reverse_stereo",      rev_stereo);
 }
 
 BOOL SFXInit(void)
@@ -345,7 +370,7 @@ BOOL SFXInit(void)
    if (config_is_defined("no_sound") || (g_SFX_Device == SFXDEVICE_NoSound))
       return TRUE;
 
-   if (config_is_defined("reverse_stereo"))
+   if (config_is_nonzero("reverse_stereo"))
       rev_stereo = TRUE;
 
    for (int i = 0; i < SFX_MAX_COUNT; i++) {
@@ -384,6 +409,61 @@ BOOL SFXInit(void)
 #ifndef SHIP
    config_get_int("sfx_channels_override",&sfx_use_channels);
 #endif
+   SoundInitTypeCaps();
+
+   g_fSubmergedMinBlocking = SUBMERGED_NO_MIN_BLOCKING;
+   g_fSubmergedDistScale = 1.0;
+   sgSubmergedReverbMix = -1.0;
+   sgUseSubmergedReverbMix = FALSE;
+   sgPlayerMediaState = kMS_Invalid;
+   {
+      float occlusion[3];
+      int cnt = 3;
+      if (config_get_value("submerged_sound_occlusion", CONFIG_FLOAT_TYPE, (config_valptr)occlusion, &cnt) && cnt > 0)
+      {
+         g_fSubmergedMinBlocking = occlusion[0];
+         if (g_fSubmergedMinBlocking > 1.0)
+            g_fSubmergedMinBlocking = 1.0;
+         if (cnt > 1)
+         {
+            g_fSubmergedDistScale = occlusion[1];
+            if (g_fSubmergedDistScale < 0.0)
+               g_fSubmergedDistScale = 0.0;
+            else if (g_fSubmergedDistScale > 1.0)
+               g_fSubmergedDistScale = 1.0;
+            if (cnt > 2)
+            {
+               sgSubmergedReverbMix = occlusion[2];
+               if (sgSubmergedReverbMix < sgSourceReverbMix || sgSubmergedReverbMix == 0.0)
+               {
+                  sgSubmergedReverbMix = -1.0;
+                  sgUseSubmergedReverbMix = FALSE;
+               }
+               else if (sgSubmergedReverbMix <= 1.0)
+               {
+                  if (sgSubmergedReverbMix <= 0.0)
+                     sgUseSubmergedReverbMix = FALSE;
+                  else
+                     sgUseSubmergedReverbMix = TRUE;
+               }
+               else
+               {
+                  sgUseSubmergedReverbMix = TRUE;
+                  sgSubmergedReverbMix = 1.0;
+               }
+            }
+         }
+      }
+   }
+
+   sgForceUnderwaterReverb = config_is_defined("force_underwater_reverb");
+   if (sgForceUnderwaterReverb)
+   {
+      if (!config_get_int("force_underwater_reverb", (int *)&sgForceUnderwaterReverb) || sgForceUnderwaterReverb > kREVERB_Psychotic)
+         sgForceUnderwaterReverb = kREVERB_UnderWater + 1;
+      else
+         sgForceUnderwaterReverb++;
+   }
 
    //
    // Set up pSoundPath to point to the sound files
@@ -400,6 +480,8 @@ BOOL SFXInit(void)
    config_get_raw( "snd3d", methodName, sizeof(methodName) );
    if ( ! strcmpi(methodName, "a3d") )
       g_SFX_Device = SFXDEVICE_A3D;
+   else if ( ! strcmpi(methodName, "openal") )
+      g_SFX_Device = SFXDEVICE_OPENAL;
 
 #ifdef USE_QSOUND
    else if ( ! strcmpi(methodName, "qmixer") )
@@ -432,6 +514,15 @@ BOOL SFXInit(void)
          // AMSD 3/24/00
          //sgVol2D += sgVol2DHW;
          //sgVol3D += sgVol3DHW;
+         use2DHWmod = TRUE;
+         use3DHWmod = TRUE;
+         break;
+      }
+
+      case SFXDEVICE_OPENAL:
+      {
+         sfx3DMethod = kSnd3DMethodHardware;
+         createOk = SndCreateALMixer(&pSndMixer,NULL);
          use2DHWmod = TRUE;
          use3DHWmod = TRUE;
          break;
@@ -653,6 +744,9 @@ void _sfx_basic_setup(int which, _sfx *newfx, int type, sfx_parm *parm, char *sf
    if (sound_always_delay)
       newfx->flags |= SFXFLG_DELAY;
 #endif
+   newfx->reverb_state = 0;
+   newfx->subtitle = 0;
+   newfx->subtitle_id = 0;
 }
 
 static void _sfx_cleanup_fx(_sfx *fx, BOOL make_callback)
@@ -677,6 +771,14 @@ static void _sfx_cleanup_fx(_sfx *fx, BOOL make_callback)
       fx->pRes->Release();
       fx->pRes = NULL;
    }
+
+   if (fx->subtitle)
+   {
+      if ((in_kill || (fx->flags & SFXFLG_KILLED)) && g_pSubDisplay)
+         SubtitleStop(fx->subtitle);
+      fx->subtitle = 0;
+   }
+   fx->subtitle_id = 0;
 
    fx->type=SFX_NONE;
    fx->pSnd=NULL;
@@ -891,7 +993,19 @@ static bool _sfx_start_play(_sfx *fx, BOOL after_delay)
 
                   // Set reverb mix.
                   if ( pSndMixer->Have3DReverb() )
-                     fx->pSnd->Set3DReverbMix(sgSourceReverbMix);
+                  {
+                     float mix = sgSourceReverbMix;
+                     if (sgUseSubmergedReverbMix)
+                     {
+                        fx->reverb_state = kSfxReverbTracked;
+                        if (sgPlayerMediaState == kMS_Liquid_Submerged)
+                        {
+                           mix = sgSubmergedReverbMix;
+                           fx->reverb_state = kSfxReverbTracked | kSfxReverbSubmerged;
+                        }
+                     }
+                     fx->pSnd->Set3DReverbMix(mix);
+                  }
                }
                else
                {  // dont set method hardware, cause the driver just uses HW anyway
@@ -917,6 +1031,8 @@ static bool _sfx_start_play(_sfx *fx, BOOL after_delay)
          {
             snd_mprintf(("Play %d: type %d pRes %x (%d) snd %x name %s\n",
                          _sfx_get_hnd_from_ptr(fx),fx->type,fx->pRes,GetRefCount(fx->pRes),fx->pSnd,fx->name));
+            if (g_bSubtitles)
+               fx->subtitle = SubtitleStart(fx->flags & SFXFLG_POS, fx->name, fx->pSnd, fx->distance, &fx->subtitle_id);
             return TRUE;
          }
          else
@@ -1093,7 +1209,7 @@ static BOOL _sfx_update(_sfx *fx, BOOL init, ulong cur_time)
                // calc our heading matrix and the normal from head to sound
                mx_ang2mat(&locframe, &head_ang);
                mx_sub_vec(&delta, &fx->loc, &head_pos);
-               mx_normeq_vec(&delta);
+               mx_normeq_vec_safe(&delta);
 
                // determine how directly facing the sound we are
                headon = mx_dot_vec(&delta, &locframe.vec[1]);
@@ -1142,6 +1258,16 @@ static BOOL _sfx_update(_sfx *fx, BOOL init, ulong cur_time)
       // blocking factor has changed
       fx->blocking_factor = fx->parm.blocking_factor;
       change = TRUE;
+   }
+
+   if (sfx3DMethod == kSnd3DMethodHardware && (fx->reverb_state & kSfxReverbTracked) && pSndMixer->Have3DReverb())
+   {
+      BOOL bSubmerged = sgPlayerMediaState == kMS_Liquid_Submerged;
+      if ((fx->reverb_state & kSfxReverbSubmerged) != bSubmerged)
+      {
+         fx->reverb_state ^= kSfxReverbSubmerged;
+         fx->pSnd->Set3DReverbMix(bSubmerged ? sgSubmergedReverbMix : sgSourceReverbMix);
+      }
    }
 
    if (change||init)
@@ -1236,20 +1362,26 @@ void SFX_Frame(mxs_vector *pos, mxs_angvec *ang)
    if ( IsSimTimePassing() && pSndMixer->Have3DReverb() )   // just use (1) for test
    {
       // for now, assume we are the player
+      if (sgUseSubmergedReverbMix)
+         sgPlayerMediaState = PhysGetObjMediaState(PlayerObject());
+
       cRoom *player_room = g_pRooms->GetObjRoom(PlayerObject());
       int room_type = player_room==NULL?-1:
                        g_pRoomEAX->GetAcoustics(player_room->GetRoomID());
-      if ( room_type == -1 ) {
+      if ( sgForceUnderwaterReverb || room_type == -1 ) {
          if ( PhysGetObjMediaState(PlayerObject()) == kMS_Liquid_Submerged ) {
-            room_type=kREVERB_UnderWater; // blub blub blub
+            if (sgForceUnderwaterReverb)
+               room_type = sgForceUnderwaterReverb - 1;
+            else
+               room_type=kREVERB_UnderWater; // blub blub blub
          }
+         if (room_type==-1)
+            room_type=GetMissionSecretEAXVar();
+         if (room_type==-1)
+            room_type=GetGameSysSecretEAXVar();
+         if (room_type==-1)
+            room_type=kREVERB_Generic; // well, who knows
       }
-      if (room_type==-1)
-         room_type=GetMissionSecretEAXVar();
-      if (room_type==-1)
-         room_type=GetGameSysSecretEAXVar();
-      if (room_type==-1)
-         room_type=kREVERB_Generic; // well, who knows
 
       // Only set reverb when player enters a new room.
       if (room_type!=sgLastRoomType)
@@ -1325,7 +1457,8 @@ static void FinishAsynchOps(void)
    int i, start_time=tm_get_millisec_unrecorded();
    
    AutoAppIPtr(AsyncReadQueue);
-   pAsyncReadQueue->FulfillAll();
+   if (pAsyncReadQueue != NULL)
+      pAsyncReadQueue->FulfillAll();
    
    for (i=0; i<SFX_MAX_COUNT; i++)
       if (fxlist[i].type!=SFX_NONE)
@@ -1408,6 +1541,14 @@ int SFX_GetMusicVolume ()
    return ( SongUtilGetVolume() );
 }
 
+#define LOADING_MIXER_TIMEOUT 200
+
+void SFX_SetLoadingMixerTimeout(BOOL bLoading)
+{
+   if (pSndMixer && sgMixerTimeout != LOADING_MIXER_TIMEOUT)
+      pSndMixer->SetTimeout(bLoading ? LOADING_MIXER_TIMEOUT : sgMixerTimeout);
+}
+
 // if you are need of this, say, to do some group volume stuff
 ISndMixer *SFX_GetMixer(void)
 {
@@ -1439,26 +1580,30 @@ BOOL SFX_StereoReversed()
 
 ///////////////////////////////////////
 
-void SFX_Slam_Dist(int hnd, int distance, BOOL force_update)
+void SFX_Slam_Dist(int hnd, int distance)
 {
    AssertMsg(fxlist[hnd].distance >= 0, "Attempt to distance override on absolute sample");
    fxlist[hnd].distance = distance;
    fxlist[hnd].parm.blocking_factor = 0.0;
 
-   if (force_update && fxlist[hnd].pSnd)
-      _sfx_update(&fxlist[hnd],TRUE,tm_get_millisec_unrecorded());
+   if (fxlist[hnd].subtitle_id && distance >= 0)
+      SubtitleSetVolume(fxlist[hnd].subtitle_id, SubVolumeLevel(distance));
 }
 
 ///////////////////////////////////////
 
-void SFX_Slam_Dist_BF(int hnd, int distance, mxs_real blocking_factor, BOOL force_update)
+void SFX_Slam_Dist_BF(int hnd, int distance, mxs_real blocking_factor, mxs_real eff_distance)
 {
    AssertMsg(fxlist[hnd].distance >= 0, "Attempt to distance override on absolute sample");
    fxlist[hnd].distance = distance;
    fxlist[hnd].parm.blocking_factor = blocking_factor;
 
-   if (force_update && fxlist[hnd].pSnd)
-      _sfx_update(&fxlist[hnd],TRUE,tm_get_millisec_unrecorded());
+   if (fxlist[hnd].subtitle_id)
+   {
+      int dist = (int)(eff_distance + 0.5);
+      if (dist >= 0)
+         SubtitleSetVolume(fxlist[hnd].subtitle_id, SubVolumeLevel(dist));
+   }
 }
 
 ///////////////////////////////////////
@@ -1675,6 +1820,7 @@ int SFX_Play_Vec(int type, sfx_parm *parm, char *sfx_name, mxs_vector *vector)
 // kill off fxlist[hnd]
 void SFX_Kill_Hnd(int hnd)
 {
+   fxlist[hnd].flags |= SFXFLG_KILLED;
    _sfx_free(&fxlist[hnd], TRUE);
 }
 
@@ -1728,9 +1874,8 @@ void SFX_Enable_EAX (void)
          // Set to generic 50%.  This makes the options panel's left/right thing
          // sound cool.
          ReverbSettings revSet;
-         revSet.flags = kREVERB_FlagType | kREVERB_FlagLevel;
-         revSet.type = kREVERB_Generic;
-         revSet.level = 0.5;
+         revSet.flags = kREVERB_FlagType;
+         revSet.type = kREVERB_StoneCorridor;
          pSndMixer->Set3DReverbSettings(&revSet);
       }
    }

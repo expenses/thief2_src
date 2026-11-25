@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/distobj.cpp,v 1.6 2000/02/21 18:49:52 bfarquha Exp $
 
 
@@ -20,6 +19,7 @@
 #include <palrstyp.h>
 #include <palmgr.h>
 
+#include <imgdds.h>
 #include <command.h>
 
 #include <math.h>
@@ -33,6 +33,7 @@
 
 extern "C" BOOL g_lgd3d;
 extern "C" BOOL portal_fog_on;
+extern "C" int g_nMipmapMode;
 
 
 struct goddamn_stupid_r3s_point
@@ -207,7 +208,7 @@ void cDistantArt::Init()
 {
    int i;
    float fLongAng;
-   mxs_vector ZVec=  {0,0,1};
+   mxs_vector ZVec=  {0,0,g_DistantObj.fDistance};
    mxs_vector Temp;
 
    if (!g_DistantObj.bUseDistantArt || !SkyRendererUseEnhanced())
@@ -217,37 +218,58 @@ void cDistantArt::Init()
       return;
 
    IResMan *pResMan = AppGetObj(IResMan);
-   pDistantArtRes1 = IResMan_Bind(pResMan, g_DistantObj.Texture1Name, RESTYPE_IMAGE, NULL, "fam\\skyhw\\", 0);
+   pDistantArtRes1 = IResMan_Bind(pResMan, g_DistantObj.Texture1Name, RESTYPE_IMAGE, NULL, "fam\\skyhw\\", RES_BIND_IMAGE_FLAGS);
    if (!pDistantArtRes1)
       return;
 
    if (g_DistantObj.Texture2Name[0])
-      pDistantArtRes2 = IResMan_Bind(pResMan, g_DistantObj.Texture2Name, RESTYPE_IMAGE, NULL, "fam\\skyhw\\", 0);
+      pDistantArtRes2 = IResMan_Bind(pResMan, g_DistantObj.Texture2Name, RESTYPE_IMAGE, NULL, "fam\\skyhw\\", RES_BIND_IMAGE_FLAGS);
 
-   // Load palette
-   IRes *pPalRes = IResMan_Bind(pResMan, IRes_GetName(pDistantArtRes1), RESTYPE_PALETTE,
-                          NULL, "fam\\skyhw\\", 0);
-   if (pPalRes)
+   BOOL bPalettized = FALSE;
+   IRes *pPalRes;
+   grs_bitmap *pBm = (grs_bitmap *)pDistantArtRes1->Lock();
+   if (pBm)
    {
-      // Okay, we've got the palette -- set it up and dump it
-      nPalIx1 = palmgr_alloc_pal((uchar *)IRes_Lock(pPalRes));
-      pPalRes->Unlock();
-      SafeRelease(pPalRes);
+      if (g_nMipmapMode)
+         pBm->flags |= BMF_MIPMAP;
+      bPalettized = (pBm->type <= BMT_FLAT8);
    }
+   pDistantArtRes1->Unlock();
 
-   if (pDistantArtRes2)
+   if (bPalettized)
    {
-      pPalRes = IResMan_Bind(pResMan, IRes_GetName(pDistantArtRes2), RESTYPE_PALETTE,
-                             NULL, "fam\\skyhw\\", 0);
+      pPalRes = pResMan->Retype(pDistantArtRes1, RESTYPE_PALETTE, 0);
       if (pPalRes)
       {
-         // Okay, we've got the palette -- set it up and dump it
-         nPalIx2 = palmgr_alloc_pal((uchar *)IRes_Lock(pPalRes));
+         nPalIx1 = palmgr_alloc_pal((uchar *)IRes_Lock(pPalRes));
          pPalRes->Unlock();
          SafeRelease(pPalRes);
       }
    }
+   else
+      nPalIx1 = 0;
 
+   if (pDistantArtRes2)
+   {
+      bPalettized = FALSE;
+      pBm = (grs_bitmap *)pDistantArtRes2->Lock();
+      if (pBm)
+         bPalettized = (pBm->type <= BMT_FLAT8);
+      pDistantArtRes2->Unlock();
+
+      if (bPalettized)
+      {
+         pPalRes = pResMan->Retype(pDistantArtRes2, RESTYPE_PALETTE, 0);
+         if (pPalRes)
+         {
+            nPalIx2 = palmgr_alloc_pal((uchar *)IRes_Lock(pPalRes));
+            pPalRes->Unlock();
+            SafeRelease(pPalRes);
+         }
+      }
+      else
+         nPalIx2 = 0;
+   }
 
    nTotalPoints = 2*g_DistantObj.nNumPanels;
 
@@ -513,6 +535,7 @@ void cDistantArt::Render()
    lgd3d_set_zwrite(bRestoreZWrite);
    lgd3d_set_zcompare(bRestoreZCompare);
    lgd3d_set_blend(FALSE);
+   lgd3d_set_alpha(1.0);
    lgd3d_set_texture_wrapping(0, TRUE);
    lgd3d_set_fog_enable(portal_fog_on);
 

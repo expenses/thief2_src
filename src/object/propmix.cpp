@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/object/propmix.cpp,v 1.7 1998/10/05 17:27:15 mahk Exp $
 
 #include <propmix.h>
@@ -81,8 +80,12 @@ STDMETHODIMP_(sDatum) cMixedPropertyStore::Copy(ObjID targ, ObjID src)
    // could copy across stores, so have to do it stupidly
    sDatum dat; 
    if (Get(src,&dat))
+   {
       Set(targ,dat);
-   return dat; 
+      if (Get(targ,&dat))
+         return dat;
+   }
+   return sDatum(); 
 }
 
 STDMETHODIMP cMixedPropertyStore::Reset()

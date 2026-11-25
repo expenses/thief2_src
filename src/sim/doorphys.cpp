@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sim/doorphys.cpp,v 1.53 2000/03/20 09:48:02 adurant Exp $
 // door system
 
@@ -438,16 +437,39 @@ BOOL DoorStartOpening(int o_id)
    pDoorProp = GetDoorProperty(o_id);
 
    if (mx_dist2_vec(&ObjPosGet(o_id)->loc.vec, &pDoorProp->base_open_location) < 0.01)
-   {    
-      pDoorProp->status = kDoorOpening;
-
+   {
       switch (pDoorProp->type)
       {
-         case ROTATING_DOOR:     RotDoorOpenCallback(o_id);  break;
-         case TRANSLATING_DOOR:  TransDoorOpenCallback(o_id);  break;
-      }
+         case ROTATING_DOOR:
+         {
+            mxs_matrix  base_rot, cur_rot;
+            mxs_vector  unit, base_vec, cur_vec;
 
-      return TRUE;
+            mx_ang2mat(&base_rot, &((sRotDoorProp *)pDoorProp)->base_open_facing);
+            mx_ang2mat(&cur_rot, &ObjPosGet(o_id)->fac);
+
+            mx_mk_vec(&unit, 1.0, 0.0, 0.0);
+            mx_mat_mul_vec(&base_vec, &base_rot, &unit);
+            mx_mat_mul_vec(&cur_vec, &cur_rot, &unit);
+            if (mx_dot_vec(&base_vec, &cur_vec) > 0.9994)
+            {
+               mx_mk_vec(&unit, 0.0, 1.0, 0.0);
+               mx_mat_mul_vec(&base_vec, &base_rot, &unit);
+               mx_mat_mul_vec(&cur_vec, &cur_rot, &unit);
+               if (mx_dot_vec(&base_vec, &cur_vec) > 0.9994)
+               {
+                  pDoorProp->status = kDoorOpening;
+                  RotDoorOpenCallback(o_id);
+                  return TRUE;
+               }
+            }
+            break;
+         }
+         case TRANSLATING_DOOR:
+            pDoorProp->status = kDoorOpening;
+            TransDoorOpenCallback(o_id);
+            return TRUE;
+      }
    }
 
    SendDoorMessages(o_id, kDoorOpening, pDoorProp->status);
@@ -530,16 +552,39 @@ BOOL DoorStartClosing(int o_id)
    pDoorProp = GetDoorProperty(o_id);
 
    if (mx_dist2_vec(&ObjPosGet(o_id)->loc.vec, &pDoorProp->base_closed_location) < 0.01)
-   {    
-      pDoorProp->status = kDoorClosing;
-
+   {
       switch (pDoorProp->type)
       {
-         case ROTATING_DOOR:     RotDoorCloseCallback(o_id);  break;
-         case TRANSLATING_DOOR:  TransDoorClosedCallback(o_id);  break;
-      }
+         case ROTATING_DOOR:
+         {
+            mxs_matrix  base_rot, cur_rot;
+            mxs_vector  unit, base_vec, cur_vec;
 
-      return TRUE;
+            mx_ang2mat(&base_rot, &((sRotDoorProp *)pDoorProp)->base_closed_facing);
+            mx_ang2mat(&cur_rot, &ObjPosGet(o_id)->fac);
+
+            mx_mk_vec(&unit, 1.0, 0.0, 0.0);
+            mx_mat_mul_vec(&base_vec, &base_rot, &unit);
+            mx_mat_mul_vec(&cur_vec, &cur_rot, &unit);
+            if (mx_dot_vec(&base_vec, &cur_vec) > 0.9994)
+            {
+               mx_mk_vec(&unit, 0.0, 1.0, 0.0);
+               mx_mat_mul_vec(&base_vec, &base_rot, &unit);
+               mx_mat_mul_vec(&cur_vec, &cur_rot, &unit);
+               if (mx_dot_vec(&base_vec, &cur_vec) > 0.9994)
+               {
+                  pDoorProp->status = kDoorClosing;
+                  RotDoorCloseCallback(o_id);
+                  return TRUE;
+               }
+            }
+            break;
+         }
+         case TRANSLATING_DOOR:
+            pDoorProp->status = kDoorClosing;
+            TransDoorClosedCallback(o_id);
+            return TRUE;
+      }
    }
 
    SendDoorMessages(o_id, kDoorClosing, pDoorProp->status);
@@ -609,6 +654,8 @@ BOOL DoorPhysActivate(int o_id, int what_to_do)
 
    AssertMsg(IsDoor(o_id), "Attempt to activate door of non-door object");
    pDoorProp = GetDoorProperty(o_id);
+   if (pDoorProp == NULL)
+      return FALSE;
 
    pModel = g_PhysModels.GetActive(o_id);
    AssertMsg2(pModel, 
@@ -704,8 +751,10 @@ int GetDoorStatus(int o_id)
 
    AssertMsg1(IsDoor(o_id), "Attempt to get door status of non-door object %d",o_id);
    pDoorProp = GetDoorProperty(o_id);
+   if (pDoorProp != NULL)
+      return pDoorProp->status;
 
-   return pDoorProp->status;
+   return kDoorNoDoor;
 }
 
 // update the door property from the brush
@@ -715,6 +764,8 @@ void UpdateDoorBrush(int o_id)
 
    AssertMsg(IsDoor(o_id), "Attempt to update door property of non-door object");
    pDoorProp = GetDoorProperty(o_id);
+   if (pDoorProp == NULL)
+      return;
 
    switch (pDoorProp->type)
    {
@@ -768,6 +819,8 @@ void UpdateDoorPhysics(int o_id)
    AssertMsg(IsDoor(o_id), "Attempt to update door physics of non-door object");
 
    pDoorProp = GetDoorProperty(o_id);
+   if (pDoorProp == NULL)
+      return;
 
    // find our archetype so we can determine whether we need to init parts 
    AutoAppIPtr_(TraitManager, pTraitMan);
@@ -790,27 +843,24 @@ void UpdateDoorPhysics(int o_id)
    {
       mx_copy_vec(&cog, &pModel->GetCOGOffset());
 
-      if (mx_mag2_vec(&cog) == 0.0)
+      if (mx_mag2_vec(&cog) == 0.0 && pDoorProp->type == ROTATING_DOOR && pModel->GetType(0) == kPMT_OBB)
       {
          mx_copy_vec(&edge_lengths, &((cPhysOBBModel *)pModel)->GetEdgeLengths());
 
-         if (pDoorProp->type == ROTATING_DOOR)
+         switch (pDoorProp->axis)
          {
-            switch (pDoorProp->axis)
+            case 0:
+            case 1:
             {
-               case 0:
-               case 1:
-               {
-                  cog.el[2] = edge_lengths.el[2] / 2;
-                  pModel->SetCOGOffset(cog);
-                  break;
-               }
-               case 2:
-               {
-                  cog.el[0] = edge_lengths.el[0] / 2;
-                  pModel->SetCOGOffset(cog);
-                  break;
-               }
+               cog.el[2] = edge_lengths.el[2] / 2;
+               pModel->SetCOGOffset(cog);
+               break;
+            }
+            case 2:
+            {
+               cog.el[0] = edge_lengths.el[0] / 2;
+               pModel->SetCOGOffset(cog);
+               break;
             }
          }
       }
@@ -1080,6 +1130,7 @@ void UnblockVisibilityForAllOpen()
    ObjID obj;
    sRotDoorProp *pRotDoor;
    sTransDoorProp *pTransDoor;
+
    Location Loc;
 
    g_pRotDoorProperty->IterStart(&iter);
@@ -1120,6 +1171,8 @@ void RemoveDoorBlocking(int o_id)
    Assert_(IsDoor(o_id));
 
    sDoorProp *pDoorProp = GetDoorProperty(o_id);
+   if (pDoorProp == NULL)
+      return;
 
    RemoveDoorSoundBlocking( o_id );
 
@@ -1149,6 +1202,8 @@ void RemoveDoorSoundBlocking(int o_id)
    Assert_(IsDoor(o_id));
 
    sDoorProp *pDoorProp = GetDoorProperty(o_id);
+   if (pDoorProp == NULL)
+      return;
 
    if ((pDoorProp->room1 != pDoorProp->room2) && 
        (pDoorProp->room1 != -1) && (pDoorProp->room2 != -1) &&
@@ -1167,6 +1222,8 @@ void AddDoorBlocking(int o_id)
    Assert_(IsDoor(o_id));
 
    sDoorProp *pDoorProp = GetDoorProperty(o_id);
+   if (pDoorProp == NULL)
+      return;
 
    AddDoorSoundBlocking( o_id );
 
@@ -1203,7 +1260,21 @@ void AddDoorSoundBlocking(int o_id)
       g_pPropSnd->SetBlockingFactor((short)pDoorProp->room1, (short)pDoorProp->room2, pDoorProp->sound_blocking / 100.0);
    }
 }
-   
+
+void AddDoorSoundBlocking(int o_id, mxs_real scale)
+{
+   Assert_(IsDoor(o_id));
+
+   sDoorProp *pDoorProp = GetDoorProperty(o_id);
+
+   if ((pDoorProp->room1 != pDoorProp->room2) && 
+       (pDoorProp->room1 != -1) && (pDoorProp->room2 != -1) &&
+       (g_pRooms->GetNumRooms() > 0))
+   {
+      g_pPropSnd->SetBlockingFactor((short)pDoorProp->room1, (short)pDoorProp->room2, pDoorProp->sound_blocking / 100.0 * scale);
+   }
+}
+
 static ObjID gCurDoorLeanObj = OBJ_NULL;
 
 // See if a door is blocking sound
@@ -1278,7 +1349,16 @@ void CheckDoorLeanSoundBlocking()
 
       if (pDoorProp->status == kDoorClosed) 
       {
-         RemoveDoorSoundBlocking(doorObj);
+         mxs_real *pLeanBlocking;
+         if (pDoorProp->type == ROTATING_DOOR)
+            pLeanBlocking = &((sRotDoorProp *)pDoorProp)->lean_sound_blocking;
+         else
+            pLeanBlocking = &((sTransDoorProp *)pDoorProp)->lean_sound_blocking;
+
+         if (*pLeanBlocking != 0)
+            AddDoorSoundBlocking(doorObj, *pLeanBlocking / 100.0);
+         else
+            RemoveDoorSoundBlocking(doorObj);
          gCurDoorLeanObj = doorObj;
       }
    }

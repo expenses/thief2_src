@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ////////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phmotion.cpp,v 1.5 1998/06/19 14:02:15 CCAROLLO Exp $
 //
@@ -25,6 +24,7 @@
 #include <phmodata.h>
 
 // Must be last header
+#include <config.h>
 #include <dbmem.h>
 
 
@@ -38,14 +38,24 @@ cPlayerMotion::cPlayerMotion()
    m_curOffset.SetSize(PLAYER_SUB_MODELS);
    m_targOffset.SetSize(PLAYER_SUB_MODELS);
 
-   for (int i=0; i<PLAYER_SUB_MODELS; i++)
-   {
-      mx_zero_vec(&m_curOffset[i]);
-      mx_zero_vec(&m_targOffset[i]);
-   }
+   mx_zero_vec(&m_curOffset[0]);
+   mx_zero_vec(&m_targOffset[0]);
+   mx_zero_vec(&m_curOffset[1]);
+   mx_zero_vec(&m_targOffset[1]);
+   mx_zero_vec(&m_curOffset[2]);
+   mx_zero_vec(&m_targOffset[2]);
 
    Activate(kMoNormal);
    SetRest(kMoNormal);
+
+   m_bobFactor = 1.0;
+   if (config_get_float("bob_factor", &m_bobFactor))
+   {
+      if (m_bobFactor < 0.0)
+         m_bobFactor = 0.0;
+      else if (m_bobFactor > 1.0)
+         m_bobFactor = 1.0;
+   }
 }
 
 ////////////////////////////////////////
@@ -78,7 +88,20 @@ void cPlayerMotion::Activate(ePlayerMotion motion)
    m_timeActive = 0.0;
 
    for (i=0; i<PlayerMotionTable[motion].numOffsets; i++)
+   {
       m_targOffset[PlayerMotionTable[motion].offset[i].submod] = PlayerMotionTable[motion].offset[i].vec;
+
+      if ((motion < kMoJumpLand) && (m_bobFactor != 1.0) && (motion != (motion / 3) * 3))
+      {
+         const mxs_vector &rest = PlayerMotionTable[(motion / 3) * 3].offset[i].vec;
+         mxs_vector &targ = m_targOffset[PlayerMotionTable[motion].offset[i].submod];
+
+         float restY = rest.y;
+         targ.y = restY + (targ.y - restY) * m_bobFactor;
+         float restZ = rest.z;
+         targ.z = restZ + (targ.z - restZ) * m_bobFactor;
+      }
+   }
 }
 
 ////////////////////////////////////////

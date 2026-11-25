@@ -12,8 +12,9 @@
 #ifndef __AICBRVAN_H
 #define __AICBRVAN_H
 
-#include <aicbrngd.h>
+#include <aicbrnew.h>
 #include <aicbrmod.h>
+#include <aicbrngd.h>
 
 #pragma once
 #pragma pack(4)
@@ -23,7 +24,7 @@
 class cAIRangedVantage: public cAIRangedMode
 {
 public:
-   cAIRangedVantage(cAIRangedSubcombat* pOwner);
+   cAIRangedVantage(cAINewRangedSubcombat* pOwner);
 
    virtual eAIRangedModeID GetModeID(void) const;
    virtual const char* GetName(void) const;
@@ -34,15 +35,19 @@ public:
    virtual cAIAction* SuggestAction(void); 
 
 private:
+   BOOL SelectVantageLoc(void);
+   float EvaluateLoc(ObjID markerObj, const mxs_vector& pt_loc);
+
    mxs_vector* m_pLoc;
+   sPointBias m_PointBiasList[MAX_POINT_BIASES];
 };
  
 ///////////////////////////////////////////////////////////////////////////////
 
-inline cAIRangedVantage::cAIRangedVantage(cAIRangedSubcombat* pOwner): cAIRangedMode(pOwner) {}
+inline cAIRangedVantage::cAIRangedVantage(cAINewRangedSubcombat* pOwner): cAIRangedMode(pOwner) {}
 
 inline eAIRangedModeID cAIRangedVantage::GetModeID(void) const {return kAIRC_VantageMode;}
-inline const char* GetName(void) const {return "Vantage";}
+inline const char* cAIRangedVantage::GetName(void) const {return "Vantage";}
 
 ///////////////////////////////////////////////////////////////////////////////
 

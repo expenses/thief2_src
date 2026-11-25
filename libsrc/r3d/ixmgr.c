@@ -90,10 +90,10 @@ int r3_alloc_indexed(int start, int n)
    int num_reused = 0;
    int i, max, end;
 
-   if (start < 0)
-      start = r3dix_total;
-   else
+   if (start >= 0)
       start += r3dix_offset;
+   else
+      start = r3dix_total;
    end = start + n;
    if (r3d_glob.cur_stride != stride) {
 #line 133
@@ -104,14 +104,14 @@ int r3_alloc_indexed(int start, int n)
       do {
          r3dix_max += 256;
       } while (end > r3dix_max);
-      if (!r3dix_point_list) {
+      if (r3dix_point_list) {
+         r3dix_point_list = Realloc(r3dix_point_list, r3dix_max * stride);
+         r3dix_info_list = Realloc(r3dix_info_list, r3dix_max * sizeof(r3ixs_info));
+      } else {
          if (r3dix_max < 512)
             r3dix_max = 512;
          r3dix_point_list = Malloc(r3dix_max * stride);
          r3dix_info_list = Malloc(r3dix_max * sizeof(r3ixs_info));
-      } else {
-         r3dix_point_list = Realloc(r3dix_point_list, r3dix_max * stride);
-         r3dix_info_list = Realloc(r3dix_info_list, r3dix_max * sizeof(r3ixs_info));
       }
    }
    if (start > r3dix_total) {
@@ -121,11 +121,12 @@ int r3_alloc_indexed(int start, int n)
       }
       r3dix_total = start;
    }
-   if (end > r3dix_total) {
+   if (end <= r3dix_total)
+      max = end;
+   else {
       max = r3dix_total;
       r3dix_total = end;
-   } else
-      max = end;
+   }
    for (i = start; i < max; i++) {
       if (r3dix_info_list[i].flags & 1) {
          r3dix_info_list[i].index = heap_next++;
@@ -162,11 +163,10 @@ void r3_free_indexed_range(int start, int n)
       r3_reset_index();
 }
 
-int r3_transform_block_indexed(int start, int n, mxs_vector *verts)
+void r3_transform_block_indexed(int start, int n, mxs_vector *verts)
 {
    start = r3_alloc_indexed(start, n);
    r3_transform_block(n, (r3s_point *)(r3dix_point_list + (start + r3dix_offset) * stride), verts);
-   return start;
 }
 
 r3s_point *r3_get_indexed_phandle(int id)
@@ -180,8 +180,8 @@ void r3_set_strided_uvs_indexed(int start, int n, float *uvs, int uv_stride)
    r3s_point *p;
 
    start += r3dix_offset;
-   end = start + n;
    p = (r3s_point *)(r3dix_point_list + start * stride);
+   end = start + n;
    for (i = start; i < end; i++) {
       if (r3dix_info_list[i].flags & 1) {
          r3dix_info_list[i].flags &= ~1;
@@ -200,8 +200,8 @@ void r3_set_strided_is_indexed(int start, int n, float *is, int i_stride)
    r3s_point *p;
 
    start += r3dix_offset;
-   end = start + n;
    p = (r3s_point *)(r3dix_point_list + start * stride);
+   end = start + n;
    for (i = start; i < end; i++) {
       if (r3dix_info_list[i].flags & 1) {
          r3dix_info_list[i].flags &= ~1;
@@ -219,17 +219,17 @@ void r3_set_strided_rgbs_indexed(int start, int n, float *rgbs, int rgb_stride)
    r3s_point *p;
 
    start += r3dix_offset;
-   end = start + n;
    p = (r3s_point *)(r3dix_point_list + start * stride);
-   for (i = start; i < end; i++) {
-      g2s_point *g2p = (g2s_point *)&p->grp;
+   i = start;
+   end = i + n;
+   for (; i < end; i++) {
       if (r3dix_info_list[i].flags & 1) {
          r3dix_info_list[i].flags &= ~1;
          r3dix_info_list[i].index = heap_next++;
       }
-      g2p->r = rgbs[0];
-      g2p->g = rgbs[1];
-      g2p->b = rgbs[2];
+      ((g2s_point *)&p->grp)->r = rgbs[0];
+      ((g2s_point *)&p->grp)->g = rgbs[1];
+      ((g2s_point *)&p->grp)->b = rgbs[2];
       rgbs = (float *)((uchar *)rgbs + rgb_stride);
       p = (r3s_point *)((uchar *)p + stride);
    }
@@ -271,8 +271,8 @@ void r3_set_strided_rgbas_indexed(int start, int n, float *rgbas, int rgba_strid
    r3s_point *p;
 
    start += r3dix_offset;
-   end = start + n;
    p = (r3s_point *)(r3dix_point_list + start * stride);
+   end = start + n;
    for (i = start; i < end; i++) {
       g2s_point *g2p = (g2s_point *)&p->grp;
       if (r3dix_info_list[i].flags & 1) {
@@ -296,9 +296,8 @@ r3ixs_info *r3_get_clipped_info_from_index(int n, r3s_phandle *vpl, int m, r3s_p
    info = (r3ixs_info *)temp_malloc(m * sizeof(r3ixs_info));
    for (i = 0; i < m; i++) {
       int j;
-      r3s_point *p = cvpl[i];
       for (j = 0; j < n; j++)
-         if (p == vpl[j])
+         if (cvpl[i] == vpl[j])
             break;
       if (j == n) {
          info[i].index = heap_next++;

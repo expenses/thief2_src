@@ -148,6 +148,8 @@ static limb g_aDefLimbs[5]= {\
 
 static int g_FootJoints[2]={ LANKLE, RANKLE };
 
+static char g_aJointUsesOrient[20];
+
 const sCreatureDesc sCrHumanoidDesc = \
 {
      kDATYPE_Humanoid, // actor type
@@ -168,6 +170,8 @@ const sCreatureDesc sCrHumanoidDesc = \
      &g_WeaponPhysTable, // weapon physics model offsets
      FALSE,    // is player limb
      TRUE,    // uses head tracking
+     FALSE,    // special physics
+     g_aJointUsesOrient, // per-joint orient flags
 };
 
 // The avatar is much like an ordinary humanoid, but has a more sophisticated
@@ -192,4 +196,6 @@ const sCreatureDesc sCrAvatarDesc = \
      &g_WeaponPhysTable, // weapon physics model offsets
      FALSE,    // is player limb
      TRUE,    // uses head tracking
+     FALSE,    // special physics
+     g_aJointUsesOrient, // per-joint orient flags
 };

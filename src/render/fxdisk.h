@@ -24,6 +24,12 @@ EXTERN void FXDiskDrawHeatDisks(fix first_x, fix first_y, fix first_radius,
                                 fix last_x, fix last_y, fix last_radius,
                                 int num_disks);
 
+EXTERN void FXDiskDrawHeatDisksUnclipped(fix first_x, fix first_y, fix first_radius, 
+                                         fix last_x, fix last_y, fix last_radius,
+                                         int num_disks, float first_z, float last_z);
+
+EXTERN DWORD g_dwDiskVertexColor;
+
 EXTERN void FXDiskDrawHeatDisksInWorld(mxs_vector *center_1, 
                                        mxs_real first_radius, 
                                        mxs_vector *center_2, 

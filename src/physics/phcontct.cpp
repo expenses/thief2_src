@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phcontct.cpp,v 1.45 1999/08/26 12:52:14 dc Exp $
 //
@@ -411,11 +410,26 @@ cFaceContact::cFaceContact(cPhysSphereModel *pModel, mxs_real radius, BOOL endLo
 
 mxs_vector cEdgeContact::GetNormal(const mxs_vector &pt) const
 {
-   mxs_vector v1;
+   mxs_vector v1, v2;
    mxs_vector cross;
    mxs_vector norm;
 
    mx_sub_vec(&v1, (mxs_vector *) &pt, (mxs_vector *) &m_Start);
+   if (mx_dot_vec(&v1, (mxs_vector *) &m_Vector) < 0.0)
+   {
+      mx_sub_vec(&norm, (mxs_vector *) &pt, (mxs_vector *) &m_Start);
+      mx_normeq_vec(&norm);
+      return norm;
+   }
+
+   mx_sub_vec(&v2, (mxs_vector *) &m_End, (mxs_vector *) &pt);
+   if (mx_dot_vec(&v2, (mxs_vector *) &m_Vector) < 0.0)
+   {
+      mx_sub_vec(&norm, (mxs_vector *) &pt, (mxs_vector *) &m_End);
+      mx_normeq_vec(&norm);
+      return norm;
+   }
+
    mx_cross_vec(&cross, (mxs_vector *) &m_Vector, &v1);
    mx_cross_vec(&norm, &cross, (mxs_vector *) &m_Vector);
    mx_normeq_vec(&norm);

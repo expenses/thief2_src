@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sim/roomloop.cpp,v 1.31 1999/12/01 20:10:36 BFarquha Exp $
 
 #include <lg.h>
@@ -175,12 +174,12 @@ static void db_message(DispatchData* msg)
 
          break;
 
+      case kDatabasePostLoad:
+         if (msg->subtype & kFiletypeAll)
+            break;
+
       case kDatabaseDefault:
          PostLoadRooms();
-
-      case kDatabasePostLoad:
-         if ((msg->subtype & kFiletypeAll) == 0)
-            PostLoadRooms();
          break;
 
       case kDatabaseLoad:
@@ -262,10 +261,7 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
          SoundPropagationInit();
          InitAIRoomDatabase();
 
-         AcousticsPropInit();
-         AmbientPropInit();
-         RoomGravPropInit();
-         LoudRoomInit();
+         RoomPropsInit();
          install_obj_message();
          init_sim_message();
          break;
@@ -281,10 +277,7 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
          TermRoomEAX();
          TermRooms();
 
-         AcousticsPropTerm();
-         AmbientPropTerm();
-         RoomGravPropTerm();
-         LoudRoomTerm();
+         RoomPropsTerm();
          break;
 
       case kMsgDatabase:

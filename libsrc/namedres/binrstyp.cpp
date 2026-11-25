@@ -1,6 +1,7 @@
 #include <binrstyp.h>
 #include <resapi.h>
 #include <resbase.h>
+#include <storeapi.h>
 #include <aggmemb.h>
 
 class cBinaryResourceType :
@@ -73,4 +74,126 @@ IRes* STDMETHODCALLTYPE cBinaryResourceType::CreateRes(IStore* pStore, const cha
 IResType* MakeBinaryResourceType()
 {
 	return new cBinaryResourceType();
+}
+
+class cRawTextResourceType :
+	public IResType
+{
+public:
+	DECLARE_UNAGGREGATABLE();
+
+	const char* STDMETHODCALLTYPE GetName();
+	void STDMETHODCALLTYPE EnumerateExts(tResEnumExtsCallback callback, void* pClientData);
+	BOOL STDMETHODCALLTYPE IsLegalExt(const char* pExt);
+	IRes* STDMETHODCALLTYPE CreateRes(
+		IStore* pStore,
+		const char* pName,
+		const char* pExt,
+		IResMemOverride** ppResMem);
+};
+
+IMPLEMENT_UNAGGREGATABLE_SELF_DELETE(cRawTextResourceType, IResType);
+
+const char* STDMETHODCALLTYPE cRawTextResourceType::GetName()
+{
+	return RESTYPE_RAWTEXT;
+}
+
+void STDMETHODCALLTYPE cRawTextResourceType::EnumerateExts(tResEnumExtsCallback callback, void* pClientData)
+{
+	callback(".txt", this, pClientData);
+}
+
+BOOL STDMETHODCALLTYPE cRawTextResourceType::IsLegalExt(const char* pExt)
+{
+	return TRUE;
+}
+
+class cRawTextResource : public cResourceBase<IRes, &IID_IRes>
+{
+public:
+	cRawTextResource(IStore* pStore, const char* pName, IResType* pType)
+		: cResourceBase<IRes, &IID_IRes>(pStore, pName, pType) {}
+
+	void* STDMETHODCALLTYPE LoadData(ulong* pSize, ulong* pTimestamp, IResMemOverride* pResMem);
+};
+
+void* cRawTextResource::LoadData(ulong* pSize, ulong* pTimestamp, IResMemOverride* pResMem)
+{
+	if (!pResMem)
+		return NULL;
+
+	cAutoResThreadLock lock;
+
+	IStoreStream* pStream = OpenStream();
+	if (!pStream)
+		return NULL;
+
+	long nSize = pStream->GetSize();
+	if (pSize)
+		*pSize = nSize;
+	if (pTimestamp)
+		*pTimestamp = pStream->LastModified();
+
+	if (nSize == 0)
+	{
+		pStream->Close();
+		pStream->Release();
+		return NULL;
+	}
+
+	char* pData = (char*)pResMem->ResMalloc(nSize + 1);
+	pStream->Read(nSize, pData);
+	pStream->Close();
+	pStream->Release();
+	pData[nSize] = 0;
+	return pData;
+}
+
+IRes* STDMETHODCALLTYPE cRawTextResourceType::CreateRes(IStore* pStore, const char* pName, const char* pExt, IResMemOverride** ppResMem)
+{
+	return new cRawTextResource(pStore, pName, this);
+}
+
+IResType* MakeRawTextResourceType()
+{
+	return new cRawTextResourceType();
+}
+
+class cSubtitleResourceType : public IResType
+{
+public:
+	DECLARE_UNAGGREGATABLE();
+
+	const char* STDMETHODCALLTYPE GetName();
+	void STDMETHODCALLTYPE EnumerateExts(tResEnumExtsCallback callback, void* pClientData);
+	BOOL STDMETHODCALLTYPE IsLegalExt(const char* pExt);
+	IRes* STDMETHODCALLTYPE CreateRes(IStore* pStore, const char* pName, const char* pExt, IResMemOverride** ppResMem);
+};
+
+IMPLEMENT_UNAGGREGATABLE_SELF_DELETE(cSubtitleResourceType, IResType);
+
+const char* STDMETHODCALLTYPE cSubtitleResourceType::GetName()
+{
+	return RESTYPE_SUBTITLES;
+}
+
+void STDMETHODCALLTYPE cSubtitleResourceType::EnumerateExts(tResEnumExtsCallback callback, void* pClientData)
+{
+	callback(".sub", this, pClientData);
+}
+
+BOOL STDMETHODCALLTYPE cSubtitleResourceType::IsLegalExt(const char* pExt)
+{
+	return _stricmp(".sub", pExt) == 0;
+}
+
+IRes* STDMETHODCALLTYPE cSubtitleResourceType::CreateRes(IStore* pStore, const char* pName, const char* pExt, IResMemOverride** ppResMem)
+{
+	return new cResourceBase<IRes, &IID_IRes>(pStore, pName, this);
+}
+
+IResType* MakeSubtitleResourceType()
+{
+	return new cSubtitleResourceType();
 }

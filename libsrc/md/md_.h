@@ -46,6 +46,7 @@ typedef struct _mds_con {
 } mds_con;
 
 EXTERN mds_con mdd;
+EXTERN mds_amat *mdd_last_amat;
 
 EXTERN ulong       *mdd_index_table;   // index into an array of points
 

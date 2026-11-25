@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aistdmrg.cpp,v 1.15 1999/12/01 16:06:56 BFarquha Exp $
 //
@@ -110,6 +109,7 @@ STDMETHODIMP cAIWallsCliffsMovReg::SuggestRegulations(cAIMoveSuggestions & sugge
 
          pSuggestion->SetWeightedBias(kAIMS_Danger, 50);
          pSuggestion->dirArc.SetByCenterAndSpan(ang, narrowField);
+         pSuggestion->flags |= kAIMSF_FromRegulator;
          pSuggestion->speed  = kAIS_Fast;
 
          m_Suggestions.Append(pSuggestion);
@@ -118,6 +118,7 @@ STDMETHODIMP cAIWallsCliffsMovReg::SuggestRegulations(cAIMoveSuggestions & sugge
 
          pSuggestion->SetWeightedBias(kAIMS_Danger, 20);
          pSuggestion->dirArc.SetByCenterAndSpan(ang, wideField);
+         pSuggestion->flags |= kAIMSF_FromRegulator;
          pSuggestion->speed  = kAIS_Fast;
 
          m_Suggestions.Append(pSuggestion);
@@ -325,6 +326,7 @@ STDMETHODIMP cAILVLMovReg::SuggestRegulations(cAIMoveSuggestions & suggestions)
 
          pSuggestion->SetWeightedBias(kAIMS_Danger, 50);
          pSuggestion->dirArc.SetByCenterAndSpan(ang, narrowField);
+         pSuggestion->flags |= kAIMSF_FromRegulator;
          pSuggestion->speed  = kAIS_Fast;
 
          m_Suggestions.Append(pSuggestion);
@@ -333,6 +335,7 @@ STDMETHODIMP cAILVLMovReg::SuggestRegulations(cAIMoveSuggestions & suggestions)
 
          pSuggestion->SetWeightedBias(kAIMS_Danger, 20);
          pSuggestion->dirArc.SetByCenterAndSpan(ang, wideField);
+         pSuggestion->flags |= kAIMSF_FromRegulator;
          pSuggestion->speed  = kAIS_Fast;
 
          m_Suggestions.Append(pSuggestion);
@@ -449,6 +452,7 @@ STDMETHODIMP cAIObjectsMovReg::SuggestRegulations(cAIMoveSuggestions & suggestio
             pSuggestion->SetWeightedBias(kAIMS_Danger, CalculateObjectBias(distance));
             pSuggestion->dirArc.SetByCenterAndSpan(m_pAIState->AngleTo(objLoc),
                                                    floatang(DEGREES(55)));
+            pSuggestion->flags |= kAIMSF_FromRegulator;
             pSuggestion->speed = kAIS_Normal;
 
             m_Suggestions.Append(pSuggestion);

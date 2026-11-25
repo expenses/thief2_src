@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/portal/ptdrawhw.c,v 1.17 2000/02/19 13:18:43 toml Exp $
 
 #include <math.h>
@@ -22,6 +21,7 @@
 #include <porthw.h>
 #include <portsky.h>
 #include <wrdbrend.h>
+#include <resmtl.h>
 
 #include <profile.h>
 #include <memall.h>
@@ -154,25 +154,59 @@ static void ptlgd3d_calc_uv(int n, r3s_phandle *vlist, scale_info *info)
    }
 }
 
-static void ptlgd3d_recalc_uv_vlist(int n, r3s_phandle *vlist, scale_info *info)
+static void ptlgd3d_calc_uv_coords(int n, r3s_phandle *vlist, LGD3D_tex_coord *uvs, scale_info *info)
 {
    int i;
    for (i=0; i < n; ++i) {
-      vlist[i]->grp.u += info->u0;
-      vlist[i]->grp.v += info->v0;
-      vlist[i]->grp.u *= info->scale_u;
-      vlist[i]->grp.v *= info->scale_v;
+      double sx = vlist[i]->grp.sx / 65536.0;
+      double sy = vlist[i]->grp.sy / 65536.0;
+      double c = (g2pt_tmap_data[2] + g2pt_tmap_data[5]*sx + g2pt_tmap_data[8]*sy);
+      double ic = 1/c;
+
+      double u = g2pt_tmap_data[0]+g2pt_tmap_data[3]*sx + g2pt_tmap_data[6]*sy;
+      double v = g2pt_tmap_data[1]+g2pt_tmap_data[4]*sx + g2pt_tmap_data[7]*sy;
+      uvs->u = (u*ic/65536) * info->scale_u + info->u0;
+      uvs->v = (v*ic/65536) * info->scale_v + info->v0;
+      uvs++;
+   }
+}
+
+static void ptlgd3d_recalc_uv_vlist(int n, r3s_phandle *vlist, scale_info *info)
+{
+   int i;
+   if (g_lm_res_scaled) {
+      double lm_scale = g_lm_scale;
+      for (i=0; i < n; ++i) {
+         vlist[i]->grp.u = (vlist[i]->grp.u / lm_scale + info->u0) * info->scale_u;
+         vlist[i]->grp.v = (vlist[i]->grp.v / lm_scale + info->v0) * info->scale_v;
+      }
+   } else {
+      for (i=0; i < n; ++i) {
+         vlist[i]->grp.u += info->u0;
+         vlist[i]->grp.v += info->v0;
+         vlist[i]->grp.u *= info->scale_u;
+         vlist[i]->grp.v *= info->scale_v;
+      }
    }
 }
 
 static void ptlgd3d_recalc_uv(int n, LGD3D_tex_coord *uvs, scale_info *info)
 {
    int i;
-   for (i=0; i < n; ++i) {
-      uvs[i].u += info->u0;
-      uvs[i].v += info->v0;
-      uvs[i].u *= info->scale_u;
-      uvs[i].v *= info->scale_v;
+   float t;
+   if (g_lm_res_scaled) {
+      double lm_scale = g_lm_scale;
+      for (i=0; i < n; ++i) {
+         uvs[i].u = (uvs[i].u / lm_scale + info->u0) * info->scale_u;
+         uvs[i].v = (uvs[i].v / lm_scale + info->v0) * info->scale_v;
+      }
+   } else {
+      for (i=0; i < n; ++i) {
+         t = uvs[i].u + info->u0;
+         uvs[i].u = t * info->scale_u;
+         t = uvs[i].v + info->v0;
+         uvs[i].v = t * info->scale_v;
+      }
    }
 }
 
@@ -218,6 +252,8 @@ ushort pt_default_water_texture_flags = BMF_TRANS;
 // Any call to portal_setup_water_hack() effectively calls portal_cleanup_water_hack() first.
 
 EXTERN BOOL g_lgd3d;
+extern BOOL punt_hardware_lighting;
+EXTERN int g_bForce32BitTextures;
 
 void portal_setup_water_hack(int num_textures, r3s_texture *tex_list, float *alpha_list, int *rgb_list)
 {
@@ -268,9 +304,10 @@ void portal_setup_water_hack(int num_textures, r3s_texture *tex_list, float *alp
          info->w = tex->w;
          pal24 = palmgr_get_pal(tex->align);
          flags = tex->flags;
-         while (tex->w > 0) {
-            tex->align = i;
+         tex->align = i;
+         while (tex->mips) {
             tex++;
+            tex->align = i;
          }
       } else {
          info->tex = NULL;
@@ -289,6 +326,29 @@ void portal_setup_water_hack(int num_textures, r3s_texture *tex_list, float *alp
                         (pal24[2]>>4);
          init_water_pal(info, alpha, argb, pal24);
       }
+
+      if (g_bForce32BitTextures && tex_list != NULL && (tex = tex_list[i]) != NULL &&
+          tex->type == BMT_FLAT32 &&
+          ((tex->flags & BMF_RGB_MASK) == BMF_RGB_INDEX || (*(ushort *)&tex->exflags & BMF_MIPMAP))) {
+         uchar alpha8 = (uchar)(alpha_list[i] * 255.0);
+         for (;;) {
+            int count = tex->h * tex->w;
+            uchar *pix = tex->bits + 3;
+            if (flags & BMF_TRANS) {
+               for (; count-- != 0; pix += 4)
+                  if (*pix == 0)
+                     *pix = alpha8;
+            } else {
+               for (; count-- != 0; pix += 4)
+                  *pix = alpha8;
+            }
+            gr_set_bitmap_format(tex, BMF_RGB_8888);
+            *(ushort *)&tex->exflags |= BMF_MIPMAP;
+            if (!tex->mips)
+               break;
+            tex++;
+         }
+      }
    }
 }
 
@@ -299,23 +359,43 @@ void portal_cleanup_water_hack(void)
 
 // this is quite hateful.
 
-#define MAX_WATER_POINTS 1024
-#define MAX_WATER_POLYS 256
-static r3s_point water_points[MAX_WATER_POINTS];
+#define MAX_WATER_POINTS 2048
+#define MAX_WATER_POLYS 512
+#define MAX_WATER_POLY_VERTS 256
+
+typedef struct water_poly_info {
+   PortalPolygonCore *poly;
+   PortalPolygonRenderInfo *render;
+   int cell;
+} water_poly_info;
+
 static int water_polys[MAX_WATER_POLYS];
+static r3s_texture water_lightmaps[MAX_WATER_POLYS];
+static LGD3D_tex_coord *water_lm_vlist[MAX_WATER_POLY_VERTS];
+static LGD3D_tex_coord poly_lm_points[MAX_VERT];
+static r3s_point water_points[MAX_WATER_POINTS];
+static water_poly_info water_poly_infos[MAX_WATER_POLYS];
+static LGD3D_tex_coord water_lm_points[MAX_WATER_POINTS];
 static r3s_texture water_textures[MAX_WATER_POLYS];
 static int num_water_points=0;
 float hw_water_tex_scale=1.0;
+static BOOL water_lightmapped = FALSE;
+static int water_start = 0;
+static r3s_point *water_next_poly = water_points;
+static LGD3D_tex_coord *water_next_lm = water_lm_points;
+int water_lm_mode;
 
 int num_water_polys=0;
 
 void (*portal_queue_water_poly)() = NULL;
 
-static void queue_water_poly(r3s_texture tex, int n, r3s_phandle *vlist)
+static void queue_water_poly(r3s_texture tex, int n, r3s_phandle *vlist,
+                             PortalPolygonCore *poly, PortalPolygonRenderInfo *render, int cell)
 {
    int i;
    r3s_point *dest;
    float u_offset, v_offset;
+   water_poly_info *info;
 
    if (num_water_polys >= MAX_WATER_POLYS) {
       Warning(("Too many water polys! increase MAX_WATER_POLYS\n"));
@@ -328,6 +408,11 @@ static void queue_water_poly(r3s_texture tex, int n, r3s_phandle *vlist)
 
    water_textures[num_water_polys] = tex;
    water_polys[num_water_polys] = n;
+   info = &water_poly_infos[num_water_polys];
+   info->poly = poly;
+   info->render = render;
+   info->cell = cell;
+   water_lightmaps[num_water_polys] = NULL;
 
    dest = &water_points[num_water_points];
 
@@ -357,10 +442,120 @@ static void queue_water_poly(r3s_texture tex, int n, r3s_phandle *vlist)
       portal_queue_water_poly();
 }
 
-static void render_water_poly(r3s_texture tex, int n, r3s_phandle *vlist)
+static void queue_water_poly_lightmapped(r3s_texture tex, int n, r3s_phandle *vlist,
+                                         PortalPolygonCore *poly, PortalPolygonRenderInfo *render, int cell,
+                                         r3s_texture lm, LGD3D_tex_coord *lm_uvs)
+{
+   int i;
+   r3s_point *dest;
+   LGD3D_tex_coord *lm_dest;
+   float u_offset, v_offset;
+   water_poly_info *info;
+
+   if (num_water_polys >= MAX_WATER_POLYS) {
+      Warning(("Too many water polys! increase MAX_WATER_POLYS\n"));
+      return;
+   }
+   if (num_water_points + n > MAX_WATER_POINTS) {
+      Warning(("Too many water points! increase MAX_WATER_POINTS\n"));
+      return;
+   }
+
+   water_textures[num_water_polys] = tex;
+   water_polys[num_water_polys] = n;
+   water_lightmaps[num_water_polys] = lm;
+   info = &water_poly_infos[num_water_polys];
+   info->poly = poly;
+   info->render = render;
+   info->cell = cell;
+   water_lightmapped = TRUE;
+
+   dest = &water_points[num_water_points];
+   lm_dest = &water_lm_points[num_water_points];
+
+   *dest = *(vlist[0]);
+   dest->grp.u *= hw_water_tex_scale;
+   dest->grp.v *= hw_water_tex_scale;
+
+   u_offset = floor(dest->grp.u);
+   v_offset = floor(dest->grp.v);
+
+   dest->grp.u -= u_offset;
+   dest->grp.v -= v_offset;
+
+   *lm_dest = *lm_uvs;
+
+   ++dest;
+   ++lm_dest;
+   ++lm_uvs;
+   for (i=1; i<n; i++) {
+      *dest = *(vlist[i]);
+      dest->grp.u *= hw_water_tex_scale;
+      dest->grp.v *= hw_water_tex_scale;
+      dest->grp.u -= u_offset;
+      dest->grp.v -= v_offset;
+      *lm_dest = *lm_uvs;
+      ++dest;
+      ++lm_dest;
+      ++lm_uvs;
+   }
+
+   num_water_points += n;
+   num_water_polys++;
+   if (portal_queue_water_poly != NULL)
+      portal_queue_water_poly();
+}
+
+int mtl_only_convert_poly(int n, r3s_phandle *vp)
+{
+   if (r3d_do_setup) {
+      r3d_glob.prim_tab.poly_setup(r3d_state.cur_con->prim.bm);
+      r3d_do_setup = FALSE;
+   }
+   return 0;
+}
+
+static __forceinline void draw_water_material(sMaterial *mtl, int n, r3s_phandle *vlist,
+                                PortalPolygonCore *poly, PortalPolygonRenderInfo *render, int cell)
+{
+   int res;
+
+   if (mtl->flags & kMtlRenderMtlOnly) {
+      int (*convert)(int n, r3s_phandle *vp) = r3d_glob.prim_tab.convert_poly;
+      r3d_glob.prim_tab.convert_poly = mtl_only_convert_poly;
+      res = r3_draw_poly(n, vlist);
+      r3d_glob.prim_tab.convert_poly = convert;
+   } else
+      res = r3_draw_poly(n, vlist);
+
+   if (res != CLIP_ALL)
+      lgd3d_draw_material(mtl, r3d_last_poly_n, r3d_last_poly_vlist, NULL,
+                          &WR_CELL(cell)->plane_list[poly->planeid].normal, &render->center);
+}
+
+#define draw_poly_material(tex, n, vlist, poly, render, cell) \
+   do { \
+      if ((tex) && (tex)->extra && (((sMaterial *)(tex)->extra)->flags & kMtlHasLayers)) \
+         draw_water_material((sMaterial *)(tex)->extra, n, vlist, poly, render, cell); \
+      else \
+         r3_draw_poly(n, vlist); \
+   } while (0)
+
+static __forceinline void draw_water_poly_unlit(int n, r3s_phandle *vlist, r3s_texture tex, water_poly_info *info)
+{
+   r3_set_texture(tex);
+   if (tex && tex->extra && (((sMaterial *)tex->extra)->flags & kMtlHasLayers))
+      draw_water_material((sMaterial *)tex->extra, n, vlist, info->poly, info->render, info->cell);
+   else
+      r3_draw_poly(n, vlist);
+}
+
+static void render_water_poly(r3s_texture tex, int n, r3s_phandle *vlist,
+                              PortalPolygonCore *poly, PortalPolygonRenderInfo *render, int cell)
 {
    int i;
    float u_offset, v_offset;
+   sMaterial *mtl;
 
    vlist[0]->grp.u *= hw_water_tex_scale;
    vlist[0]->grp.v *= hw_water_tex_scale;
@@ -389,60 +584,181 @@ static void render_water_poly(r3s_texture tex, int n, r3s_phandle *vlist)
    else
       lgd3d_set_alpha_pal(water_info_list[tex->align].pal);
    r3_set_texture(tex);
-   r3_draw_poly(n, vlist);
+   mtl = (sMaterial *)tex->extra;
+   if (mtl && (mtl->flags & kMtlHasLayers))
+      draw_water_material(mtl, n, vlist, poly, render, cell);
+   else
+      r3_draw_poly(n, vlist);
    lgd3d_set_blend(FALSE);
    gr_set_fill_type(FILL_NORM);
 }
 
-void portal_render_water_polys(int n)
+static void draw_water_poly(int n, r3s_point *points, LGD3D_tex_coord *lm_points, r3s_texture tex,
+                            r3s_texture lm, water_poly_info *info)
 {
-   static int start=0;
-   static r3s_point *next_poly = water_points;
+   r3s_phandle vlist[MAX_WATER_POLY_VERTS];
+   int i;
+
+   if (lm) {
+      sMaterial *mtl;
+      for (i=0; i<n; i++) {
+         vlist[i] = &points[i];
+         water_lm_vlist[i] = &lm_points[i];
+      }
+      lgd3d_set_light_map_method(water_lm_mode);
+      lgd3d_set_texture_level(1);
+      if (g_tmgr)
+         g_tmgr->set_texture(lm);
+      lgd3d_set_texture_level(0);
+      if (g_tmgr)
+         g_tmgr->set_texture(tex);
+      if (tex && (mtl = (sMaterial *)tex->extra) && (mtl->flags & kMtlHasLayers)) {
+         if (!(mtl->flags & kMtlRenderMtlOnly))
+            lgd3d_TrifanMTD(n, vlist, water_lm_vlist);
+         lgd3d_draw_material(mtl, n, vlist, water_lm_vlist,
+                             &WR_CELL(info->cell)->plane_list[info->poly->planeid].normal,
+                             &info->render->center);
+      } else
+         lgd3d_TrifanMTD(n, vlist, water_lm_vlist);
+      r3d_do_setup = TRUE;
+   } else {
+      for (i=0; i<n; i++)
+         vlist[i] = &points[i];
+      draw_water_poly_unlit(n, vlist, tex, info);
+   }
+}
+
+static __forceinline void set_water_alpha_pal(r3s_texture tex)
+{
+   if (tex->align >= num_water_textures)
+      lgd3d_set_alpha_pal(water_info_list[0].pal);
+   else
+      lgd3d_set_alpha_pal(water_info_list[tex->align].pal);
+}
+
+static void reset_water_queue(void)
+{
+   water_lightmapped = FALSE;
+   num_water_points = 0;
+   num_water_polys = 0;
+   water_next_lm = water_lm_points;
+   water_next_poly = water_points;
+   water_start = 0;
+}
+
+static void render_water_polys_lightmapped(int n, BOOL reverse)
+{
+   int old_mode = water_lm_mode;
    int i, end;
-
-   end = start + n;
-
-   AssertMsg(water_info_list != NULL, "Must call portal_setup_water_hack() before rendering water in hardware!");
-   AssertMsg(end <= num_water_polys, "portal_render_water_polys(): too many polys requested!");
 
    r3_start_block();
    r3_set_clipmode(R3_CLIP);
    r3_set_polygon_context(R3_PL_POLYGON | R3_PL_TEXTURE | R3_PL_UNLIT);
    r3d_do_setup = TRUE;
+   gr_set_fill_type(FILL_BLEND);
+   water_lm_mode = LGD3D_MULTITEXTURE_FOGGED_OUT;
 
+   if (reverse) {
+      for (; n > 0; n--) {
+         int cnt;
+         r3s_texture tex, lm;
+         r3s_point *points;
+         LGD3D_tex_coord *lm_points;
+         water_poly_info *info;
+         i = --num_water_polys;
+         cnt = water_polys[i];
+         tex = water_textures[i];
+         num_water_points -= cnt;
+         points = &water_points[num_water_points];
+         lm_points = &water_lm_points[num_water_points];
+         lm = water_lightmaps[i];
+         info = &water_poly_infos[i];
+         set_water_alpha_pal(tex);
+         draw_water_poly(cnt, points, lm_points, tex, lm, info);
+      }
+      gr_set_fill_type(FILL_NORM);
+      r3_end_block();
+      water_lm_mode = old_mode;
+      if (num_water_polys <= 0)
+         reset_water_queue();
+      return;
+   }
+
+   end = water_start + n;
+   for (i=water_start; i < end; i++) {
+      int cnt = water_polys[i];
+      r3s_texture tex = water_textures[i];
+      set_water_alpha_pal(tex);
+      draw_water_poly(cnt, water_next_poly, water_next_lm, tex, water_lightmaps[i], &water_poly_infos[i]);
+      water_next_poly += cnt;
+      water_next_lm += cnt;
+   }
+   gr_set_fill_type(FILL_NORM);
+   r3_end_block();
+   water_lm_mode = old_mode;
+   if (end < num_water_polys)
+      water_start = end;
+   else
+      reset_water_queue();
+}
+
+void portal_render_water_polys(int n, BOOL reverse)
+{
+   r3s_phandle vlist[MAX_WATER_POLY_VERTS];
+   int i, j, end;
+
+   if (water_lightmapped) {
+      render_water_polys_lightmapped(n, reverse);
+      return;
+   }
+
+   r3_start_block();
+   r3_set_clipmode(R3_CLIP);
+   r3_set_polygon_context(R3_PL_POLYGON | R3_PL_TEXTURE | R3_PL_UNLIT);
+   r3d_do_setup = TRUE;
    gr_set_fill_type(FILL_BLEND);
 
-   for (i=start; i < end; i++) {
-      int j, n = water_polys[i];
+   if (reverse) {
+      int left = n;
+      while (left-- > 0) {
+         int cnt;
+         r3s_texture tex;
+         r3s_point *points;
+         water_poly_info *info;
+         i = --num_water_polys;
+         cnt = water_polys[i];
+         tex = water_textures[i];
+         num_water_points -= cnt;
+         points = &water_points[num_water_points];
+         info = &water_poly_infos[i];
+         for (j=0; j<cnt; j++)
+            vlist[j] = &points[j];
+         set_water_alpha_pal(tex);
+         draw_water_poly_unlit(cnt, vlist, tex, info);
+      }
+      gr_set_fill_type(FILL_NORM);
+      r3_end_block();
+      if (num_water_polys <= 0)
+         reset_water_queue();
+      return;
+   }
+
+   end = water_start + n;
+   for (i=water_start; i < end; i++) {
+      int cnt = water_polys[i];
       r3s_texture tex = water_textures[i];
-      r3s_phandle *vlist = (r3s_phandle *)temp_malloc(n * sizeof(r3s_phandle));
-
-      for (j=0; j<n; j++)
-         vlist[j] = &next_poly[j];
-      next_poly += n;
-
-      if (tex->align >= num_water_textures)
-         lgd3d_set_alpha_pal(water_info_list[0].pal);
-      else
-         lgd3d_set_alpha_pal(water_info_list[tex->align].pal);
-
-      r3_set_texture(tex);
-      r3_draw_poly(n, vlist);
-      temp_free(vlist);
+      for (j=0; j<cnt; j++)
+         vlist[j] = &water_next_poly[j];
+      water_next_poly += cnt;
+      set_water_alpha_pal(tex);
+      draw_water_poly_unlit(cnt, vlist, tex, &water_poly_infos[i]);
    }
-
    gr_set_fill_type(FILL_NORM);
-
    r3_end_block();
-
    if (end < num_water_polys)
-      start = end;
-   else {
-      start = 0;
-      next_poly = water_points;
-      num_water_polys = 0;
-      num_water_points = 0;
-   }
+      water_start = end;
+   else
+      reset_water_queue();
 }
 
 
@@ -450,7 +766,7 @@ extern BOOL bRenderNewSky;
 
 
 void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
-                        PortalLightMap *lt, int voff, void *clip)
+                        PortalLightMap *lt, int voff, void *clip, int cell)
 {
    int i,n;
    int desired_mip;
@@ -460,7 +776,8 @@ void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render
    bool motion, post_clip_uv, zsky = FALSE;
 
    n = poly->num_vertices;
-   AssertMsg (n <= MAX_VERT, "draw_surface: too many vertices.");
+   if (n > MAX_VERT)
+      n = MAX_VERT;
 
    hw.tex = portal_get_texture(render->texture_id);
    hw.lm = NULL;
@@ -481,16 +798,16 @@ void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render
       mxs_real u_base, v_base;
       mxs_real u2, v2;
 
-      u_scale = two_to_n(6 - hw.tex->wlog);
-      v_scale = two_to_n(6 - hw.tex->hlog);
+      u_scale = g_lm_scale * two_to_n(6 - hw.tex->wlog0);
+      v_scale = g_lm_scale * two_to_n(6 - hw.tex->hlog0);
 
       p_uvec = &render->tex_u;
       p_vvec = &render->tex_v;
-      anchor = &(cur_pool[r_vertex_list[voff + render->texture_anchor]]);
+      anchor = &(cur_pool[r_vertex_list[voff]]);
       uv = mx_dot_vec(p_uvec, p_vvec);
 
-      u_base = render->u_base * u_scale / (16.0*256.0); // u translation
-      v_base = render->v_base * v_scale / (16.0*256.0); // v translation
+      u_base = render->u_base * u_scale;
+      v_base = render->v_base * v_scale;
 
       u2 = mx_mag2_vec(p_uvec);
       v2 = mx_mag2_vec(p_vvec);
@@ -562,8 +879,12 @@ void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render
 
    if (portal_clip_num) { // only true if it's the sky
       n = portbg_clip_sky(n, final, &final);
+      if (n <= 2) { END_PROF; return; }
    } else {
-      desired_mip = compute_mip(render, &cur_cell->plane_list[poly->planeid]);
+      if (!g_nMipmapMode && !(hw.tex->exflags & BMEF_MIPMAPPED))
+         desired_mip = compute_mip(render, &cur_cell->plane_list[poly->planeid]);
+      else
+         desired_mip = 0;
       hw.mip_level = 0;
       while (desired_mip > 0) {
          if (hw.tex[1].w == 0)
@@ -593,7 +914,7 @@ void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render
       Error(1, "Texture non-power-of-two in h!\n");
 #endif
 
-   if ((lt == NULL)||(poly->flags & RENDER_DOESNT_LIGHT)) {
+   if ((lt == NULL)||(poly->flags & (RENDER_DOESNT_LIGHT|PORTAL_SPLITS_OBJECT))||punt_hardware_lighting) {
       hw.lm = NULL;
    } else {
       porthw_get_cached_lightmap(&hw, render, lt);
@@ -624,19 +945,19 @@ void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render
       mxs_vector u_vec, v_vec, pt;
       if (motion) {
          portal_position_portal_texture(&u_vec, &v_vec, &pt,
-               &(cur_pool[r_vertex_list[voff + render->texture_anchor]]),
+               &(cur_pool[r_vertex_list[voff]]),
                render, &cur_cell->plane_list[poly->planeid],
                &portal_cell_motion[poly->motion_index]);
 
          g2pt_calc_uvw_deltas(&pt, &u_vec, &v_vec);
       } else {
          mxs_real usc, vsc;
-         usc = ((float) render->u_base) * 1.0 / (16.0*256.0); // u translation
-         vsc = ((float) render->v_base) * 1.0 / (16.0*256.0); // v translation
+         usc = render->u_base;
+         vsc = render->v_base;
 
          get_cached_vector(&u_vec, &render->tex_u);
          get_cached_vector(&v_vec, &render->tex_v);
-         mx_scale_add_vec(&pt, &(vlist[render->texture_anchor]->p), &u_vec, -usc);
+         mx_scale_add_vec(&pt, &(vlist[0]->p), &u_vec, -usc);
          mx_scale_add_vec(&pt, &pt, &v_vec, -vsc);
 
          // This gives us our 3x3 texture perspective correction matrix.
@@ -646,14 +967,14 @@ void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render
       if (portal_clip_num) {
          // for sky, remap coordinates from 0..tex->w to 0.5..tex->w-0.5
 
-         info.scale_u = (hw.tex->w-1) * two_to_n(-hw.tex->wlog);
-         info.scale_v = (hw.tex->h-1) * two_to_n(-hw.tex->hlog);
-         info.u0 = two_to_n(-hw.tex->wlog - 1);
-         info.v0 = two_to_n(-hw.tex->hlog - 1);
+         info.scale_u = (hw.tex->w-1) * two_to_n(-hw.tex->wlog0);
+         info.scale_v = (hw.tex->h-1) * two_to_n(-hw.tex->hlog0);
+         info.u0 = two_to_n(-hw.tex->wlog0 - 1);
+         info.v0 = two_to_n(-hw.tex->hlog0 - 1);
       } else {
          int mip_log = 6 - hw.mip_level;
-         info.scale_u = two_to_n(mip_log - hw.tex->wlog);
-         info.scale_v = two_to_n(mip_log - hw.tex->hlog);
+         info.scale_u = g_lm_scale * two_to_n(mip_log - hw.tex->wlog0);
+         info.scale_v = g_lm_scale * two_to_n(mip_log - hw.tex->hlog0);
          info.u0 = info.v0 = 0.0;
       }
       ptlgd3d_calc_uv(n, final, &info);
@@ -661,19 +982,11 @@ void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render
 
    if (hw.lm != NULL) {
       int pix_per_lm = 4 - hw.mip_level;
-      int log_scale_u = hw.tex->wlog - pix_per_lm;
-      int log_scale_v = hw.tex->hlog - pix_per_lm;
+      int log_scale_u = hw.tex->wlog0 - pix_per_lm;
+      int log_scale_v = hw.tex->hlog0 - pix_per_lm;
 // This is necessary because wlog is actually log2(row), _not_ log2(w)
 // Shoot me now; it's my own fault. -kevin
-#ifdef RGB_LIGHTING
-#ifdef RGB_888
-      info.scale_u = two_to_n(log_scale_u - (hw.lm->wlog - 2));
-#else // RGB_888
-      info.scale_u = two_to_n(log_scale_u - (hw.lm->wlog - 1));
-#endif // RGB_888
-#else
       info.scale_u = two_to_n(log_scale_u - hw.lm->wlog);
-#endif
       info.scale_v = two_to_n(log_scale_v - hw.lm->hlog);
       info.u0 = (hw.lm_u0 - lt->base_u) * two_to_n(-log_scale_u);
       info.v0 = (hw.lm_v0 - lt->base_v) * two_to_n(-log_scale_v);
@@ -704,9 +1017,9 @@ void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render
    if (poly->flags & PORTAL_SPLITS_OBJECT)
    {
       if (g_zbuffer)
-         queue_water_poly(hw.tex, n, final);
+         queue_water_poly(hw.tex, n, final, poly, render, cell);
       else
-         render_water_poly(hw.tex, n, final);
+         render_water_poly(hw.tex, n, final, poly, render, cell);
       goto poly_done;
    }
 
@@ -716,8 +1029,7 @@ void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render
       int i;
       // render it real far away, so stars will render in front
 
-      float *zw_save;
-      zw_save = (float *)temp_malloc(2*n*sizeof(float));
+      float zw_save[2*MAX_WATER_POLY_VERTS];
       for (i=0; i<n; i++) {
          zw_save[i] = final[i]->p.z;
          zw_save[i+n] = final[i]->grp.w;
@@ -729,7 +1041,6 @@ void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render
          final[i]->p.z =   zw_save[i];
          final[i]->grp.w = zw_save[i+n];
       }
-      temp_free(zw_save);
    }
    else
       r3_draw_poly(n, final);
@@ -790,7 +1101,7 @@ poly_done:
 
 
 void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
-                        PortalLightMap *lt, int voff, void *clip)
+                        PortalLightMap *lt, int voff, void *clip, int cell)
 {
    int i,n;
    int desired_mip;
@@ -800,7 +1111,8 @@ void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo 
    bool motion, post_clip_uv, zsky = FALSE;
 
    n = poly->num_vertices;
-   AssertMsg (n <= MAX_VERT, "draw_surface: too many vertices.");
+   if (n > MAX_VERT)
+      n = MAX_VERT;
 
    hw.tex = portal_get_texture(render->texture_id);
    hw.lm = NULL;
@@ -821,16 +1133,16 @@ void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo 
       mxs_real u_base, v_base;
       mxs_real u2, v2;
 
-      u_scale = two_to_n(6 - hw.tex->wlog);
-      v_scale = two_to_n(6 - hw.tex->hlog);
+      u_scale = g_lm_scale * two_to_n(6 - hw.tex->wlog0);
+      v_scale = g_lm_scale * two_to_n(6 - hw.tex->hlog0);
 
       p_uvec = &render->tex_u;
       p_vvec = &render->tex_v;
-      anchor = &(cur_pool[r_vertex_list[voff + render->texture_anchor]]);
+      anchor = &(cur_pool[r_vertex_list[voff]]);
       uv = mx_dot_vec(p_uvec, p_vvec);
 
-      u_base = render->u_base * u_scale / (16.0*256.0); // u translation
-      v_base = render->v_base * v_scale / (16.0*256.0); // v translation
+      u_base = render->u_base * u_scale;
+      v_base = render->v_base * v_scale;
 
       u2 = mx_mag2_vec(p_uvec);
       v2 = mx_mag2_vec(p_vvec);
@@ -902,8 +1214,12 @@ void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo 
 
    if (portal_clip_num) { // only true if it's the sky
       n = portbg_clip_sky(n, final, &final);
+      if (n <= 2) { END_PROF; return; }
    } else {
-      desired_mip = compute_mip(render, &cur_cell->plane_list[poly->planeid]);
+      if (!g_nMipmapMode && !(hw.tex->exflags & BMEF_MIPMAPPED))
+         desired_mip = compute_mip(render, &cur_cell->plane_list[poly->planeid]);
+      else
+         desired_mip = 0;
       hw.mip_level = 0;
       while (desired_mip > 0) {
          if (hw.tex[1].w == 0)
@@ -933,7 +1249,7 @@ void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo 
       Error(1, "Texture non-power-of-two in h!\n");
 #endif
 
-   if ((lt == NULL)||(poly->flags & RENDER_DOESNT_LIGHT)) {
+   if ((lt == NULL)||(poly->flags & RENDER_DOESNT_LIGHT)||punt_hardware_lighting) {
       hw.lm = NULL;
    } else {
       porthw_get_cached_lightmap(&hw, render, lt);
@@ -941,6 +1257,7 @@ void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo 
 
    if ((render->texture_id == portal_sky_id) && !bRenderNewSky)
    {
+      // don't need to lightmap!
       hw.lm = NULL;
       switch (ptsky_type) {
       case PTSKY_SPAN:
@@ -950,7 +1267,7 @@ void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo 
          zsky = TRUE;
          break;
       case PTSKY_NONE:
-         goto poly_done_multi;
+         goto poly_done;
       }
    }
    else if (portal_sky_spans > 0)
@@ -963,19 +1280,19 @@ void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo 
       mxs_vector u_vec, v_vec, pt;
       if (motion) {
          portal_position_portal_texture(&u_vec, &v_vec, &pt,
-               &(cur_pool[r_vertex_list[voff + render->texture_anchor]]),
+               &(cur_pool[r_vertex_list[voff]]),
                render, &cur_cell->plane_list[poly->planeid],
                &portal_cell_motion[poly->motion_index]);
 
          g2pt_calc_uvw_deltas(&pt, &u_vec, &v_vec);
       } else {
          mxs_real usc, vsc;
-         usc = ((float) render->u_base) * 1.0 / (16.0*256.0); // u translation
-         vsc = ((float) render->v_base) * 1.0 / (16.0*256.0); // v translation
+         usc = render->u_base;
+         vsc = render->v_base;
 
          get_cached_vector(&u_vec, &render->tex_u);
          get_cached_vector(&v_vec, &render->tex_v);
-         mx_scale_add_vec(&pt, &(vlist[render->texture_anchor]->p), &u_vec, -usc);
+         mx_scale_add_vec(&pt, &(vlist[0]->p), &u_vec, -usc);
          mx_scale_add_vec(&pt, &pt, &v_vec, -vsc);
 
          // This gives us our 3x3 texture perspective correction matrix.
@@ -985,14 +1302,14 @@ void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo 
       if (portal_clip_num) {
          // for sky, remap coordinates from 0..tex->w to 0.5..tex->w-0.5
 
-         info.scale_u = (hw.tex->w-1) * two_to_n(-hw.tex->wlog);
-         info.scale_v = (hw.tex->h-1) * two_to_n(-hw.tex->hlog);
-         info.u0 = two_to_n(-hw.tex->wlog - 1);
-         info.v0 = two_to_n(-hw.tex->hlog - 1);
+         info.scale_u = (hw.tex->w-1) * two_to_n(-hw.tex->wlog0);
+         info.scale_v = (hw.tex->h-1) * two_to_n(-hw.tex->hlog0);
+         info.u0 = two_to_n(-hw.tex->wlog0 - 1);
+         info.v0 = two_to_n(-hw.tex->hlog0 - 1);
       } else {
          int mip_log = 6 - hw.mip_level;
-         info.scale_u = two_to_n(mip_log - hw.tex->wlog);
-         info.scale_v = two_to_n(mip_log - hw.tex->hlog);
+         info.scale_u = g_lm_scale * two_to_n(mip_log - hw.tex->wlog0);
+         info.scale_v = g_lm_scale * two_to_n(mip_log - hw.tex->hlog0);
          info.u0 = info.v0 = 0.0;
       }
       ptlgd3d_calc_uv(n, final, &info);
@@ -1000,91 +1317,120 @@ void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo 
 
    if (hw.lm != NULL) {
       int pix_per_lm = 4 - hw.mip_level;
-      int log_scale_u = hw.tex->wlog - pix_per_lm;
-      int log_scale_v = hw.tex->hlog - pix_per_lm;
-// This is necessary because wlog is actually log2(row), _not_ log2(w)
-// Shoot me now; it's my own fault. -kevin
-#ifdef RGB_LIGHTING
-#ifdef RGB_888
-      info.scale_u = two_to_n(log_scale_u - (hw.lm->wlog - 2));
-#else // RGB_888
-      info.scale_u = two_to_n(log_scale_u - (hw.lm->wlog - 1));
-#endif // RGB_888
-#else
-      info.scale_u = two_to_n(log_scale_u - hw.lm->wlog);
-#endif
-      info.scale_v = two_to_n(log_scale_v - hw.lm->hlog);
-      info.u0 = (hw.lm_u0 - lt->base_u) * two_to_n(-log_scale_u);
-      info.v0 = (hw.lm_v0 - lt->base_v) * two_to_n(-log_scale_v);
-      {
-         LGD3D_tex_coord *uv2 = temp_malloc(n*sizeof(*uv2));
-         LGD3D_tex_coord **puv2 = temp_malloc(n*sizeof(*puv2));
-         int i;
+      int log_scale_u = hw.tex->wlog0 - pix_per_lm;
+      int log_scale_v = hw.tex->hlog0 - pix_per_lm;
 
-         for (i=0; i<n; i++) {
-            uv2[i].u = final[i]->grp.u;
-            uv2[i].v = final[i]->grp.v;
-            puv2[i] = &uv2[i];
+      if (poly->flags & PORTAL_SPLITS_OBJECT) {
+         if (g_zbuffer) {
+            info.scale_u = two_to_n(log_scale_u - hw.lm->wlog);
+            info.scale_v = two_to_n(log_scale_v - hw.lm->hlog);
+            info.u0 = (hw.lm_u0 - lt->base_u) * two_to_n(-log_scale_u);
+            info.v0 = (hw.lm_v0 - lt->base_v) * two_to_n(-log_scale_v);
+            if (motion) {
+               mxs_vector u_vec, v_vec, pt;
+               scale_info tex_info;
+
+               get_cached_vector(&u_vec, &render->tex_u);
+               get_cached_vector(&v_vec, &render->tex_v);
+               mx_scale_add_vec(&pt, &(vlist[0]->p), &u_vec, -render->u_base);
+               mx_scale_add_vec(&pt, &pt, &v_vec, -render->v_base);
+               g2pt_calc_uvw_deltas(&pt, &u_vec, &v_vec);
+
+               if (portal_clip_num) {
+                  tex_info.scale_u = (hw.tex->w-1) * two_to_n(-hw.tex->wlog0);
+                  tex_info.scale_v = (hw.tex->h-1) * two_to_n(-hw.tex->hlog0);
+                  tex_info.u0 = two_to_n(-hw.tex->wlog0 - 1);
+                  tex_info.v0 = two_to_n(-hw.tex->hlog0 - 1);
+               } else {
+                  int mip_log = 6 - hw.mip_level;
+                  tex_info.scale_u = g_lm_scale * two_to_n(mip_log - hw.tex->wlog0);
+                  tex_info.scale_v = g_lm_scale * two_to_n(mip_log - hw.tex->hlog0);
+                  tex_info.u0 = tex_info.v0 = 0.0;
+               }
+               ptlgd3d_calc_uv_coords(n, final, poly_lm_points, &tex_info);
+            } else {
+               for (i=0; i<n; i++) {
+                  poly_lm_points[i].u = final[i]->grp.u;
+                  poly_lm_points[i].v = final[i]->grp.v;
+               }
+            }
+            ptlgd3d_recalc_uv(n, poly_lm_points, &info);
+            queue_water_poly_lightmapped(hw.tex, n, final, poly, render, cell, hw.lm, poly_lm_points);
+            goto poly_done;
          }
-         // lgd3d_set_light_map_method(LGD3DTB_MODULATE);
-         lgd3d_set_light_map_method( LGD3D_MULTITEXTURE_COLOR );
-         ptlgd3d_recalc_uv(n, uv2, &info);
+         goto water_unlit;
+      }
+      else {
+         sMaterial *mtl;
+
+         info.scale_u = two_to_n(log_scale_u - hw.lm->wlog);
+         info.scale_v = two_to_n(log_scale_v - hw.lm->hlog);
+         info.u0 = (hw.lm_u0 - lt->base_u) * two_to_n(-log_scale_u);
+         info.v0 = (hw.lm_v0 - lt->base_v) * two_to_n(-log_scale_v);
+         for (i=0; i<n; i++) {
+            poly_lm_points[i].u = final[i]->grp.u;
+            poly_lm_points[i].v = final[i]->grp.v;
+            water_lm_vlist[i] = &poly_lm_points[i];
+         }
+         lgd3d_set_light_map_method(water_lm_mode);
+         ptlgd3d_recalc_uv(n, poly_lm_points, &info);
 
          lgd3d_set_texture_level(1);
          lgd3d_set_texture(hw.lm);
          lgd3d_set_texture_level(0);
          lgd3d_set_texture(hw.tex);
-         lgd3d_TrifanMTD(n, final, puv2);
-         temp_free(puv2);
-         temp_free(uv2);
+         mtl = (sMaterial *)hw.tex->extra;
+         if (mtl && (mtl->flags & kMtlHasLayers)) {
+            if (!(mtl->flags & kMtlRenderMtlOnly))
+               lgd3d_TrifanMTD(n, final, water_lm_vlist);
+            lgd3d_draw_material(mtl, n, final, water_lm_vlist,
+                                &WR_CELL(cell)->plane_list[poly->planeid].normal, &render->center);
+         } else
+            lgd3d_TrifanMTD(n, final, water_lm_vlist);
          r3d_do_setup = TRUE;
-      }
-   } else {
-      if (poly->flags & PORTAL_SPLITS_OBJECT)
-      {
-         if (g_zbuffer)
-            queue_water_poly(hw.tex, n, final);
-         else
-            render_water_poly(hw.tex, n, final);
-      } else {
-         r3_set_texture(hw.tex);
-         if (zsky) {
-            int i;
-            // render it real far away, so stars will render in front
-
-            float *zw_save;
-            zw_save = (float *)temp_malloc(2*n*sizeof(float));
-            for (i=0; i<n; i++) {
-               zw_save[i] = final[i]->p.z;
-               zw_save[i+n] = final[i]->grp.w;
-               final[i]->p.z = portal_z_max;
-               final[i]->grp.w = portal_w_min;
-            }
-            r3_draw_poly(n, final);
-            for (i=0; i<n; i++) {
-               final[i]->p.z =   zw_save[i];
-               final[i]->grp.w = zw_save[i+n];
-            }
-            temp_free(zw_save);
-         }
-         else
-            r3_draw_poly(n, final);
+         goto poly_done;
       }
    }
-poly_done_multi:
-#ifndef SHIP
-   if (draw_wireframe_around_tmap) {
-      draw_polygon_wireframe(final, n, COLOR_WHITE+2);
-      draw_polygon_vertices(final, n, COLOR_WHITE);
-   }
-#endif // ~SHIP
 
+   if (poly->flags & PORTAL_SPLITS_OBJECT)
+   {
+      if (g_zbuffer)
+         queue_water_poly(hw.tex, n, final, poly, render, cell);
+      else
+water_unlit:
+         render_water_poly(hw.tex, n, final, poly, render, cell);
+      goto poly_done;
+   }
+
+   r3_set_texture(hw.tex);
+
+   if (zsky) {
+      int i;
+      // render it real far away, so stars will render in front
+
+      float zw_save[2*MAX_WATER_POLY_VERTS];
+      for (i=0; i<n; i++) {
+         zw_save[i] = final[i]->p.z;
+         zw_save[i+n] = final[i]->grp.w;
+         final[i]->p.z = portal_z_max;
+         final[i]->grp.w = portal_w_min;
+      }
+      draw_poly_material(hw.tex, n, final, poly, render, cell);
+      for (i=0; i<n; i++) {
+         final[i]->p.z =   zw_save[i];
+         final[i]->grp.w = zw_save[i+n];
+      }
+   }
+   else
+      draw_poly_material(hw.tex, n, final, poly, render, cell);
+
+poly_done:
    END_PROF;
    return;
 }
 
 
-void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo *render, int voff, void *clip)
+void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo *render, int voff, void *clip, int cell)
 {
    int i,n;
    int desired_mip;
@@ -1095,6 +1441,8 @@ void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo 
 
    n = poly->num_vertices;
    AssertMsg (n <= MAX_VERT, "draw_surface: too many vertices.");
+   if (n > MAX_VERT)
+      n = MAX_VERT;
 
    hw.tex = portal_get_texture(render->texture_id);
    hw.lm = NULL;
@@ -1115,16 +1463,16 @@ void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo 
       mxs_real u_base, v_base;
       mxs_real u2, v2;
 
-      u_scale = two_to_n(6 - hw.tex->wlog);
-      v_scale = two_to_n(6 - hw.tex->hlog);
+      u_scale = g_lm_scale * two_to_n(6 - hw.tex->wlog0);
+      v_scale = g_lm_scale * two_to_n(6 - hw.tex->hlog0);
 
       p_uvec = &render->tex_u;
       p_vvec = &render->tex_v;
-      anchor = &(cur_pool[r_vertex_list[voff + render->texture_anchor]]);
+      anchor = &(cur_pool[r_vertex_list[voff]]);
       uv = mx_dot_vec(p_uvec, p_vvec);
 
-      u_base = render->u_base * u_scale / (16.0*256.0); // u translation
-      v_base = render->v_base * v_scale / (16.0*256.0); // v translation
+      u_base = render->u_base * u_scale;
+      v_base = render->v_base * v_scale;
 
       u2 = mx_mag2_vec(p_uvec);
       v2 = mx_mag2_vec(p_vvec);
@@ -1194,8 +1542,12 @@ void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo 
 
    if (portal_clip_num) { // only true if it's the sky
       n = portbg_clip_sky(n, final, &final);
+      if (n <= 2) { END_PROF; return; }
    } else {
-      desired_mip = compute_mip(render, &cur_cell->plane_list[poly->planeid]);
+      if (!g_nMipmapMode && !(hw.tex->exflags & BMEF_MIPMAPPED))
+         desired_mip = compute_mip(render, &cur_cell->plane_list[poly->planeid]);
+      else
+         desired_mip = 0;
       hw.mip_level = 0;
       while (desired_mip > 0) {
          if (hw.tex[1].w == 0)
@@ -1248,19 +1600,19 @@ void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo 
       mxs_vector u_vec, v_vec, pt;
       if (motion) {
          portal_position_portal_texture(&u_vec, &v_vec, &pt,
-               &(cur_pool[r_vertex_list[voff + render->texture_anchor]]),
+               &(cur_pool[r_vertex_list[voff]]),
                render, &cur_cell->plane_list[poly->planeid],
                &portal_cell_motion[poly->motion_index]);
 
          g2pt_calc_uvw_deltas(&pt, &u_vec, &v_vec);
       } else {
          mxs_real usc, vsc;
-         usc = ((float) render->u_base) * 1.0 / (16.0*256.0); // u translation
-         vsc = ((float) render->v_base) * 1.0 / (16.0*256.0); // v translation
+         usc = render->u_base;
+         vsc = render->v_base;
 
          get_cached_vector(&u_vec, &render->tex_u);
          get_cached_vector(&v_vec, &render->tex_v);
-         mx_scale_add_vec(&pt, &(vlist[render->texture_anchor]->p), &u_vec, -usc);
+         mx_scale_add_vec(&pt, &(vlist[0]->p), &u_vec, -usc);
          mx_scale_add_vec(&pt, &pt, &v_vec, -vsc);
 
          // This gives us our 3x3 texture perspective correction matrix.
@@ -1270,14 +1622,14 @@ void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo 
       if (portal_clip_num) {
          // for sky, remap coordinates from 0..tex->w to 0.5..tex->w-0.5
 
-         info.scale_u = (hw.tex->w-1) * two_to_n(-hw.tex->wlog);
-         info.scale_v = (hw.tex->h-1) * two_to_n(-hw.tex->hlog);
-         info.u0 = two_to_n(-hw.tex->wlog - 1);
-         info.v0 = two_to_n(-hw.tex->hlog - 1);
+         info.scale_u = (hw.tex->w-1) * two_to_n(-hw.tex->wlog0);
+         info.scale_v = (hw.tex->h-1) * two_to_n(-hw.tex->hlog0);
+         info.u0 = two_to_n(-hw.tex->wlog0 - 1);
+         info.v0 = two_to_n(-hw.tex->hlog0 - 1);
       } else {
          int mip_log = 6 - hw.mip_level;
-         info.scale_u = two_to_n(mip_log - hw.tex->wlog);
-         info.scale_v = two_to_n(mip_log - hw.tex->hlog);
+         info.scale_u = g_lm_scale * two_to_n(mip_log - hw.tex->wlog0);
+         info.scale_v = g_lm_scale * two_to_n(mip_log - hw.tex->hlog0);
          info.u0 = info.v0 = 0.0;
       }
       ptlgd3d_calc_uv(n, final, &info);
@@ -1286,10 +1638,10 @@ void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo 
    // Are we a translucent medium border (e.g., water)?
    if (poly->flags & PORTAL_SPLITS_OBJECT)
    {
-      if (g_zbuffer)
-         queue_water_poly(hw.tex, n, final);
+      if (g_zbuffer != 0)
+         queue_water_poly(hw.tex, n, final, poly, render, cell);
       else
-         render_water_poly(hw.tex, n, final);
+         render_water_poly(hw.tex, n, final, poly, render, cell);
       goto poly_done_texture;
    }
 
@@ -1299,8 +1651,7 @@ void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo 
       int i;
       // render it real far away, so stars will render in front
 
-      float *zw_save;
-      zw_save = (float *)temp_malloc(2*n*sizeof(float));
+      float zw_save[2*MAX_WATER_POLY_VERTS];
       for (i=0; i<n; i++) {
          zw_save[i] = final[i]->p.z;
          zw_save[i+n] = final[i]->grp.w;
@@ -1312,7 +1663,6 @@ void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo 
          final[i]->p.z =   zw_save[i];
          final[i]->grp.w = zw_save[i+n];
       }
-      temp_free(zw_save);
    }
    else
       r3_draw_poly(n, final);
@@ -1347,9 +1697,16 @@ void draw_surface_lightmap_only(PortalPolygonCore *poly, PortalPolygonRenderInfo
    if (portal_get_texture(render->texture_id) == NULL)
       {END_PROF; return;}
 
-   porthw_get_cached_lightmap(&hw, render, lt);
+   if (punt_hardware_lighting)
+      hw.lm = NULL;
+   else
+      porthw_get_cached_lightmap(&hw, render, lt);
    n = poly->num_vertices;
    AssertMsg (n <= MAX_VERT, "draw_surface: too many vertices.");
+   if (n > MAX_VERT)
+      n = MAX_VERT;
+   if (hw.lm == NULL)
+      {END_PROF; return;}
 
    {
       mxs_real uv;
@@ -1360,25 +1717,17 @@ void draw_surface_lightmap_only(PortalPolygonCore *poly, PortalPolygonRenderInfo
 
       p_uvec = &render->tex_u;
       p_vvec = &render->tex_v;
-      anchor = &(cur_pool[r_vertex_list[voff + render->texture_anchor]]);
+      anchor = &(cur_pool[r_vertex_list[voff]]);
       uv = mx_dot_vec(p_uvec, p_vvec);
 
 // This is necessary because wlog is actually log2(row), _not_ log2(w)
 // Shoot me now; it's my own fault. -kevin
-#ifdef RGB_LIGHTING
-#ifdef RGB_888
-      u_scale = two_to_n(2-(hw.lm->wlog-2));
-#else // RGB_888
-      u_scale = two_to_n(2-(hw.lm->wlog-1));
-#endif // RGB_888
-#else
       u_scale = two_to_n(2-hw.lm->wlog);
-#endif
 
       v_scale = two_to_n(2-hw.lm->hlog);
 
-      u_base = u_scale * (render->u_base/(16.0*256.0) + (hw.lm_u0 - lt->base_u)/4.0); // u translation
-      v_base = v_scale * (render->v_base/(16.0*256.0) + (hw.lm_v0 - lt->base_v)/4.0); // v translation
+      u_base = u_scale * (render->u_base + (hw.lm_u0 - lt->base_u)/4.0); // u translation
+      v_base = v_scale * (render->v_base + (hw.lm_v0 - lt->base_v)/4.0); // v translation
 
       u2 = mx_mag2_vec(p_uvec);
       v2 = mx_mag2_vec(p_vvec);
@@ -1474,3 +1823,647 @@ void do_poly_linear(r3s_texture tex, int n, r3s_phandle *vpl, fix u_offset, fix 
    }
 }
 
+
+extern void r3_hw2d_set_alpha(float alpha);
+extern void r3_hw2d_reset_alpha(void);
+extern int r3_hw2d_mt_poly(int n, r3s_phandle *vp, LGD3D_tex_coord *uvs, grs_bitmap *bm, grs_bitmap *bm2, uint mtOp);
+extern int portal_lightmap_shift;
+extern grs_bitmap porthw_black_lm;
+
+void zfill_surface(PortalPolygonCore *poly, int voff)
+{
+   r3s_phandle vlist[MAX_VERT], *final;
+   int i, n = poly->num_vertices;
+
+   if (n > MAX_VERT)
+      n = MAX_VERT;
+
+   for (i = 0; i < n; i++)
+      vlist[i] = &cur_ph[r_vertex_list[voff + i]];
+
+   r3_set_clip_flags(0);
+   n = r3_clip_polygon(n, vlist, &final);
+   if (n <= 2)
+      return;
+
+   STAT(++stat_num_poly_considered;)
+   ++stat_num_poly_drawn;
+
+   for (i = 0; i < n; i++) {
+      poly_lm_points[i].u = 0;
+      water_lm_vlist[i] = &poly_lm_points[i];
+      poly_lm_points[i].v = 0;
+   }
+
+   lgd3d_set_light_map_method(water_lm_mode);
+   lgd3d_set_texture_level(1);
+   lgd3d_set_texture(&porthw_black_lm);
+   lgd3d_set_texture_level(0);
+   lgd3d_set_texture(&porthw_black_lm);
+   lgd3d_TrifanMTD(n, final, water_lm_vlist);
+   r3d_do_setup = TRUE;
+}
+
+static void render_water_poly_g2(r3s_texture tex, int n, r3s_phandle *vlist, r3s_texture lm)
+{
+   int i;
+   float u_offset, v_offset;
+
+   vlist[0]->grp.u *= hw_water_tex_scale;
+   vlist[0]->grp.v *= hw_water_tex_scale;
+
+   u_offset = floor(vlist[0]->grp.u);
+   v_offset = floor(vlist[0]->grp.v);
+
+   vlist[0]->grp.u -= u_offset;
+   vlist[0]->grp.v -= v_offset;
+
+   for (i=1; i<n; i++) {
+      r3s_phandle p = vlist[i];
+      p->grp.u *= hw_water_tex_scale;
+      p->grp.v *= hw_water_tex_scale;
+      p->grp.u -= u_offset;
+      p->grp.v -= v_offset;
+   }
+
+   gr_set_fill_type(FILL_BLEND);
+   r3_hw2d_set_alpha(0.5);
+   if (lm != NULL)
+      r3_hw2d_mt_poly(n, vlist, poly_lm_points, tex, lm, portal_lightmap_shift | 4);
+   else {
+      r3_set_texture(tex);
+      r3_draw_poly(n, vlist);
+   }
+   gr_set_fill_type(FILL_NORM);
+   r3_hw2d_reset_alpha();
+}
+
+void draw_surface_g2(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
+                        PortalLightMap *lt, int voff, void *clip, int cell)
+{
+   int i,n;
+   int desired_mip;
+   hw_render_info hw;
+   r3s_phandle vlist[MAX_VERT], *final;
+   scale_info info;
+   bool motion, post_clip_uv, zsky = FALSE;
+
+   n = poly->num_vertices;
+   if (n > MAX_VERT)
+      n = MAX_VERT;
+
+   hw.tex = portal_get_texture(render->texture_id);
+   hw.lm = NULL;
+
+   if (!hw.tex && bRenderNewSky)
+   {
+      END_PROF;
+      return;
+   }
+
+   motion = poly->motion_index && portal_cell_motion[poly->motion_index].in_motion;
+   post_clip_uv = (hw.tex == NULL)||portal_clip_num||motion;
+   if (!post_clip_uv)
+   {
+      mxs_real uv;
+      mxs_vector *p_uvec, *p_vvec, *anchor;
+      mxs_real u_scale, v_scale;
+      mxs_real u_base, v_base;
+      mxs_real u2, v2;
+
+      u_scale = g_lm_scale * two_to_n(6 - hw.tex->wlog0);
+      v_scale = g_lm_scale * two_to_n(6 - hw.tex->hlog0);
+
+      p_uvec = &render->tex_u;
+      p_vvec = &render->tex_v;
+      anchor = &(cur_pool[r_vertex_list[voff]]);
+      uv = mx_dot_vec(p_uvec, p_vvec);
+
+      u_base = render->u_base * u_scale;
+      v_base = render->v_base * v_scale;
+
+      u2 = mx_mag2_vec(p_uvec);
+      v2 = mx_mag2_vec(p_vvec);
+
+      if (uv == 0.0) {
+         mxs_vector uvec, vvec;
+
+         mx_scale_vec(&uvec, p_uvec, u_scale/u2);
+         mx_scale_vec(&vvec, p_vvec, v_scale/v2);
+         for (i=0; i < n; ++i) {
+            mxs_vector *wvec = &cur_pool[r_vertex_list[voff + i]];
+            mxs_vector delta;
+            r3s_phandle p = &cur_ph[r_vertex_list[voff + i]];
+
+            mx_sub_vec(&delta, wvec, anchor);
+            vlist[i] = p;
+            p->grp.u = mx_dot_vec(&delta, &uvec) + u_base;
+            p->grp.v = mx_dot_vec(&delta, &vvec) + v_base;
+         }
+      } else {
+         mxs_real uvu, uvv, denom;
+
+         denom = 1.0/(u2*v2 - (uv*uv));
+
+         u2 *= v_scale * denom;
+         v2 *= u_scale * denom;
+         uvu = u_scale * denom * uv;
+         uvv = v_scale * denom * uv;
+         for (i=0; i<n; ++i) {
+            mxs_vector *wvec = &cur_pool[r_vertex_list[voff + i]];
+            mxs_vector delta;
+            mxs_real du, dv;
+            r3s_phandle p = &cur_ph[r_vertex_list[voff + i]];
+
+            mx_sub_vec(&delta, wvec, anchor);
+            du = mx_dot_vec(&delta, p_uvec);
+            dv = mx_dot_vec(&delta, p_vvec);
+            vlist[i] = p;
+            p->grp.u = u_base + v2 * du - uvu * dv;
+            p->grp.v = v_base + u2 * dv - uvv * du;
+         }
+      }
+
+
+      // clip against the view cone
+      r3_set_clip_flags(R3_CLIP_UV);
+   } else {
+      for (i=0; i < n; ++i) {
+         vlist[i] = &cur_ph[r_vertex_list[voff + i]];
+      }
+      r3_set_clip_flags(0); // why isn't there an R3_CLIP_NONE?
+   }
+
+   n = r3_clip_polygon(n, vlist, &final);
+
+   if (n <= 2) { END_PROF; return; }
+   STAT(++stat_num_poly_considered;)
+
+   // check for trivial reject against the portal
+   if (portal_clip_poly &&
+       (portclip_clip_polygon(n, final, NULL, clip) == 0))
+      { END_PROF; return; }
+
+   if (!hw.tex) {
+      draw_background_hack(n, final);
+      END_PROF;
+      return;  // an invisible portal, or background hack
+   }
+
+   if (portal_clip_num) { // only true if it's the sky
+      n = portbg_clip_sky(n, final, &final);
+      if (n <= 2) { END_PROF; return; }
+   } else {
+      if (!g_nMipmapMode && !(hw.tex->exflags & BMEF_MIPMAPPED))
+         desired_mip = compute_mip(render, &cur_cell->plane_list[poly->planeid]);
+      else
+         desired_mip = 0;
+      hw.mip_level = 0;
+      while (desired_mip > 0) {
+         if (hw.tex[1].w == 0)
+             break; // not enough mip levels
+         ++hw.mip_level;
+         --desired_mip;
+         ++hw.tex;
+      }
+   }
+
+#ifdef STATS_ON
+   ++stat_num_poly_drawn;
+   if (stat_num_poly_drawn > max_draw_polys) return;
+#endif
+
+#ifndef SHIP
+   if (poly_outline_by_flags(poly, vlist, hw.mip_level)) {
+      END_PROF;
+      return;
+   }
+#endif // ~SHIP
+
+#ifdef DBG_ON
+   if (hw.tex->w & (hw.tex->w - 1))
+      Error(1, "Texture non-power-of-two in w!\n");
+   if (hw.tex->h & (hw.tex->h - 1))
+      Error(1, "Texture non-power-of-two in h!\n");
+#endif
+
+   if ((lt == NULL)||(poly->flags & (RENDER_DOESNT_LIGHT|PORTAL_SPLITS_OBJECT))||punt_hardware_lighting) {
+      hw.lm = NULL;
+   } else {
+      porthw_get_cached_lightmap(&hw, render, lt);
+   }
+
+   if ((render->texture_id == portal_sky_id) && !bRenderNewSky)
+   {
+      // don't need to lightmap!
+      hw.lm = NULL;
+      switch (ptsky_type) {
+      case PTSKY_SPAN:
+         portal_sky_spans += ptsky_calc_spans(n, final);
+         break;
+      case PTSKY_ZBUFFER:
+         zsky = TRUE;
+         break;
+      case PTSKY_NONE:
+         goto poly_done;
+      }
+   }
+   else if (portal_sky_spans > 0)
+   {
+      ptsky_render_stars();
+      portal_sky_spans = 0;
+   }
+
+   if (post_clip_uv) {
+      mxs_vector u_vec, v_vec, pt;
+      if (motion) {
+         portal_position_portal_texture(&u_vec, &v_vec, &pt,
+               &(cur_pool[r_vertex_list[voff]]),
+               render, &cur_cell->plane_list[poly->planeid],
+               &portal_cell_motion[poly->motion_index]);
+
+         g2pt_calc_uvw_deltas(&pt, &u_vec, &v_vec);
+      } else {
+         mxs_real usc, vsc;
+         usc = render->u_base;
+         vsc = render->v_base;
+
+         get_cached_vector(&u_vec, &render->tex_u);
+         get_cached_vector(&v_vec, &render->tex_v);
+         mx_scale_add_vec(&pt, &(vlist[0]->p), &u_vec, -usc);
+         mx_scale_add_vec(&pt, &pt, &v_vec, -vsc);
+
+         // This gives us our 3x3 texture perspective correction matrix.
+         g2pt_calc_uvw_deltas(&pt, &u_vec, &v_vec);
+      }
+
+      if (portal_clip_num) {
+         // for sky, remap coordinates from 0..tex->w to 0.5..tex->w-0.5
+
+         info.scale_u = (hw.tex->w-1) * two_to_n(-hw.tex->wlog0);
+         info.scale_v = (hw.tex->h-1) * two_to_n(-hw.tex->hlog0);
+         info.u0 = two_to_n(-hw.tex->wlog0 - 1);
+         info.v0 = two_to_n(-hw.tex->hlog0 - 1);
+      } else {
+         int mip_log = 6 - hw.mip_level;
+         info.scale_u = g_lm_scale * two_to_n(mip_log - hw.tex->wlog0);
+         info.scale_v = g_lm_scale * two_to_n(mip_log - hw.tex->hlog0);
+         info.u0 = info.v0 = 0.0;
+      }
+      ptlgd3d_calc_uv(n, final, &info);
+   }
+
+   if (hw.lm != NULL) {
+      int pix_per_lm = 4 - hw.mip_level;
+      int log_scale_u = hw.tex->wlog0 - pix_per_lm;
+      int log_scale_v = hw.tex->hlog0 - pix_per_lm;
+      info.scale_u = two_to_n(log_scale_u - hw.lm->wlog);
+      info.scale_v = two_to_n(log_scale_v - hw.lm->hlog);
+      info.u0 = (hw.lm_u0 - lt->base_u) * two_to_n(-log_scale_u);
+      info.v0 = (hw.lm_v0 - lt->base_v) * two_to_n(-log_scale_v);
+   }
+
+   // Are we a translucent medium border (e.g., water)?
+   if (poly->flags & PORTAL_SPLITS_OBJECT)
+   {
+      render_water_poly_g2(hw.tex, n, final, NULL);
+      goto poly_done;
+   }
+
+   r3_set_texture(hw.tex);
+
+   if (zsky) {
+      int i;
+      // render it real far away, so stars will render in front
+
+      float zw_save[2*MAX_WATER_POLY_VERTS];
+      for (i=0; i<n; i++) {
+         zw_save[i] = final[i]->p.z;
+         zw_save[i+n] = final[i]->grp.w;
+         final[i]->p.z = portal_z_max;
+         final[i]->grp.w = portal_w_min;
+      }
+      r3_draw_poly(n, final);
+      for (i=0; i<n; i++) {
+         final[i]->p.z =   zw_save[i];
+         final[i]->grp.w = zw_save[i+n];
+      }
+   }
+   else
+      r3_draw_poly(n, final);
+
+   if (hw.lm != NULL)
+      ptlgd3d_recalc_uv_vlist(n, final, &info);
+
+poly_done:
+   END_PROF;
+   return;
+}
+
+void draw_surface_multitexture_g2(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
+                        PortalLightMap *lt, int voff, void *clip, int cell)
+{
+   int i,n;
+   int desired_mip;
+   hw_render_info hw;
+   r3s_phandle vlist[MAX_VERT], *final;
+   scale_info info;
+   bool motion, post_clip_uv, zsky = FALSE;
+
+   n = poly->num_vertices;
+   if (n > MAX_VERT)
+      n = MAX_VERT;
+
+   hw.tex = portal_get_texture(render->texture_id);
+   hw.lm = NULL;
+
+   if (!hw.tex && bRenderNewSky)
+   {
+      END_PROF;
+      return;
+   }
+
+   motion = poly->motion_index && portal_cell_motion[poly->motion_index].in_motion;
+   post_clip_uv = (hw.tex == NULL)||portal_clip_num||motion;
+   if (!post_clip_uv)
+   {
+      mxs_real uv;
+      mxs_vector *p_uvec, *p_vvec, *anchor;
+      mxs_real u_scale, v_scale;
+      mxs_real u_base, v_base;
+      mxs_real u2, v2;
+
+      u_scale = g_lm_scale * two_to_n(6 - hw.tex->wlog0);
+      v_scale = g_lm_scale * two_to_n(6 - hw.tex->hlog0);
+
+      p_uvec = &render->tex_u;
+      p_vvec = &render->tex_v;
+      anchor = &(cur_pool[r_vertex_list[voff]]);
+      uv = mx_dot_vec(p_uvec, p_vvec);
+
+      u_base = render->u_base * u_scale;
+      v_base = render->v_base * v_scale;
+
+      u2 = mx_mag2_vec(p_uvec);
+      v2 = mx_mag2_vec(p_vvec);
+
+      if (uv == 0.0) {
+         mxs_vector uvec, vvec;
+
+         mx_scale_vec(&uvec, p_uvec, u_scale/u2);
+         mx_scale_vec(&vvec, p_vvec, v_scale/v2);
+         for (i=0; i < n; ++i) {
+            mxs_vector *wvec = &cur_pool[r_vertex_list[voff + i]];
+            mxs_vector delta;
+            r3s_phandle p = &cur_ph[r_vertex_list[voff + i]];
+
+            mx_sub_vec(&delta, wvec, anchor);
+            vlist[i] = p;
+            p->grp.u = mx_dot_vec(&delta, &uvec) + u_base;
+            p->grp.v = mx_dot_vec(&delta, &vvec) + v_base;
+         }
+      } else {
+         mxs_real uvu, uvv, denom;
+
+         denom = 1.0/(u2*v2 - (uv*uv));
+
+         u2 *= v_scale * denom;
+         v2 *= u_scale * denom;
+         uvu = u_scale * denom * uv;
+         uvv = v_scale * denom * uv;
+         for (i=0; i<n; ++i) {
+            mxs_vector *wvec = &cur_pool[r_vertex_list[voff + i]];
+            mxs_vector delta;
+            mxs_real du, dv;
+            r3s_phandle p = &cur_ph[r_vertex_list[voff + i]];
+
+            mx_sub_vec(&delta, wvec, anchor);
+            du = mx_dot_vec(&delta, p_uvec);
+            dv = mx_dot_vec(&delta, p_vvec);
+            vlist[i] = p;
+            p->grp.u = u_base + v2 * du - uvu * dv;
+            p->grp.v = v_base + u2 * dv - uvv * du;
+         }
+      }
+
+
+      // clip against the view cone
+      r3_set_clip_flags(R3_CLIP_UV);
+   } else {
+      for (i=0; i < n; ++i) {
+         vlist[i] = &cur_ph[r_vertex_list[voff + i]];
+      }
+      r3_set_clip_flags(0); // why isn't there an R3_CLIP_NONE?
+   }
+
+   n = r3_clip_polygon(n, vlist, &final);
+
+   if (n <= 2) { END_PROF; return; }
+   STAT(++stat_num_poly_considered;)
+
+   // check for trivial reject against the portal
+   if (portal_clip_poly &&
+       (portclip_clip_polygon(n, final, NULL, clip) == 0))
+      { END_PROF; return; }
+
+   if (!hw.tex) {
+      draw_background_hack(n, final);
+      END_PROF;
+      return;  // an invisible portal, or background hack
+   }
+
+   if (portal_clip_num) { // only true if it's the sky
+      n = portbg_clip_sky(n, final, &final);
+      if (n <= 2) { END_PROF; return; }
+   } else {
+      if (!g_nMipmapMode && !(hw.tex->exflags & BMEF_MIPMAPPED))
+         desired_mip = compute_mip(render, &cur_cell->plane_list[poly->planeid]);
+      else
+         desired_mip = 0;
+      hw.mip_level = 0;
+      while (desired_mip > 0) {
+         if (hw.tex[1].w == 0)
+             break; // not enough mip levels
+         ++hw.mip_level;
+         --desired_mip;
+         ++hw.tex;
+      }
+   }
+
+#ifdef STATS_ON
+   ++stat_num_poly_drawn;
+   if (stat_num_poly_drawn > max_draw_polys) return;
+#endif
+
+#ifndef SHIP
+   if (poly_outline_by_flags(poly, vlist, hw.mip_level)) {
+      END_PROF;
+      return;
+   }
+#endif // ~SHIP
+
+#ifdef DBG_ON
+   if (hw.tex->w & (hw.tex->w - 1))
+      Error(1, "Texture non-power-of-two in w!\n");
+   if (hw.tex->h & (hw.tex->h - 1))
+      Error(1, "Texture non-power-of-two in h!\n");
+#endif
+
+   if ((lt == NULL)||(poly->flags & RENDER_DOESNT_LIGHT)||punt_hardware_lighting) {
+      hw.lm = NULL;
+   } else {
+      porthw_get_cached_lightmap(&hw, render, lt);
+   }
+
+   if ((render->texture_id == portal_sky_id) && !bRenderNewSky)
+   {
+      // don't need to lightmap!
+      hw.lm = NULL;
+      switch (ptsky_type) {
+      case PTSKY_SPAN:
+         portal_sky_spans += ptsky_calc_spans(n, final);
+         break;
+      case PTSKY_ZBUFFER:
+         zsky = TRUE;
+         break;
+      case PTSKY_NONE:
+         goto poly_done;
+      }
+   }
+   else if (portal_sky_spans > 0)
+   {
+      ptsky_render_stars();
+      portal_sky_spans = 0;
+   }
+
+   if (post_clip_uv) {
+      mxs_vector u_vec, v_vec, pt;
+      if (motion) {
+         portal_position_portal_texture(&u_vec, &v_vec, &pt,
+               &(cur_pool[r_vertex_list[voff]]),
+               render, &cur_cell->plane_list[poly->planeid],
+               &portal_cell_motion[poly->motion_index]);
+
+         g2pt_calc_uvw_deltas(&pt, &u_vec, &v_vec);
+      } else {
+         mxs_real usc, vsc;
+         usc = render->u_base;
+         vsc = render->v_base;
+
+         get_cached_vector(&u_vec, &render->tex_u);
+         get_cached_vector(&v_vec, &render->tex_v);
+         mx_scale_add_vec(&pt, &(vlist[0]->p), &u_vec, -usc);
+         mx_scale_add_vec(&pt, &pt, &v_vec, -vsc);
+
+         // This gives us our 3x3 texture perspective correction matrix.
+         g2pt_calc_uvw_deltas(&pt, &u_vec, &v_vec);
+      }
+
+      if (portal_clip_num) {
+         // for sky, remap coordinates from 0..tex->w to 0.5..tex->w-0.5
+
+         info.scale_u = (hw.tex->w-1) * two_to_n(-hw.tex->wlog0);
+         info.scale_v = (hw.tex->h-1) * two_to_n(-hw.tex->hlog0);
+         info.u0 = two_to_n(-hw.tex->wlog0 - 1);
+         info.v0 = two_to_n(-hw.tex->hlog0 - 1);
+      } else {
+         int mip_log = 6 - hw.mip_level;
+         info.scale_u = g_lm_scale * two_to_n(mip_log - hw.tex->wlog0);
+         info.scale_v = g_lm_scale * two_to_n(mip_log - hw.tex->hlog0);
+         info.u0 = info.v0 = 0.0;
+      }
+      ptlgd3d_calc_uv(n, final, &info);
+   }
+
+   if (hw.lm != NULL) {
+      int pix_per_lm = 4 - hw.mip_level;
+      int log_scale_u = hw.tex->wlog0 - pix_per_lm;
+      int log_scale_v = hw.tex->hlog0 - pix_per_lm;
+
+      if (poly->flags & PORTAL_SPLITS_OBJECT) {
+         if (g_zbuffer) {
+            info.scale_u = two_to_n(log_scale_u - hw.lm->wlog);
+            info.scale_v = two_to_n(log_scale_v - hw.lm->hlog);
+            info.u0 = (hw.lm_u0 - lt->base_u) * two_to_n(-log_scale_u);
+            info.v0 = (hw.lm_v0 - lt->base_v) * two_to_n(-log_scale_v);
+            if (motion) {
+               mxs_vector u_vec, v_vec, pt;
+               scale_info tex_info;
+
+               get_cached_vector(&u_vec, &render->tex_u);
+               get_cached_vector(&v_vec, &render->tex_v);
+               mx_scale_add_vec(&pt, &(vlist[0]->p), &u_vec, -render->u_base);
+               mx_scale_add_vec(&pt, &pt, &v_vec, -render->v_base);
+               g2pt_calc_uvw_deltas(&pt, &u_vec, &v_vec);
+
+               if (portal_clip_num) {
+                  tex_info.scale_u = (hw.tex->w-1) * two_to_n(-hw.tex->wlog0);
+                  tex_info.scale_v = (hw.tex->h-1) * two_to_n(-hw.tex->hlog0);
+                  tex_info.u0 = two_to_n(-hw.tex->wlog0 - 1);
+                  tex_info.v0 = two_to_n(-hw.tex->hlog0 - 1);
+               } else {
+                  int mip_log = 6 - hw.mip_level;
+                  tex_info.scale_u = g_lm_scale * two_to_n(mip_log - hw.tex->wlog0);
+                  tex_info.scale_v = g_lm_scale * two_to_n(mip_log - hw.tex->hlog0);
+                  tex_info.u0 = tex_info.v0 = 0.0;
+               }
+               ptlgd3d_calc_uv_coords(n, final, poly_lm_points, &tex_info);
+            } else {
+               for (i=0; i<n; i++) {
+                  poly_lm_points[i].u = final[i]->grp.u;
+                  poly_lm_points[i].v = final[i]->grp.v;
+               }
+            }
+            ptlgd3d_recalc_uv(n, poly_lm_points, &info);
+            render_water_poly_g2(hw.tex, n, final, hw.lm);
+            goto poly_done;
+         }
+      } else {
+         info.scale_u = two_to_n(log_scale_u - hw.lm->wlog);
+         info.scale_v = two_to_n(log_scale_v - hw.lm->hlog);
+         info.u0 = (hw.lm_u0 - lt->base_u) * two_to_n(-log_scale_u);
+         info.v0 = (hw.lm_v0 - lt->base_v) * two_to_n(-log_scale_v);
+         for (i=0; i<n; i++) {
+            poly_lm_points[i].u = final[i]->grp.u;
+            poly_lm_points[i].v = final[i]->grp.v;
+         }
+         ptlgd3d_recalc_uv(n, poly_lm_points, &info);
+         r3_hw2d_mt_poly(n, final, poly_lm_points, hw.tex, hw.lm,
+                         portal_lightmap_shift | ((water_lm_mode == LGD3D_MULTITEXTURE_FOGGED_OUT) ? 4 : 0));
+         r3d_do_setup = TRUE;
+         goto poly_done;
+      }
+   } else if (poly->flags & PORTAL_SPLITS_OBJECT) {
+      goto water_poly;
+   } else {
+      r3_set_texture(hw.tex);
+
+      if (zsky) {
+         int i;
+         // render it real far away, so stars will render in front
+
+         float zw_save[2*MAX_WATER_POLY_VERTS];
+         for (i=0; i<n; i++) {
+            zw_save[i] = final[i]->p.z;
+            zw_save[i+n] = final[i]->grp.w;
+            final[i]->p.z = portal_z_max;
+            final[i]->grp.w = portal_w_min;
+         }
+         r3_draw_poly(n, final);
+         for (i=0; i<n; i++) {
+            final[i]->p.z =   zw_save[i];
+            final[i]->grp.w = zw_save[i+n];
+         }
+      }
+      else
+         r3_draw_poly(n, final);
+      goto poly_done;
+   }
+
+water_poly:
+   render_water_poly_g2(hw.tex, n, final, NULL);
+
+poly_done:
+   END_PROF;
+   return;
+}

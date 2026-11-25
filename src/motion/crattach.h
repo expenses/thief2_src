@@ -20,10 +20,18 @@
 
 EXTERN IRelation *g_pCreatureAttachRelation;
 
+enum eCreatureAttachRotMode
+{
+   kCrAttachRotDefault = 0,
+   kCrAttachRotAlwaysJoint = 1,
+   kCrAttachRotNeverJoint = 2,
+};
+
 struct sCreatureAttachInfo
 {
-   int  joint;
-   BOOL is_weapon;
+   int   joint;
+   short is_weapon;
+   short rot_mode;
 
    mxs_trans relTrans;
    int weapon; // kCrWeap_Invalid if not a weapon

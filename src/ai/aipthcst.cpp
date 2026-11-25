@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aipthcst.cpp,v 1.19 2000/02/28 17:27:55 toml Exp $
 //
@@ -282,7 +281,13 @@ BOOL AIIsEdgeVisible(const mxs_vector & startLocation, tAIPathCellID startCell,
    
    tAIPathCellID endCell;
    
-   if (!AIPathcastVia(startLocation, startCell, testPt, edge.cell, &endCell, fOkBits, pControl))
+   // databases from older editors don't hint the cast with the edge's cell
+   if (g_AIPathDBVersion && g_AIPathDBVersion <= 2)
+   {
+      if (!AIPathcastVia(startLocation, startCell, testPt, 0, &endCell, fOkBits, pControl))
+         return FALSE;
+   }
+   else if (!AIPathcastVia(startLocation, startCell, testPt, edge.cell, &endCell, fOkBits, pControl))
       return FALSE;
       
 //   if (endCell != startCell && endCell != edge.cell)

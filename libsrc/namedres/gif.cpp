@@ -12,10 +12,13 @@
 
 #include <windows.h>
 #include <gif.h>
+#include <tga.h>
 #include <resapi.h>
 #include <storeapi.h>
 #include <grs.h>
 #include <bitmap.h>
+#include <resmtl.h>
+#include <imgdds.h>
 
 typedef struct {
 	char sig[6];
@@ -35,6 +38,8 @@ typedef struct {
 } ImageBlock;
 
 #define NO_CODE		-1
+
+static ulong gifPal32[256];
 
 bool ResUnpackImage(IStoreStream *pStream, int bits, uchar *buffer, ImageBlock *pImg)
 {
@@ -58,10 +63,9 @@ bool ResUnpackImage(IStoreStream *pStream, int bits, uchar *buffer, ImageBlock *
 	uchar *u;            /* Stack pointer into firstcodestack */
 	uchar *linebuffer;   /* place to store the current line */
 
-	/* Jesus Christ, allocate these */
-	uchar *firstcodestack;  /* Stack for first codes */
-	uchar *lastcodestack;   /* Statck for previous code */
-	short int *codestack;  /* Stack for links */
+	uchar firstcodestack[4096];  /* Stack for first codes */
+	uchar lastcodestack[4096];   /* Statck for previous code */
+	short int codestack[2*4096];  /* Stack for links */
 
 	static short int wordmasktable[] = {  \
 		0x0000,0x0001,0x0003,0x0007,
@@ -72,12 +76,6 @@ bool ResUnpackImage(IStoreStream *pStream, int bits, uchar *buffer, ImageBlock *
 	static int inctable[] = { 8,8,4,2,0 }; /* interlace increments */
 	static int startable[] = { 0,4,2,1,0 };  /* interlace starts */
 
-	/* Allocate code table space */
-
-	firstcodestack = (uchar *)malloc(4096);
-	lastcodestack = (uchar *)malloc(4096);
-	codestack = (short int *)malloc(2*4096);
-
 	p=q=b;
 	bitsleft = 8;
 
@@ -87,7 +85,7 @@ bool ResUnpackImage(IStoreStream *pStream, int bits, uchar *buffer, ImageBlock *
 	codesize2 = 1 << (codesize = bits + 1);
 	oldcode = oldtoken = NO_CODE;
 
-	if ((linebuffer = (uchar *)malloc(pImg->width)) == NULL)
+	if ((linebuffer = (uchar *)Malloc(pImg->width)) == NULL)
 		return FALSE;
 
 	/* loop until something breaks */
@@ -100,7 +98,7 @@ bool ResUnpackImage(IStoreStream *pStream, int bits, uchar *buffer, ImageBlock *
 			(((blocksize = IStoreStream_Getc(pStream)) < 1) ||
 			(q= (p=b) + IStoreStream_Read(pStream, blocksize, (char *)b)) < (b+blocksize)))
 				{
-				free(linebuffer);
+				Free(linebuffer);
 				return FALSE;
 				}
 			bitsleft = 0;
@@ -118,7 +116,7 @@ bool ResUnpackImage(IStoreStream *pStream, int bits, uchar *buffer, ImageBlock *
 			  (((blocksize = IStoreStream_Getc(pStream)) < 1) ||
 			  (q=(p=b)+IStoreStream_Read(pStream, blocksize, (char *)b)) < (b+blocksize)))
 				{
-				free(linebuffer);
+				Free(linebuffer);
 				return FALSE;
 				}
 			thiscode |= *p << (8 - bitsleft);
@@ -130,7 +128,7 @@ bool ResUnpackImage(IStoreStream *pStream, int bits, uchar *buffer, ImageBlock *
 				  (((blocksize = IStoreStream_Getc(pStream)) < 1) ||
 				  (q=(p=b) + IStoreStream_Read(pStream, blocksize, (char *)b)) < (b+blocksize)))
 					{
-					free(linebuffer);
+					Free(linebuffer);
    				return FALSE;
 					}
 				thiscode |= *p << (16 - bitsleft);
@@ -143,7 +141,7 @@ bool ResUnpackImage(IStoreStream *pStream, int bits, uchar *buffer, ImageBlock *
 		if (thiscode == (bits2+1)) break;	/* found EOI */
 		if (thiscode > nextcode)
 			{
-			free(linebuffer);
+			Free(linebuffer);
 			return FALSE;
 			}
 
@@ -161,7 +159,7 @@ bool ResUnpackImage(IStoreStream *pStream, int bits, uchar *buffer, ImageBlock *
 			{
 			if (oldcode==NO_CODE)
 				{
-				free(linebuffer);
+				Free(linebuffer);
             return FALSE;
 				}
 			*u++ = oldtoken;
@@ -182,8 +180,23 @@ bool ResUnpackImage(IStoreStream *pStream, int bits, uchar *buffer, ImageBlock *
 				{
             // Hmmm, I think this means write out the line
 				if (line < pImg->depth)
-					memcpy(buffer + (long) line * (long) pImg->width,
-						linebuffer, pImg->width);
+					{
+					if (g_bForce32BitTextures)
+						{
+						ulong *dst = (ulong *) buffer + (long) line * (long) pImg->width;
+						uchar *src = linebuffer;
+						int n;
+						n = pImg->width;
+						while (n)
+							{
+							n--;
+							*dst++ = gifPal32[*src++];
+							}
+						}
+					else
+						memcpy(buffer + (long) line * (long) pImg->width,
+							linebuffer, pImg->width);
+					}
 				byte=0;
 
 				/* check for interlaced image */
@@ -211,10 +224,7 @@ bool ResUnpackImage(IStoreStream *pStream, int bits, uchar *buffer, ImageBlock *
 		oldcode = currentcode;
 		}
 
-	free(linebuffer);
-	free(firstcodestack);
-	free(lastcodestack);
-	free(codestack);
+	Free(linebuffer);
 
 	return TRUE;
 }
@@ -226,6 +236,7 @@ bool ResUnpackImage(IStoreStream *pStream, int bits, uchar *buffer, ImageBlock *
 void ResPutExtension(IStoreStream *pStream)
 {
 	int n;
+	int i;
 	int header_size;
    int tail;
 
@@ -251,17 +262,20 @@ void ResPutExtension(IStoreStream *pStream)
 			header_size = 0;
 			tail = 0;
 			n=(short)IStoreStream_Getc(pStream);
-			IStoreStream_SetPos(pStream, IStoreStream_GetPos(pStream) + n);
+			for (i = 0; i < n; i++)
+				IStoreStream_Getc(pStream);
 			break;
 		}
 
-	IStoreStream_SetPos(pStream, IStoreStream_GetPos(pStream) + header_size);
+	for (i = 0; i < header_size; i++)
+		IStoreStream_Getc(pStream);
 
 	if (tail == 1)
 		{
 		do {
 			n=(short)IStoreStream_Getc(pStream);
-			IStoreStream_SetPos(pStream, IStoreStream_GetPos(pStream) + n);
+			for (i = 0; i < n; i++)
+				IStoreStream_Getc(pStream);
 			} while(n > 0 && n != EOF);
  	 	}
 }
@@ -278,27 +292,45 @@ grs_bitmap *ResGifReadImage(IStoreStream *pStream, IResMemOverride *pResMem)
 	ImageBlock imageBlock;
 	grs_bitmap *pbm;
 	int sizePall;
+	int size;
 	int c;
 
 //	Read header, if not valid GIF file return
 
+	IStoreStream_SetPos(pStream, 0);
 	IStoreStream_Read(pStream, sizeof(GifHeader), (char *) &gifHeader);
 	if (memcmp(gifHeader.sig, "GIF", 3))
 		return NULL;
 
-//	Skip palette if there is one
+//	Skip palette if there is one, or keep it for 32-bit conversion
 
 	if (gifHeader.flags & 0x80)
 		{
 		sizePall = (1 << ((gifHeader.flags & 7) + 1));
-		IStoreStream_SetPos(pStream, IStoreStream_GetPos(pStream) + 3 * sizePall);
+		if (g_bForce32BitTextures)
+			{
+			if (g_pResImagePal && !(g_pResImageMaterial && (g_pResImageMaterial->flags & kMtlForceLocalPal)))
+				{
+				IStoreStream_SetPos(pStream, IStoreStream_GetPos(pStream) + 3 * sizePall);
+				memcpy(gifPal32, g_pResImagePal, 3 * 256);
+				ResImagePal24To32((uchar *)gifPal32, sizePall);
+				}
+			else
+				{
+				IStoreStream_Read(pStream, 3 * sizePall, (char *) gifPal32);
+				ResImagePal24To32((uchar *)gifPal32, sizePall);
+				}
+			}
+		else
+			IStoreStream_SetPos(pStream, IStoreStream_GetPos(pStream) + 3 * sizePall);
 		}
 
 //	Step through the blocks, looking for 1st image block
 
-	c = (short)IStoreStream_Getc(pStream);
-	while ((c != EOF) && ((c == ',') || (c == '!') || (c == 0)))
+	for (;;)
 		{
+		c = (short)IStoreStream_Getc(pStream);
+
 		/* if it's an image block... */
 		if (c == ',')
 			{
@@ -314,22 +346,30 @@ grs_bitmap *ResGifReadImage(IStoreStream *pStream, IResMemOverride *pResMem)
 				return NULL;
 
 			/* unpack the image */
-			pbm = (grs_bitmap *) pResMem->ResMalloc(imageBlock.width * imageBlock.depth + sizeof(grs_bitmap));
-			if (!ResUnpackImage(pStream, c, (uchar *) (pbm + 1), &imageBlock))
+			size = imageBlock.width * imageBlock.depth;
+			if (!g_bForce32BitTextures)
+				size = size + sizeof(grs_bitmap);
+			else
+				size = size * 4 + sizeof(grs_bitmap);
+			pbm = (grs_bitmap *) pResMem->ResMalloc(size);
+			if (ResUnpackImage(pStream, c, (uchar *) (pbm + 1), &imageBlock))
 				{
-				pResMem->ResFree(pbm);
-				return NULL;
+				if (!g_bForce32BitTextures)
+					gr_init_bitmap(pbm, (uchar *) (pbm + 1), BMT_FLAT8, 0, imageBlock.width, imageBlock.depth);
+				else
+					gr_init_bitmap(pbm, (uchar *) (pbm + 1), BMT_FLAT32, BMF_TRANS, imageBlock.width, imageBlock.depth);
+				return pbm;
 				}
-			gr_init_bitmap(pbm, (uchar *) (pbm + 1), BMT_FLAT8, 0, imageBlock.width, imageBlock.depth);
-			return pbm;
+			if (pbm)
+				pResMem->ResFree(pbm);
+			return NULL;
 			}
 		/* otherwise, it's an extension */
-		if (c == '!')
+		else if (c == '!')
 			ResPutExtension(pStream);
-		c = (short)IStoreStream_Getc(pStream);
+		else if (c != 0)
+			return NULL;
 		}
-
-	return NULL;
 }
 
 //	-------------------------------------------------------
@@ -339,13 +379,13 @@ grs_bitmap *ResGifReadImage(IStoreStream *pStream, IResMemOverride *pResMem)
 void *ResGifReadPalette(IStoreStream *pStream, IResMemOverride *pResMem)
 {
 	GifHeader gifHeader;
+	IStoreStream_SetPos(pStream, 0);
 	IStoreStream_Read(pStream, sizeof(GifHeader), (char *) &gifHeader);
 	if (memcmp(gifHeader.sig, "GIF", 3) || !(gifHeader.flags & 0x80))
 		return NULL;
 
 	int sizePall = (1 << ((gifHeader.flags & 7) + 1));
 	uchar *ppall = (uchar *) pResMem->ResMalloc(3 * 256);
-	memset(ppall, 0, 3 * 256);
 	IStoreStream_Read(pStream, 3 * sizePall, (char *) ppall);
 	return ppall;
 }

@@ -96,9 +96,9 @@ static void *DoResLock(Id id)
 //  If resource not loaded, load it
 
     prd = RESDESC(id);
-    if (prd->lock >= RES_MAXLOCK)
-        return NULL;
     prd2 = RESDESC2(id);
+
+    AssertMsg(prd->lock < RES_MAXLOCK, "Bad resource lock count");
 
     if (prd->ptr == NULL)
     {
@@ -135,9 +135,6 @@ static void *DoResLock(Id id)
     prd->lock++;
 
     Spew(DSRC_RES_LockAll, ("ResLock: lock: $%x lock count: %d\n", id, prd->lock));
-
-
-
 
     ValidateRes(id);
 

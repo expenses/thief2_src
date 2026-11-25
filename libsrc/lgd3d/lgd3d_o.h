@@ -176,6 +176,8 @@ void lgd3d_aol_set_clip_rect( sOverRectangle* psInRect );
 
 void lgd3d_aol_get_clip_rect( sOverRectangle* psOutRect ); 
 
+BOOL lgd3d_aol_is_valid( HLGD3DOVERLAY hOver );
+
 
 
 

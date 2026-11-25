@@ -98,7 +98,7 @@ public:
    cValues& Values() { return mValues; }; 
    sDatum& operator[](int idx) { return mValues[idx]; }; 
 
-   int Obj2Idx(ObjID obj) const {  return mMap.GetIndex(obj); }; 
+   int Obj2Idx(ObjID obj) const {  return obj ? mMap.GetIndex(obj) : 0; }; 
    int Idx2Obj(int idx) const { return (idx < mObjIDs.Size()) ? mObjIDs[idx] : OBJ_NULL; }; 
 
    int MaxIdx() const { return mValues.Size(); };

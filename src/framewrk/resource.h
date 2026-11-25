@@ -8,7 +8,7 @@
 // Used by dark.rc
 //
 #pragma once
-#define IDR_GAMEICON                    1402
+#define IDR_GAMEICON                    105
 #define IDR_DEFAULTICON                 105
 #define IDR_GAMEDEFAULTDIALOG           1102
 #define IDD_DXWARNDIALOG                1500

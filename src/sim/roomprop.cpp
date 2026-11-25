@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/sim/roomprop.cpp,v 1.10 1999/12/01 20:10:46 BFarquha Exp $
 //
@@ -20,6 +19,8 @@
 #include <propbase.h>
 #include <propert_.h>
 #include <dataops_.h>
+#include <prophash.h>
+#include <appagg.h>
 #include <filevar.h>
 
 #include <sdesbase.h>
@@ -159,7 +160,6 @@ void AcousticsPropTerm(void)
 }
 
 // Structure Descriptor
-#ifdef EDITOR
 // must match hateful lgsound.h definitions
 static char *EAXCodeNames[]=
 {
@@ -219,16 +219,11 @@ char *g_RoomTypes[g_nRoomTypes] =
    "Sewers",
 };
 
-#endif
 
 // also want to add a filevar in here somehow..
 static sFieldDesc AcousticsFields[] =
 {
-#ifdef EDITOR
    { "EAX Reverb Code",  kFieldTypeEnum, FieldLocation(sAcousticsProperty, SecretEAXReverbConstant), FullFieldNames(EAXCodeNames) },
-#else
-   { "EAX Reverb Code",  kFieldTypeInt,  FieldLocation(sAcousticsProperty, SecretEAXReverbConstant) },
-#endif
    { "Dampening Factor", kFieldTypeInt,  FieldLocation(sAcousticsProperty, Dampening) },
    { "Height Override",  kFieldTypeInt,  FieldLocation(sAcousticsProperty, Height)    },
 };
@@ -381,7 +376,7 @@ static sPropertyDesc _g_LoudRoomPropertyDesc =
 
 void LoudRoomInit()
 {
-   g_pLoudRoomProperty = CreateFloatProperty(&_g_LoudRoomPropertyDesc, kPropertyImplSparse);
+   g_pLoudRoomProperty = CreateFloatProperty(&_g_LoudRoomPropertyDesc, kPropertyImplDense);
 }
 
 void LoudRoomTerm()
@@ -389,4 +384,101 @@ void LoudRoomTerm()
    SafeRelease(g_pLoudRoomProperty);
 }
 
+//////////////////////////////
 
+struct sRoomRendProps
+{
+   ulong flags;
+   int envZone;
+};
+
+#undef  INTERFACE
+#define INTERFACE IRoomRendProperty
+
+DECLARE_PROPERTY_INTERFACE(IRoomRendProperty)
+{
+   DECLARE_UNKNOWN_PURE();
+   DECLARE_PROPERTY_PURE();
+   DECLARE_PROPERTY_ACCESSORS(sRoomRendProps *);
+};
+
+static sPropertyDesc g_RoomRendDesc =
+{
+   "RoomRend", 0,
+   NULL, 1, 0, // constraints, versions
+   { "Room", "Render Options" },
+};
+
+static char *room_rend_flag_names[] =
+{
+   "See-through",
+};
+
+static sFieldDesc g_aRoomRendFields[] =
+{
+   { "Flags", kFieldTypeBits, FieldLocation(sRoomRendProps, flags), kFieldFlagNone, 0, 1, 1, room_rend_flag_names },
+   { "Env Zone", kFieldTypeInt, FieldLocation(sRoomRendProps, envZone) },
+};
+
+static sStructDesc g_RoomRendStructDesc = StructDescBuild(sRoomRendProps, kStructFlagNone, g_aRoomRendFields);
+
+class cRoomRendOps : public cClassDataOps<sRoomRendProps>
+{
+};
+
+class cRoomRendStore : public cHashPropertyStore<cRoomRendOps>
+{
+};
+
+typedef cSpecificProperty<IRoomRendProperty, &IID_IRoomRendProperty, sRoomRendProps *, cRoomRendStore> cBaseRoomRendProperty;
+
+class cRoomRendProperty : public cBaseRoomRendProperty
+{
+public:
+   cRoomRendProperty()
+      : cBaseRoomRendProperty(&g_RoomRendDesc)
+   {
+   }
+
+   STANDARD_DESCRIBE_TYPE(cRoomRendProperty);
+
+protected:
+   void CreateEditor()
+   {
+      AutoAppIPtr_(StructDescTools, pTools);
+      pTools->Register(&g_RoomRendStructDesc);
+      cPropertyBase::CreateEditor(this);
+   }
+};
+
+IRoomRendProperty *g_pRoomRendProperty = NULL;
+
+void RoomRendPropInit()
+{
+   AutoAppIPtr_(StructDescTools, pTools);
+   pTools->Register(&g_RoomRendStructDesc);
+   g_pRoomRendProperty = new cRoomRendProperty;
+}
+
+void RoomRendPropTerm()
+{
+   SafeRelease(g_pRoomRendProperty);
+}
+
+void RoomPropsInit(void)
+{
+   AcousticsPropInit();
+   AmbientPropInit();
+   RoomGravPropInit();
+   LoudRoomInit();
+   RoomRendPropInit();
+}
+
+void RoomPropsTerm(void)
+{
+   AcousticsPropTerm();
+   AmbientPropTerm();
+   RoomGravPropTerm();
+   LoudRoomTerm();
+   RoomRendPropTerm();
+}

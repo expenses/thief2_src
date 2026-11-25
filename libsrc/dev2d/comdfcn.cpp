@@ -112,6 +112,9 @@ int   com_set_mode(int mode, int clear)
    case 16:
       grd_screen_bmt = BMT_FLAT16;
       break;
+   case 32:
+      grd_screen_bmt = BMT_FLAT32;
+      break;
    default:
       Warning(("com_set_mode(): current mode %i has unsupported bitDepth %i\n",
          grd_mode, bitDepth));

@@ -98,4 +98,11 @@ extern gdubm_func flat16_tluc8_opaque_xor_ubitmap;
 extern gdubm_func flat16_tluc8_opaque_blend_ubitmap;
 extern gdubm_func flat16_tluc8_opaque_solid_ubitmap;
 
+extern gdubm_func flat16_flat32_opaque_ubitmap;
+extern gdubm_func flat16_flat32_trans_ubitmap;
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif

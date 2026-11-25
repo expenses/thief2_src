@@ -22,6 +22,7 @@ extern int gd_rect(int x, int y, int x1, int y1);
 extern void gd_ubox(int x, int y, int x1, int y1);
 extern int gd_box(int x, int y, int x1, int y1);
 extern void gd_clear(int c);
+extern void gd_clear_alpha(int c, int alpha);
 
 #ifdef __cplusplus
 };

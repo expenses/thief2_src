@@ -4,6 +4,7 @@
 #include <loopque.h>
 #include <pintarr.h>
 #include <timings.h>
+#include <hashfunc.h>
 
 struct sClientInfo
 {
@@ -18,7 +19,7 @@ struct cClientInfoList
 {
 	~cClientInfoList()
 	{
-		for (int i = 0; i < Size(); ++i)
+		for (int i = 0; i < list.Size(); ++i)
 			delete list[i];
 	}
 
@@ -115,8 +116,9 @@ private:
 			for (n = 0; list[n].pID; n++)
 				;
 
-			sLoopModeInitParm* result = new sLoopModeInitParm[n + 1];
-			memcpy(result, list, sizeof(sLoopModeInitParm) * (n + 1));
+			n++;
+			sLoopModeInitParm* result = new sLoopModeInitParm[n];
+			memcpy(result, list, sizeof(sLoopModeInitParm) * n);
 
 			return result;
 		}
@@ -125,7 +127,7 @@ private:
 		cInitParmTable(sLoopModeInitParmList list)
 			: m_list(copy_parm(list)) {}
 
-		~cInitParmTable() { delete[] m_list; }
+		~cInitParmTable() { if (m_list) delete[] m_list; }
 
 		sLoopModeInitParm* Search(const GUID* pID)
 		{
@@ -133,7 +135,7 @@ private:
 			if (!p)
 				return NULL;
 
-			while (p->pID && *p->pID != *pID)
+			while (p->pID && !cHashFunctions::IsEqual(p->pID, pID))
 				p++;
 
 			if (!p->pID)

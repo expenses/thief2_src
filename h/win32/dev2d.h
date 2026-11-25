@@ -108,7 +108,88 @@ enum {
    GRM_400x300x32,      
    GRM_512x384x32,
 
-   GRD_MODES,           // 77 modes
+   GRM_720x480x16,
+   GRM_848x480x16,
+   GRM_720x576x16,
+   GRM_1024x576x16,
+   GRM_1024x600x16,
+   GRM_1152x864x16,
+   GRM_1280x720x16,
+   GRM_1280x768x16,
+   GRM_1280x800x16,
+   GRM_1280x960x16,
+   GRM_1360x768x16,
+   GRM_1366x768x16,
+   GRM_1360x1024x16,
+   GRM_1400x1050x16,
+   GRM_1440x900x16,
+   GRM_1600x900x16,
+   GRM_1680x1050x16,
+   GRM_1440x1080x16,
+   GRM_1920x1080x16,
+   GRM_1920x1200x16,
+   GRM_2048x1152x16,
+   GRM_1792x1344x16,
+   GRM_1856x1392x16,
+   GRM_1920x1440x16,
+   GRM_2560x1440x16,
+   GRM_2048x1536x16,
+   GRM_2560x1600x16,
+   GRM_2560x1920x16,
+   GRM_2560x2048x16,
+   GRM_2560x2100x16,
+   GRM_3840x2160x16,
+   GRM_4096x2304x16,
+   GRM_3200x2400x16,
+   GRM_3840x2400x16,
+   GRM_4096x3072x16,
+   GRM_5120x3200x16,
+   GRM_720x480x32,
+   GRM_848x480x32,
+   GRM_720x576x32,
+   GRM_1024x576x32,
+   GRM_1024x600x32,
+   GRM_1152x864x32,
+   GRM_1280x720x32,
+   GRM_1280x768x32,
+   GRM_1280x800x32,
+   GRM_1280x960x32,
+   GRM_1360x768x32,
+   GRM_1366x768x32,
+   GRM_1360x1024x32,
+   GRM_1400x1050x32,
+   GRM_1440x900x32,
+   GRM_1600x900x32,
+   GRM_1680x1050x32,
+   GRM_1440x1080x32,
+   GRM_1920x1080x32,
+   GRM_1920x1200x32,
+   GRM_2048x1152x32,
+   GRM_1792x1344x32,
+   GRM_1856x1392x32,
+   GRM_1920x1440x32,
+   GRM_2560x1440x32,
+   GRM_2048x1536x32,
+   GRM_2560x1600x32,
+   GRM_2560x1920x32,
+   GRM_2560x2048x32,
+   GRM_2560x2100x32,
+   GRM_3840x2160x32,
+   GRM_4096x2304x32,
+   GRM_3200x2400x32,
+   GRM_3840x2400x32,
+   GRM_4096x3072x32,
+   GRM_5120x3200x32,
+   GRM_USER_0,
+   GRM_USER_1,
+   GRM_USER_2,
+   GRM_USER_3,
+   GRM_USER_4,
+   GRM_USER_5,
+   GRM_USER_6,
+   GRM_USER_7,
+
+   GRD_MODES,
 };
 #ifdef __cplusplus
 };
@@ -153,6 +234,9 @@ typedef struct grs_mode_info {
 #define GRM_IS_NATIVE      16    /* whether the mode is native or "emulated"       */
 #define GRM_CAN_FULLSCREEN 32    /* whether the mode can be full screen            */
 #define GRM_CAN_WINDOW     64    /* whether the mode can be in a window            */
+#define GRM_IS_WIDE        128
+
+#define GR_SET_MODE_NO_CHECK 0x1000
 
 /* amazing rgb type. */
 typedef ulong grs_rgb;
@@ -175,6 +259,17 @@ typedef struct grs_bitmap {
    ushort row;       /* bytes in row of containing bitmap */
    uchar wlog;       /* log2 of w */
    uchar hlog;       /* log2 of h */
+   uchar rowlog;
+   uchar bpp;
+   uchar wlog0;
+   uchar hlog0;
+   short w0;
+   short h0;
+   uchar exflags;
+   uchar compression;
+   uchar mips;
+   uchar pad;
+   void *extra;
 } grs_bitmap;
 
 /* stencil element for non-rectangular clipping. */
@@ -286,6 +381,7 @@ enum {
    BMT_BANK24,
    BMT_TLUC8,
    BMT_FLAT32,
+   BMT_DXT,
    BMT_TYPES
 };
 /*
@@ -294,6 +390,7 @@ enum {
 */
 #define BMT_DEVICE_VIDMEM BMT_TYPES
 #define BMT_DEVICE_VIDMEM_TO_FLAT BMT_TYPES+1
+#define BMT_HW2D32 (BMT_TYPES+2)
 #define BMT_OLD_DEVICE_VIDMEM_TO_FLAT (BMT_FLAT32+1)
 
 /* bitmap flags. */
@@ -309,7 +406,16 @@ enum {
 #define BMF_DEVICE         (BMF_DEVICE_VIDMEM | BMF_DEVICE_SYSMEM)
 #define BMF_DEV_MUST_BLIT 0x10
 #define BMF_POW2          0x20
+#define BMF_NO_MIPMAP     0x40
+#define BMF_MIPMAP        0x4000
 #define BMF_RELOCATABLE 0x8000
+#define BMF_DYNAMIC     0x1000
+#define BMF_MIPMAP      0x4000
+
+#define BMEF_NATIVE     0x02
+#define BMEF_HW2DCACHED 0x04
+#define BMEF_CUBEMAP    0x10
+#define BMEF_MIPMAPPED  0x20
 
 /* additional rgb format "flags" for upper 8 bits of flags field */
 #define BMF_RGB_INDEX    0x000
@@ -322,8 +428,16 @@ enum {
 #define BMF_RGB_4444     0x700
 #define BMF_RGB_1232     0x800
 
-#define gr_test_bitmap_format(bm, format) (((bm)->flags&0x7f00) == (format))
-#define gr_set_bitmap_format(bm, format) (bm)->flags = (ushort )(((bm)->flags&0x80ff)|(format))
+#define BMF_RGB_MASK     0xf00
+#define BMF_DXT1         0x100
+#define BMF_DXT2         0x200
+#define BMF_DXT3         0x300
+#define BMF_DXT4         0x400
+#define BMF_DXT5         0x500
+#define BMF_RGB_A8       0xe00
+#define BMF_RGB_A4       0xf00
+#define gr_test_bitmap_format(bm, format) (((bm)->flags&BMF_RGB_MASK) == (format))
+#define gr_set_bitmap_format(bm, format) (bm)->flags = (ushort )(((bm)->flags&0xf0ff)|(format))
 
 /* function prototypes for bitmap routines. */
 extern void gr_init_bitmap
@@ -375,7 +489,7 @@ extern void gr_init_sub_canvas (grs_canvas *sc, grs_canvas *dc,
 extern void gr_close_canvas(grs_canvas *c);
 #define gr_close_sub_canvas gr_close_canvas
 extern grs_canvas *gr_alloc_canvas (int id, int w, int h);
-extern gr_free_canvas (grs_canvas *c);
+extern int gr_free_canvas (grs_canvas *c);
 extern grs_canvas *gr_alloc_sub_canvas (grs_canvas *c, int x, int y,
                                         int w, int h);
 extern void gr_free_sub_canvas (grs_canvas *c);
@@ -548,6 +662,11 @@ extern int gr_set_mode (int mode, uint flags);
 #define gr_mode_info_from_mode(mode) (&grd_mode_info[(mode)])
 extern int gr_mode_from_info(int w, int h, int bitDepth);
 extern const char * gr_mode_name(int mode);
+extern double gr_mode_aspect(int mode);
+extern const char *gr_mode_aspect_name(int mode);
+extern fix gr_mode_aspect_fix(int mode);
+extern void gr_init_user_modes(void);
+extern BOOL grd_wide_hfov;
 
 // Finds the first 2d mode with w,h, and bitdepth
 // Note it doesn't care about flat, linear, banked, or anything else
@@ -698,6 +817,13 @@ enum {
    GDC_UVLINE,
    GDC_UVLINE_EXPOSE,
 
+   GDC_UPIX32,
+   GDC_UPIX32_EXPOSE,
+   GDC_LPIX32,
+   GDC_LPIX32_EXPOSE,
+   GDC_UGPIX32,
+   GDC_UGPIX32_EXPOSE,
+
    GDC_CANVAS_FUNCS
 };
 #ifdef __cplusplus
@@ -841,7 +967,7 @@ extern void gr_cset_fix_cliprect(grs_canvas* c, fix l, fix t, fix r, fix b);
 #define gr_set_fix_cliprect(l, t, r, b) \
          gr_cset_fix_cliprect(grd_canvas,l,t,r,b)
 
-extern void gr_safe_cset_fix_cliprect(grs_canvas* c, fix l, fix t, fix r, fix b);
+#define gr_safe_cset_fix_cliprect(c, l, t, r, b) gr_cset_fix_cliprect(c, l, t, r, b)
 
 #define gr_safe_cset_cliprect(canv, l, t, r, b)        \
       gr_safe_cset_fix_cliprect(canv,fix_make(l,0),fix_make(t,0),fix_make(r,0),fix_make(b,0))
@@ -1053,6 +1179,7 @@ extern "C" {
    ((gdubm_expose_func *)(gdd_canvas_table[GDC_UBITMAP_EXPOSE]))
 
 extern int gd_bitmap(grs_bitmap *bm, int x, int y);
+extern int gd_rgba_bitmap(grs_bitmap *bm, int x, int y);
 extern int gd_bitmap_opt(grs_bitmap *bm, int x, int y, gdubm_func *ubm_func);
 
 extern void gd_get_bitmap(grs_bitmap *bm, int x, int y);
@@ -1129,6 +1256,7 @@ extern int gd_rect(int x, int y, int x1, int y1);
 extern void gd_ubox(int x, int y, int x1, int y1);
 extern int gd_box(int x, int y, int x1, int y1);
 extern void gd_clear(int c);
+extern void gd_clear_alpha(int c, int alpha);
 
 #ifdef __cplusplus
 };
@@ -1178,6 +1306,10 @@ extern int gd_point(int x, int y);
    ((gdgpix_expose_func *)(gdd_canvas_table[GDC_UGPIX8_EXPOSE]))
 #define gd_ugpix16_expose \
    ((gdgpix_expose_func *)(gdd_canvas_table[GDC_UGPIX16_EXPOSE]))
+#define GR_565_TO_8888(c) (0xff000000 | (((c) & 0xf800) << 8) | (((c) & 0xe000) << 3) | (((c) & 0x7e0) << 5) \
+                           | (((c) & 0x600) >> 1) | (((c) & 0x1f) << 3) | (((c) & 0x1c) >> 2))
+#define gd_ugpix32_expose \
+   ((gdgpix_expose_func *)(gdd_canvas_table[GDC_UGPIX32_EXPOSE]))
 #define gd_ugpix24_expose \
    ((gdgpix_expose_func *)(gdd_canvas_table[GDC_UGPIX24_EXPOSE]))
 

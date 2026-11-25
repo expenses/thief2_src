@@ -115,6 +115,8 @@ static limb g_aDefLimbs[]= {\
 
 static int g_FootJoints[1]={ TOE };
 
+static char g_aJointUsesOrient[20];
+
 const sCreatureDesc sCrApparitionDesc = \
 {
      kDATYPE_Apparition, // actor type
@@ -135,4 +137,6 @@ const sCreatureDesc sCrApparitionDesc = \
      &g_WeaponPhysTable, // weapon physics model offsets
      TRUE,    // is ballistic by default
      TRUE,    // uses head tracking
+     FALSE,    // special physics
+     g_aJointUsesOrient, // per-joint orient flags
 };

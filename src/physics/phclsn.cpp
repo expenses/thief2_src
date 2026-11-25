@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/physics/phclsn.cpp,v 1.27 1998/10/26 23:50:56 CCAROLLO Exp $
 //
@@ -343,12 +342,11 @@ void cPhysClsn::GenerateClsnPt()
    ePhysModelType type1 = pModel1->GetType(0);
    ePhysModelType type2 = pModel2->GetType(0);
 
-   tPhysSubModId submod;
-
    if ((type1 == kPMT_OBB) || (type2 == kPMT_OBB))
    {
       cPhysOBBModel    *pOBBModel;
       cPhysSphereModel *pSphereModel;
+      tPhysSubModId submod;
 
       if (type1 == kPMT_OBB)
       {
@@ -366,8 +364,13 @@ void cPhysClsn::GenerateClsnPt()
       mxs_vector dir;
 
       mx_sub_vec(&dir, &pOBBModel->GetLocationVec(), &pSphereModel->GetLocationVec(submod));
-      mx_normeq_vec(&dir);
-      mx_scaleeq_vec(&dir, pSphereModel->GetRadius(submod));
+      if (mx_normeq_vec_safe(&dir) == 0)
+      {
+         dir.x = dir.y = 0;
+         dir.z = pSphereModel->GetRadius(submod);
+      }
+      else
+         mx_scaleeq_vec(&dir, pSphereModel->GetRadius(submod));
 
       mx_add_vec(&clsn_pt, &pSphereModel->GetLocationVec(submod), &dir);
    }
@@ -377,6 +380,7 @@ void cPhysClsn::GenerateClsnPt()
    {
       cPhysSphereModel *pSphereModel;
       cPhysSphereModel *pSphereHatModel;
+      tPhysSubModId submod;
 
       if (type1 == kPMT_SphereHat)
       {
@@ -394,8 +398,13 @@ void cPhysClsn::GenerateClsnPt()
       mxs_vector dir;
 
       mx_sub_vec(&dir, &pSphereHatModel->GetLocationVec(), &pSphereModel->GetLocationVec(submod));
-      mx_normeq_vec(&dir);
-      mx_scaleeq_vec(&dir, pSphereModel->GetRadius(submod));
+      if (mx_normeq_vec_safe(&dir) == 0)
+      {
+         dir.x = dir.y = 0;
+         dir.z = pSphereModel->GetRadius(submod);
+      }
+      else
+         mx_scaleeq_vec(&dir, pSphereModel->GetRadius(submod));
 
       mx_add_vec(&clsn_pt, &pSphereModel->GetLocationVec(submod), &dir);
    }
@@ -407,8 +416,13 @@ void cPhysClsn::GenerateClsnPt()
       mxs_vector dir;
 
       mx_sub_vec(&dir, &pModel1->GetLocationVec(GetSubModId()), &pModel2->GetLocationVec(GetSubModId2()));
-      mx_normeq_vec(&dir);
-      mx_scaleeq_vec(&dir, ((cPhysSphereModel *)pModel2)->GetRadius(GetSubModId2()));
+      if (mx_normeq_vec_safe(&dir) == 0)
+      {
+         dir.x = dir.y = 0;
+         dir.z = ((cPhysSphereModel *)pModel2)->GetRadius(GetSubModId2());
+      }
+      else
+         mx_scaleeq_vec(&dir, ((cPhysSphereModel *)pModel2)->GetRadius(GetSubModId2()));
 
       mx_add_vec(&clsn_pt, &pModel2->GetLocationVec(GetSubModId2()), &dir);
    }

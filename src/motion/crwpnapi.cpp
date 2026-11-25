@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 
 // $Header: r:/t2repos/thief2/src/motion/crwpnapi.cpp,v 1.2 2000/01/07 14:33:15 BODISAFA Exp $
 
@@ -151,13 +150,12 @@ void CreatureWeaponAttachWeapon(sCreatureWeapon **ppCreat, int referenceID, int 
    
    (*ppCreat)->nWeapon = referenceID;
    (*ppCreat)->weaponObj = BeginObjectCreate(referenceID, kObjectConcrete);
+   EndObjectCreate(pCW->weaponObj);
    if ((*ppCreat)->weaponObj == OBJ_NULL)
    {
       Warning(("CreatureWeaponAttachWeapon: Failed to create weapon no object id %d\n", referenceID));
       return;
    }
-
-   EndObjectCreate(pCW->weaponObj);
 
    sCreatureAttachInfo Info;
    memset(&Info,0,sizeof(Info));

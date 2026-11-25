@@ -76,6 +76,7 @@
 #endif
 
 #include <types.h>
+#include <lg_file.h>
 
 #ifdef __cplusplus
 extern "C"  {
@@ -84,8 +85,7 @@ extern "C"  {
 //	The Datapath structure maintains a list of data paths.  It should
 //	be cleared to 0 prior to use (static instances are clear at init already).
 
-#define NUM_DATAPATHS 16			   // was 8, which should have been plenty
-                                    // however, defdep needs more, for instance
+#define NUM_DATAPATHS 64
 typedef struct Datapath
 {
 	uchar numDatapaths;					// # valid paths
@@ -115,9 +115,10 @@ typedef struct Datapath
 #define DatapathClear(pdp) memset(pdp, 0, sizeof(Datapath))
 void DatapathFree(Datapath *pdp);
 
-FILE *DatapathOpen(Datapath *pdp, const char *fname, const char *mode);
+LGFILE *DatapathOpen(Datapath *pdp, const char *fname, const char *mode);
 int DatapathFDOpen(Datapath *pdp, const char *fname, int access, ... );
 int DatapathFind(Datapath *pdp, const char *fname, char *buff, int len);
+int DatapathFindInSubDirs(Datapath *pdp, const char *fname, char *buff, int len, char **ppszSubDirs, int nSubDirs);
 bool DatapathAdd(Datapath *pdp, const char *path);
 bool DatapathAddDir(Datapath *pdp, const char *pdir);
 char *DatapathLastPath(Datapath *pdp);
@@ -143,9 +144,12 @@ void DatapathCopy(Datapath *dst, const Datapath *src);
 // if you want those found.
 #define DP_SCREEN_DOT  1
 
+#define DP_FIND_MOD    0x10000
+#define DP_FOUND_MOD   0x20000
+
 typedef struct {
    Datapath *dp;
-   char path[128];   // name with path and wild cards added
+   char path[_MAX_PATH];   // name with path and wild cards added
    int curp;         // current datapath entry
    int cur;
 #if defined(__WATCOMC__) || defined(__SC__)
@@ -181,7 +185,27 @@ void DatapathFindFlags(Datapath *pdp,bool files,bool dirs);
 
 #ifdef __cplusplus
 }
+extern "C++" int DatapathFind(Datapath *pdp, const char *fname, char *buff, int len, char **ppszSubDirs, int nSubDirs);
 #endif  // cplusplus
+
+EXTERN char g_szFMPath[];
+EXTERN Datapath *g_pModDatapath;
+EXTERN int g_iModDatapathFM;
+EXTERN const char *FMPathPrepend(const char *name, char *buf);
+EXTERN const char *FMPathPrependTemp(const char *name);
+EXTERN BOOL FMMakeDir(const char *pszName, char *pszOut);
+
+#define FM_CONFIG_PRI 99
+
+EXTERN char g_szFMName[];
+EXTERN char *g_pszOrigPathEnv;
+EXTERN BOOL g_bRunFMSelAfterGame;
+EXTERN Datapath *DatapathSetMod(Datapath *pdp);
+EXTERN void FMSetDllPath(const char *pszDir);
+EXTERN void ModPathRemove(const char *pszPaths);
+EXTERN BOOL FMSelect(const char *pszName);
+EXTERN BOOL FMSetRoot(const char *pszRoot);
+EXTERN int FMRunSelector(const char *pszGameVersion, const char *pszLib, BOOL bExitedGame, BOOL *pbRunAfterGame);
 
 #endif
 

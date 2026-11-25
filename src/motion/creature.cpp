@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/motion/creature.cpp,v 1.206 2000/03/01 20:17:19 bfarquha Exp $
 /////////
 // ISSUES TO BE RESOLVED
@@ -27,6 +26,7 @@
 
 #include <cfgdbg.h>
 #include <mprintf.h>
+#include <lglog.h>
 #include <timings.h>
 #include <dynarray.h>
 
@@ -75,6 +75,7 @@
 #include <binrstyp.h>
 
 #include <playrobj.h>
+#include <camera.h>
 
 #include <mvrutils.h> // for flag setup function
 #include <motprop.h>  // for global timewarp
@@ -162,6 +163,7 @@ int g_SimRunning = FALSE;
 
 static BOOL g_MotionEnded=FALSE;
 static BOOL gUseHeadTracking = FALSE;
+BOOL g_bCreatureHeadTracking = TRUE;
 
 typedef struct sMotEndData
 {
@@ -573,6 +575,33 @@ static void LGAPI CreatureModelNameListener(sPropertyListenMsg* msg, PropListene
    }
 }
 
+static BOOL g_IgnoreCreatureScale = FALSE;
+
+static void LGAPI CreatureScaleListener(sPropertyListenMsg* msg, PropListenerData data)
+{
+   if (OBJ_IS_ABSTRACT(msg->obj))
+      return;
+
+   if (msg->type & (kListenPropModify|kListenPropSet|kListenPropUnset))
+   {
+      if (msg->type & kListenPropUnset)
+         g_IgnoreCreatureScale = TRUE;
+   }
+   else if (msg->type & kListenPropRebuildConcrete)
+   {
+      if (!(msg->type & kListenPropRebuildConcreteRelevant))
+         g_IgnoreCreatureScale = TRUE;
+   }
+   else
+      return;
+
+   cCreature *pCreature = CreatureFromObj(msg->obj);
+   if (pCreature)
+      pCreature->ResetLengths();
+
+   g_IgnoreCreatureScale = FALSE;
+}
+
 ///////////////////////////////////////////////////
 // creature non-phys listener
 
@@ -676,6 +705,17 @@ void LGAPI CrPosPropListener(sPropertyListenMsg* msg, PropListenerData data)
 
 ///////////////////////////////////////////////////
 
+static void CreatureDescInitJointUsesOrient(const sCreatureDesc *pDesc)
+{
+   memset(pDesc->pJointUsesOrient,0,pDesc->nJoints);
+   for(int i=0;i<pDesc->nLimbs;i++)
+   {
+      const limb *pLimb=&pDesc->pDefLimbs[i];
+      if(pLimb->num_segments>0)
+         pDesc->pJointUsesOrient[pLimb->joint_id[pLimb->num_segments]]=TRUE;
+   }
+}
+
 void CreaturesInit(int nCreatureTypes, const sCreatureDesc **ppCreatureDescs, const char **pCreatureTypeNames, const cCreatureFactory **ppCreatureFactories)
 {
    InitCreatureAttachments();
@@ -689,6 +729,9 @@ void CreaturesInit(int nCreatureTypes, const sCreatureDesc **ppCreatureDescs, co
    // modify it, honest.  KJ 4/98
    g_pCreatureDescPtr=(sCreatureDesc **)ppCreatureDescs;
    g_pCreatureFactories=(cCreatureFactory **)ppCreatureFactories;
+
+   for(int i=0;i<nCreatureTypes;i++)
+      CreatureDescInitJointUsesOrient(ppCreatureDescs[i]);
 
    if((g_pICreatureProperty=CreaturePropertiesInit(nCreatureTypes,pCreatureTypeNames)) == NULL)
    {
@@ -717,6 +760,14 @@ void CreaturesInit(int nCreatureTypes, const sCreatureDesc **ppCreatureDescs, co
    if(prop)
    {
       prop->Listen(kListenPropModify|kListenPropSet,CrPosPropListener,NULL);
+      SafeRelease(prop);
+   }
+
+   // install listener on creature scale property
+   prop=propman->GetPropertyNamed(PROP_CREATURESCALE_NAME);
+   if(prop)
+   {
+      prop->Listen(kListenPropModify|kListenPropSet|kListenPropUnset|kListenPropRebuildConcrete|kListenPropRebuildConcreteRelevant,CreatureScaleListener,NULL);
       SafeRelease(prop);
    }
 
@@ -799,7 +850,13 @@ void CreaturesUpdate(const ulong timeDelta)
       else
       {
          if (ObjIsPosed(pCHandle->pCreature->GetObjID()))
+         {
+            cCreature *pCreature = pCHandle->pCreature;
+            int head_joint = pCreature->GetCreatureDesc()->pJointMap[kCJ_Neck];
+            if (head_joint >= 0)
+               mx_copy_mat(&pCreature->GetHeadOrient(), &pCreature->GetJointOrient(head_joint));
             continue;
+         }
       }
 
       if(!pCHandle->pCreature->IsFrozen())
@@ -813,6 +870,8 @@ void CreaturesUpdate(const ulong timeDelta)
 
 BOOL CreatureExists(const ObjID obj)
 {
+   if (obj == OBJ_NULL)
+      return FALSE;
    int idx = obj_chandle_id(obj);
    return idx > 0 && CreatureHandle(idx)->pCreature;
 }
@@ -851,6 +910,9 @@ void CreatureUnFreeze(ObjID objID)
 
 cCreature *CreatureFromObj(ObjID obj)
 {
+   if (obj == OBJ_NULL)
+      return NULL;
+
    int idx = obj_chandle_id(obj);
    if (idx > 0)
       return CreatureHandle(idx)->pCreature;
@@ -1158,6 +1220,61 @@ static void InitMotorState(sMotorState *pMotorState)
 }
 
 // always does something safe, even if it can't find correct lengths values
+static BOOL ValidateCreatureLengths(const sCreatureDesc *pCDesc, int nTorsos, torso *pTorsos, int nLimbs, limb *pLimbs, ObjID objID)
+{
+   int i, j;
+
+   if (!pCDesc)
+      return FALSE;
+
+   if (nTorsos != pCDesc->nTorsos || nLimbs != pCDesc->nLimbs)
+      goto mismatch;
+
+   if ((nTorsos && !pTorsos) || (nLimbs && !pLimbs))
+      goto corrupt;
+
+   for (i = 0; i < nTorsos; i++, pTorsos++)
+   {
+      if (pTorsos->num_fixed_points > NUM_TORSO_POINTS)
+         goto corrupt;
+      for (j = 0; j < pTorsos->num_fixed_points; j++)
+         if ((uint)pTorsos->joint_id[j] >= (uint)pCDesc->nJoints)
+            goto mismatch;
+   }
+
+   for (i = 0; i < nLimbs; i++, pLimbs++)
+   {
+      if (pLimbs->num_segments > NUM_LIMB_SEGS)
+         goto corrupt;
+      for (j = 0; j < pLimbs->num_segments; j++)
+         if ((uint)pLimbs->joint_id[j] >= (uint)pCDesc->nJoints || (uint)pLimbs->joint_id[j+1] >= (uint)pCDesc->nJoints)
+            goto mismatch;
+   }
+
+   return TRUE;
+
+corrupt:
+   LogMsg1("ERROR: corrupt mesh model cal/length data for object %d, this is a fatal error", objID);
+   return FALSE;
+
+mismatch:
+   LogMsg1("ERROR: likely mismatch between creature type and mesh model for object %d, this is a fatal error", objID);
+   return FALSE;
+}
+
+static void ScaleCreatureLengths(const sCreatureDesc *pCDesc,torso *pTorsos,limb *pLimbs,float scale)
+{
+   int i,j;
+
+   for (i=0; i<pCDesc->nTorsos; i++)
+      for (j=0; j<pTorsos[i].num_fixed_points; j++)
+         mx_scaleeq_vec(&pTorsos[i].pts[j],scale);
+
+   for (i=0; i<pCDesc->nLimbs; i++)
+      for (j=0; j<pLimbs[i].num_segments; j++)
+         pLimbs[i].seg_len[j]*=scale;
+}
+
 static void GetLengths(ObjID obj_id, const sCreatureDesc *pCDesc,torso *pTorsos,limb *pLimbs,float *pScale)
 {
    char name[38];
@@ -1195,12 +1312,25 @@ static void GetLengths(ObjID obj_id, const sCreatureDesc *pCDesc,torso *pTorsos,
       AssertMsg3(nLimbs == pCDesc->nLimbs, "nLimbs differs (%d vs %d) for %s",
                  nLimbs, pCDesc->nLimbs, ObjWarnName(obj_id));
 
-      pCur=(((uchar *)pData)+CL_BASE_SIZE);
-      memcpy(pTorsos,pCur,nTorsos*sizeof(torso));
-      pCur+=(nTorsos*sizeof(torso));
-      memcpy(pLimbs,pCur,nLimbs*sizeof(limb));
-      pCur+=(nLimbs*sizeof(limb));
-      *pScale=*((float *)(pCur));
+      if (nTorsos == pCDesc->nTorsos && nLimbs == pCDesc->nLimbs)
+      {
+         pCur=(((uchar *)pData)+CL_BASE_SIZE);
+         memcpy(pTorsos,pCur,nTorsos*sizeof(torso));
+         pCur+=(nTorsos*sizeof(torso));
+         memcpy(pLimbs,pCur,nLimbs*sizeof(limb));
+         pCur+=(nLimbs*sizeof(limb));
+         *pScale=*((float *)(pCur));
+
+         float scale;
+         if (!g_IgnoreCreatureScale && ObjGetCreatureScale(obj_id,&scale))
+         {
+            ScaleCreatureLengths(pCDesc,pTorsos,pLimbs,scale);
+            *pScale*=scale;
+         }
+      } else
+      {
+         failed=TRUE;
+      }
    } else
    {
       failed=TRUE;
@@ -1381,6 +1511,8 @@ cCreature::cCreature(int type, ObjID objID, fCreatureReadWrite func, int version
          func((void *)lengths.pTorsos, sizeof(torso),lengths.nTorsos);
          func((void *)lengths.pLimbs, sizeof(limb),lengths.nLimbs);
          func((void *)&lengths.primScale, sizeof(float), 1);
+
+         ValidateCreatureLengths(pCDesc, lengths.nTorsos, lengths.pTorsos, lengths.nLimbs, lengths.pLimbs, objID);
 
          break;
       }
@@ -1968,11 +2100,9 @@ BOOL cCreature::MoveButt(const mxs_vector *pButtPos, const mxs_angvec *pAngles, 
 
    if (!g_SimRunning)
    {
-      if (CreatureFromObj(m_ObjID) != NULL)
-      {
-         int head_joint = GetCreatureJointID(m_ObjID, kCJ_Neck);
+      int head_joint;
+      if (CreatureFromObj(m_ObjID) != NULL && (head_joint = GetCreatureJointID(m_ObjID, kCJ_Neck)) >= 0)
          mx_copy_mat(&m_headOrient, &m_pOrients[head_joint]);
-      }
       else
          mx_copy_mat(&m_headOrient, &m_sMultiped.global_orient);
    }
@@ -2314,7 +2444,11 @@ void cCreature::PostUpdateFilter(const ulong dt)
          {
             // Build matrix
             mx_sub_vec(&orien.vec[2], &pModel->GetLocationVec(i+1), &pModel->GetLocationVec(i));
-            mx_normeq_vec(&orien.vec[2]);
+            if (mx_normeq_vec_safe(&orien.vec[2]) == 0)
+            {
+               mx_identity_mat(&m_pOrients[i]);
+               continue;
+            }
 
             mx_unit_vec(&vec, 1);
             mx_cross_vec(&orien.vec[0], &vec, &orien.vec[2]);
@@ -2329,7 +2463,7 @@ void cCreature::PostUpdateFilter(const ulong dt)
    else
    if (pCDesc->canHeadTrack)
    {
-      if (m_trackingObj == 0)
+      if (m_trackingObj != -1)
          m_trackingObj = m_MotorState.focus;
 
       #define sq(x)  ((x) * (x))
@@ -2340,10 +2474,10 @@ void cCreature::PostUpdateFilter(const ulong dt)
       mxs_matrix *head_mat = &m_pOrients[head_joint_id];
       mxs_matrix *neck_mat = &m_pOrients[neck_joint_id];
 
-      mxs_matrix head_delta;
+      quat       target_quat;
       mxs_real   head_track_rate = 100.0;
 
-      if ((m_trackingObj == -1) || (m_trackingObj > 0))
+      if (((m_trackingObj == -1) || (m_trackingObj > 0)) && !ObjCreatureNoHeadTrack(m_ObjID))
       {
          if (!PlayerObjectExists())
             return;
@@ -2352,29 +2486,48 @@ void cCreature::PostUpdateFilter(const ulong dt)
          mxs_vector to_target;
 
          if (m_trackingObj == PlayerObject())
-            PhysGetSubModLocation(PlayerObject(), PLAYER_HEAD, &to_target);
+         {
+            if (PlayerCamera()->mode == FIRST_PERSON)
+               to_target = PlayerCamera()->pos;
+            else
+               PhysGetSubModLocation(PlayerObject(), PLAYER_HEAD, &to_target);
+         }
          else
          if (m_trackingObj > 0)
          {
-            ObjPos * pPos = ObjPosGet(m_trackingObj);
-            if (!pPos)
+            cCreature *pTarget = CreatureFromObj(m_trackingObj);
+            int target_joint;
+
+            if (pTarget &&
+                (((target_joint = pTarget->GetCreatureDesc()->pJointMap[kCJ_Head]) != -1) ||
+                 ((target_joint = pTarget->GetCreatureDesc()->pJointMap[kCJ_Neck]) != -1)))
+               to_target = pTarget->GetJoint(target_joint);
+            else
             {
-               m_trackingObj = NULL;
-               return;
+               ObjPos * pPos = ObjPosGet(m_trackingObj);
+               if (!pPos)
+               {
+                  m_trackingObj = NULL;
+                  return;
+               }
+               to_target = pPos->loc.vec;
             }
-            to_target = pPos->loc.vec;
          }
          else
             to_target = m_trackingLoc;
 
          mx_subeq_vec(&to_target, &GetCreatureJointPos(m_ObjID, kCJ_Head));
-         if (mx_mag2_vec(&to_target) < 0.0001)
+
+         double mag2 = mx_mag2_vec(&to_target);
+         if (mag2 < 0.0001)
             return;
 
-         mx_normeq_vec(&to_target);
+         mx_scaleeq_vec(&to_target, 1.0 / sqrt(mag2));
 
-         const float kMinXYNeckDot = 0.0;
+         const float kMinXYNeckDot = 0.17;
+         const float kMinXYNeckTurnDot = -0.7;
          const float kMaxZNeckDiff = 0.8;
+         const double kMaxHeadTurn = 80.0 * MX_REAL_PI / 180.0;
 
          mxs_vector xy_to_target;
          mxs_vector xy_neck;
@@ -2388,12 +2541,48 @@ void cCreature::PostUpdateFilter(const ulong dt)
          mxs_real xy_dot = mx_dot_vec(&xy_to_target, &xy_neck);
          mxs_real z_diff = fabs(to_target.z - neck_mat->vec[0].z);
 
+         if (z_diff > kMaxZNeckDiff)
+         {
+            z_diff = kMaxZNeckDiff;
+            if (neck_mat->vec[0].z < to_target.z)
+               to_target.z = neck_mat->vec[0].z + kMaxZNeckDiff;
+            else
+               to_target.z = neck_mat->vec[0].z - kMaxZNeckDiff;
+         }
+
+         BOOL build_orient = TRUE;
+
          // See if we've gone too far
-         if ((xy_dot > kMinXYNeckDot) && (z_diff < kMaxZNeckDiff))
+         if ((xy_dot < kMinXYNeckDot) && (xy_dot > kMinXYNeckTurnDot))
          {
             if ((fabs(to_target.z) > 0.999) || (mx_mag2_vec(&to_target) < 0.001))
                return;
 
+            // Turn the head as far as it can go towards the target
+            mxs_vector z_vec, turned;
+            quat turn;
+
+            mx_unit_vec(&z_vec, 2);
+            float turn_angle = (xy_neck.x * xy_to_target.y < xy_neck.y * xy_to_target.x) ? kMaxHeadTurn : -kMaxHeadTurn;
+            quat_create(&turn, &z_vec, turn_angle);
+            quat_rotate_vec(&turned, &turn, &xy_neck);
+            to_target.x = turned.x;
+            to_target.y = turned.y;
+         }
+         else
+         if ((xy_dot >= kMinXYNeckDot) && (z_diff <= kMaxZNeckDiff))
+         {
+            if ((fabs(to_target.z) > 0.999) || (mx_mag2_vec(&to_target) < 0.001))
+               return;
+         }
+         else
+         {
+            quat_from_matrix(&target_quat, head_mat);
+            build_orient = FALSE;
+         }
+
+         if (build_orient)
+         {
             // Build new head orientation matrix
             mxs_matrix new_head_orient;
             mxs_vector z_vec;
@@ -2406,19 +2595,12 @@ void cCreature::PostUpdateFilter(const ulong dt)
             mx_cross_vec(&new_head_orient.vec[2], &new_head_orient.vec[0], &new_head_orient.vec[1]);
             mx_normeq_vec(&new_head_orient.vec[2]);
 
-            for (int i=0; i<3; i++)
-               mx_sub_vec(&head_delta.vec[i], &new_head_orient.vec[i], &m_headOrient.vec[i]);
-         }
-         else
-         {
-            for (int i=0; i<3; i++)
-               mx_sub_vec(&head_delta.vec[i], &head_mat->vec[i], &m_headOrient.vec[i]);
+            quat_from_matrix(&target_quat, &new_head_orient);
          }
       }
       else
       {
-         for (int i=0; i<3; i++)
-            mx_sub_vec(&head_delta.vec[i], &head_mat->vec[i], &m_headOrient.vec[i]);
+         quat_from_matrix(&target_quat, head_mat);
 
          head_track_rate = 100.0;
       }
@@ -2430,12 +2612,11 @@ void cCreature::PostUpdateFilter(const ulong dt)
          scale_amt = 1.0;
 
       // Move head towards desired orientation
-      for (int i=0; i<3; i++)
-      {
-         mx_scaleeq_vec(&head_delta.vec[i], scale_amt);
-         mx_add_vec(&m_headOrient.vec[i], &m_headOrient.vec[i], &head_delta.vec[i]);
-         mx_normeq_vec(&m_headOrient.vec[i]);
-      }
+      quat cur_quat, new_quat;
+
+      quat_from_matrix(&cur_quat, &m_headOrient);
+      quat_slerp(&new_quat, &cur_quat, &target_quat, scale_amt);
+      quat_to_matrix(&m_headOrient, &new_quat);
    }
 }
 
@@ -2531,8 +2712,11 @@ void cCreature::GetTransform(mxs_vector *pButtPos, mxs_angvec *pAngles)
 
    AssertMsg1(pPos,"No position for obj %d",m_ObjID);
 
-   *pButtPos=pPos->loc.vec;
-   *pAngles=pPos->fac;
+   if (pPos)
+   {
+      *pButtPos=pPos->loc.vec;
+      *pAngles=pPos->fac;
+   }
 }
 
 ///////////////////////////////////////////////////
@@ -3661,7 +3845,8 @@ void cCreature::MeshJointPosCallback(const int jointID, mxs_trans *pTrans)
 
    mx_copy_vec(&pTrans->vec,&m_pJoints[jointID]);
 
-   if ((gUseHeadTracking || IsRemoteGhost(m_ObjID)) && (jointID == GetCreatureJointID(m_ObjID, kCJ_Neck)))
+   if ((gUseHeadTracking || (g_pCreatureDescPtr[m_CreatureType]->canHeadTrack && g_bCreatureHeadTracking) || IsRemoteGhost(m_ObjID))
+       && (jointID == GetCreatureJointID(m_ObjID, kCJ_Neck)))
       mx_copy_mat(&pTrans->mat, &m_headOrient);
    else
       mx_copy_mat(&pTrans->mat,&m_pOrients[jointID]);

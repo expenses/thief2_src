@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/framewrk/fltang.h,v 1.14 2000/01/29 13:20:52 adurant Exp $
 ///////////////////////
 //
@@ -100,20 +99,20 @@ class floatarc
    {                            \
       do                        \
       {                         \
-         (v) += TWO_PI;         \
+         (v) += ((float)TWO_PI);         \
       }                         \
       while ((v) <= 0);         \
                                 \
-      if ((v) > TWO_PI)         \
+      if ((v) > ((float)TWO_PI))         \
       {                         \
-         (v) = TWO_PI;          \
+         (v) = ((float)TWO_PI);          \
       }                         \
    }                            \
    else if ((v)>0)              \
    {                            \
-      while (pfle(TWO_PI, (v))) \
+      while (pfle(((float)TWO_PI), (v))) \
       {                         \
-         (v) -= TWO_PI;         \
+         (v) -= ((float)TWO_PI);         \
       }                         \
                                 \
    }

@@ -207,7 +207,8 @@ EXTERN IFloatProperty *g_pAIMoveSpeedProperty;
 
 EXTERN IFloatProperty *g_pAITurnRateProperty;
 
-#define AIGetTurnRate(obj) (DEGREES(AIGetProperty(g_pAITurnRateProperty,(obj), (float)380.0)) / 1000.0)
+#define kAIDefaultTurnRate 380.0
+#define AIGetTurnRate(obj) (DEGREES(AIGetProperty(g_pAITurnRateProperty,(obj), (float)kAIDefaultTurnRate)) / 1000.0)
 
 ///////////////////////////////////////
 //
@@ -409,9 +410,16 @@ DECLARE_PROPERTY_INTERFACE(IAIProperty)
 // Describes the threshholds for entering and exiting efficiency modes.
 //
 
+enum eAIEfficiencyFlags
+{
+   kAIEF_AllowWhileVisible = 0x01,
+   kAIEF_AllowWhileCombat  = 0x02,
+};
+
 struct sAIEfficiency
 {
-   BOOL  fEnabled;
+   short fEnabled;
+   short flags;
 
    // Super Efficiency limits
    float distEnterSuperEffSq,

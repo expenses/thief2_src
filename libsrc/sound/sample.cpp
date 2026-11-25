@@ -79,7 +79,9 @@ cSndSample::cSndSample( cSndMixer               *pMixer,
 
    mpMixer = pMixer;
 
+   mpSuperInfo = NULL;
    mLastWrite = 0;
+   mFinalWrite = 0;
 
    mFlags = flags;
    mAppData = 0;
@@ -96,12 +98,19 @@ cSndSample::cSndSample( cSndMixer               *pMixer,
    mGroupVolume = 0;
    mPan = kSndPanCenter;
    mBaseOffset = 0;
+   mBaseTime = 0;
    mBasePos = 0;
    mState = kSndStateCreated;
    mStateFlags = kSndFlagNone;
+   mpNextWrite = NULL;
+   mpWriteBase = NULL;
    mLastRead = 0;
    mInitBuffPos = -1;
    mPriority = 0;
+   mSquelchState = eSndSquelchOff;
+   mSquelchLevel = 0;
+   mSquelchCount = 0;
+   mSquelchLimit = 0;
 
    m3DMethod = kSnd3DMethodNone;
    origin.x = 0.0;
@@ -226,7 +235,7 @@ cSndSample::Init( sSndAttribs    *pAttribs,
 
    mFrequency = pAttribs->sampleRate;
 
-   if ( mFlags & kSndSampleStream ) {
+   if ( mFlags == kSndSampleStream ) {
       SetFlags( kSndFlagStream );
    }
    LLInit();

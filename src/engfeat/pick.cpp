@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/engfeat/pick.cpp,v 1.10 2000/01/10 18:23:15 adurant Exp $
 
 /* --<<= --/-/-/-/-/-/-/ <<< ((( ((( /\ ))) ))) >>> \-\-\-\-\-\-\-- =>>-- *\
@@ -40,6 +39,9 @@ extern "C" {
 #include <propbase.h>
 
 #include <pick.h>
+#include <physcast.h>
+#include <objscale.h>
+#include <matrix.h>
 
 // Must be last header 
 #include <dbmem.h>
@@ -86,6 +88,154 @@ static r3s_phandle box_vlist[6][4] =
 };
 
 ///////////////////////////////////////////////////////////
+//
+// Frob visibility: is the object reachable by a raycast from the player's eye?
+//
+
+// config frob_mode: 0 = only objects block the frob, 1 = terrain too, with the object's bbox tested
+static int g_FrobMode;
+
+extern Position *PlayerEyePosition(void);
+BOOL ObjGetObjRelBBoxUnscaled(ObjID obj, mxs_vector *bmin, mxs_vector *bmax);
+BOOL BlockFrobRaycastFilter(ObjID obj, const cPhysModel *pModel, void *pData);
+
+enum eBoxQuadrant
+{
+   kBoxRight,
+   kBoxLeft,
+   kBoxMiddle,
+};
+
+// Woo's fast ray-box intersection (Graphics Gems), limited to the segment start..end
+static BOOL SegmentHitsBox(const mxs_vector *end, const mxs_vector *start, const mxs_vector *bmin, const mxs_vector *bmax)
+{
+   mxs_vector dir;
+   float maxT[3];
+   float candidate[3];
+   int quadrant[3];
+   mxs_vector coord;
+   int i;
+
+   mx_sub_vec(&dir, end, start);
+   float dirMag2 = mx_mag2_vec(&dir);
+
+   for (i = 0; i < 3; i++)
+   {
+      if (start->el[i] < bmin->el[i])
+      {
+         quadrant[i] = kBoxLeft;
+         candidate[i] = bmin->el[i];
+      }
+      else if (start->el[i] > bmax->el[i])
+      {
+         quadrant[i] = kBoxRight;
+         candidate[i] = bmax->el[i];
+      }
+      else
+         quadrant[i] = kBoxMiddle;
+   }
+
+   for (i = 0; i < 3; i++)
+   {
+      if (quadrant[i] != kBoxMiddle && dir.el[i] != 0.0)
+         maxT[i] = (candidate[i] - start->el[i]) / dir.el[i];
+      else
+         maxT[i] = -1.0;
+   }
+
+   int plane = 0;
+   if (maxT[0] < maxT[1])
+      plane = 1;
+   if (maxT[plane] < maxT[2])
+      plane = 2;
+
+   if (maxT[plane] < 0.0)
+      return FALSE;
+
+   for (i = 0; i < 3; i++)
+   {
+      if (plane == i)
+         coord.el[i] = candidate[i];
+      else
+      {
+         coord.el[i] = start->el[i] + maxT[plane] * dir.el[i];
+         if (coord.el[i] < bmin->el[i] || coord.el[i] > bmax->el[i])
+            return FALSE;
+      }
+   }
+
+   return mx_dist2_vec(&coord, start) <= dirMag2;
+}
+
+static __forceinline BOOL PointInBox(const mxs_vector *p, const mxs_vector *bmin, const mxs_vector *bmax)
+{
+   return p->x >= bmin->x && p->x <= bmax->x
+       && p->y >= bmin->y && p->y <= bmax->y
+       && p->z >= bmin->z && p->z <= bmax->z;
+}
+
+BOOL PickObjVisible(ObjID obj)
+{
+   Position *pEye = PlayerEyePosition();
+   Position *pObjPos = ObjPosGet(obj);
+   if (!pEye || !pObjPos)
+      return FALSE;
+
+   Location hit;
+   ObjID hitObj;
+
+   PhysRaycastSetCallback(BlockFrobRaycastFilter, NULL);
+   if (!g_FrobMode)
+   {
+      int result = PhysRaycast(pEye->loc, pObjPos->loc, &hit, &hitObj, 0.0, kCollideAllPhys);
+      PhysRaycastClearCallback();
+      if (result == kCollideNone)
+         return TRUE;
+      if (!(result & kCollideInvalid) && hitObj != obj)
+         return FALSE;
+      return TRUE;
+   }
+
+   int result = PhysRaycast(pEye->loc, pObjPos->loc, &hit, &hitObj, 0.0, kCollideAll);
+   PhysRaycastClearCallback();
+   if (result & kCollideInvalid)
+      return TRUE;
+
+   if (result & kCollideTerrain)
+   {
+      mxs_vector bmin, bmax;
+      if (!ObjGetObjRelBBoxUnscaled(obj, &bmin, &bmax))
+         return TRUE;
+
+      mxs_matrix orient;
+      mxs_vector eye, hitPt, scale;
+      mx_ang2mat(&orient, &pObjPos->fac);
+      mx_sub_vec(&eye, &pEye->loc.vec, &pObjPos->loc.vec);
+      mx_mat_tmuleq_vec(&orient, &eye);
+      mx_sub_vec(&hitPt, &hit.vec, &pObjPos->loc.vec);
+      mx_mat_tmuleq_vec(&orient, &hitPt);
+
+      if (ObjGetScale(obj, &scale))
+      {
+         for (int i = 0; i < 3; i++)
+         {
+            if (scale.el[i] != 0.0)
+            {
+               eye.el[i] /= scale.el[i];
+               hitPt.el[i] /= scale.el[i];
+            }
+         }
+      }
+
+      if (PointInBox(&eye, &bmin, &bmax) || PointInBox(&hitPt, &bmin, &bmax) ||
+          SegmentHitsBox(&hitPt, &eye, &bmin, &bmax))
+         return TRUE;
+   }
+
+   return result == kCollideNone || hitObj == obj;
+}
+
+///////////////////////////////////////////////////////////
 
 // This is based on a similar function in rendobj.c, but does not clip
 // to the view cone or support octagonal bounds.
@@ -102,7 +252,8 @@ static void GetUnclippedBBox(ObjID obj, fix *mn, fix *mx)
    boxType = ObjGetFavoriteBBox(obj, &bmin, &bmax);
    if (boxType == OBJ_BBOX_TYPE_NONE)
    {
-      *mx = *mn = 0;
+      mn[1] = mn[0] = 0x7fffffff;
+      mx[1] = mx[0] = 0x80000000;
       return;
    }
 
@@ -125,6 +276,12 @@ static void GetUnclippedBBox(ObjID obj, fix *mn, fix *mx)
    vec[0].z = vec[1].z = vec[2].z = vec[3].z = bmin.z;
    vec[4].z = vec[5].z = vec[6].z = vec[7].z = bmax.z;
 
+   for (i = 0; i < 8; ++i)
+      box_pts[i].ccodes = 0;
+
+   int saveStride = r3d_glob.cur_stride;
+   r3d_glob.cur_stride = sizeof(r3s_point);
+
    r3_start_block();
    r3_transform_block(8, box_pts, vec);
 
@@ -145,6 +302,8 @@ static void GetUnclippedBBox(ObjID obj, fix *mn, fix *mx)
    r3_pop_clip_plane();
    r3_end_block();
    
+   r3d_glob.cur_stride = saveStride;
+
    if (startObj)
       r3_end_object();
 
@@ -232,15 +391,16 @@ float Weight(ObjID obj)
 ///////////////////////////////////////////////////////////
 
 // Call this for every pickable object you render.
+extern BOOL FrobIsBlocked(ObjID obj);
+
 ObjID PickWeighObject(ObjID obj)
 {
    float fNewPickWeight = Weight(obj);
-   if (fNewPickWeight < g_BestPickWeight)
-   {
-      g_BestPickWeight = fNewPickWeight;
-      g_PickCurrentObj = obj;              // for now, just do this here...
-   }
+   if (!(fNewPickWeight < g_BestPickWeight) || FrobIsBlocked(obj))
+      return g_PickCurrentObj;
 
+   g_PickCurrentObj = obj;              // for now, just do this here...
+   g_BestPickWeight = fNewPickWeight;
    return g_PickCurrentObj;
 }
 
@@ -334,6 +494,13 @@ void PickInit()
    g_pPickBiasProp = CreateFloatProperty(&PickBiasDesc,kPropertyImplVerySparse);
    g_pPickDistProp = CreateFloatProperty(&PickDistDesc,kPropertyImplVerySparse);
    config_get_float("elliptic_pick_mod",&g_EllipticPickMod);
+   if (config_get_int("frob_mode", &g_FrobMode))
+   {
+      if (g_FrobMode < 0)
+         g_FrobMode = 0;
+      else if (g_FrobMode > 1)
+         g_FrobMode = 1;
+   }
 }
 
 ///////////////////////////////////////////////////////////

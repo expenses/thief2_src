@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drksloop.cpp,v 1.38 1999/12/22 18:45:25 PATMAC Exp $
 
 #include <lg.h>
@@ -45,6 +44,7 @@
 #include <scrptapi.h>
 
 #include <drkamap.h>
+#include <drkovrly.h>
 
 // Must be last header
 #include <dbmem.h>
@@ -93,6 +93,10 @@ static void db_message(DispatchData* msg)
 
    switch (DB_MSG(msg->subtype))
    {
+      case kDatabaseReset:
+         DarkOverlayReset();
+         break;
+
       case kDatabasePostLoad:
       case kDatabaseDefault:
          InitProjectileArchetype();
@@ -140,6 +144,8 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
       case kMsgSuspendMode:
          if (state->in_game_mode)
          {
+            if (msg != kMsgSuspendMode)
+               DarkOverlayReset();
             dark_end_gamemode(msg == kMsgSuspendMode);
             state->in_game_mode = FALSE; 
          }

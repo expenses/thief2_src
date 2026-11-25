@@ -58,6 +58,9 @@
 // Configuration regarding curve behavior
 #define TWEQ_CC_JITTER   (3<<0)  // jitter in proportion to rate while animating - can be 1-3 for "scale"
 #define TWEQ_CC_MUL      (1<<2)  // do you want to multiply by rate - else adds to rate
+#define TWEQ_CC_EASE     (1<<3)  // follow a cosine ease curve between the limits
+#define TWEQ_CC_QUARTER  (1<<4)  // follow a quarter wave (sine, or inverse with EASE) between the limits
+#define TWEQ_CC_CURVE    (TWEQ_CC_EASE|TWEQ_CC_QUARTER)
 
 // MISC FLAGS
 // Configuration parameters to other systems
@@ -73,6 +76,9 @@
 #define TWEQ_MC_NOPHYS   (1<<9)  // for emitted, is just passed on to launchProjectile
 #define TWEQ_MC_VHOT     (1<<10) // Anchor at vhot 1, rather than at center
 #define TWEQ_MC_HOSTONLY (1<<11) // run only on object host, not proxies
+#define TWEQ_MC_CRETSCALE (1<<12)
+#define TWEQ_MC_USEMODEL5 (1<<13) // random frame choice includes the last model slot
+#define TWEQ_MC_DETAILATTACH (1<<14) // rotate the detail attachment link instead of the object
 
 
 // State which is transient

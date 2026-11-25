@@ -125,8 +125,7 @@ RES_BASE::cResourceBase(IStore *pStore,
    m_ManData(NO_RES_APP_DATA),
    m_pStream(NULL),
    m_pAssignedData(0),
-   m_nAssignedCount(0),
-   m_ulRefs(1)
+   m_nAssignedCount(0)
 {
    IResMan *pResMan;
    pResMan = AppGetObj(IResMan);
@@ -156,6 +155,27 @@ RES_BASE::cResourceBase(IStore *pStore,
 ///////////////////////////////////////
 
 RES_BASE_TEMPLATE
+STDMETHODIMP_(ULONG) RES_BASE::AddRef()
+{
+   return InterlockedIncrement(&__m_ulRefs.ul);
+}
+
+RES_BASE_TEMPLATE
+STDMETHODIMP_(ULONG) RES_BASE::Release()
+{
+   if (InterlockedDecrement(&__m_ulRefs.ul))
+      return __m_ulRefs.ul;
+
+   OnFinalRelease();
+
+   delete this;
+
+   return 0;
+}
+
+///////////////////////////////////////
+
+RES_BASE_TEMPLATE
 RES_BASE::~cResourceBase()
 {
    m_pResMan->UnregisterResource(this, m_ManData);
@@ -171,16 +191,12 @@ RES_BASE::~cResourceBase()
    }
 
    if (m_pStore)
-   {
       m_pStore->Release();
-      m_pStore = 0;
-   }
+   m_pStore = 0;
 
    if (m_pType)
-   {
       m_pType->Release();
-      m_pType = 0;
-   }
+   m_pType = 0;
 
    if (m_pName)
    {
@@ -622,7 +638,7 @@ STDMETHODIMP_(void) RES_BASE::GetStreamName(BOOL bFullpath, char **ppPathname)
    nLen = strlen(pStorePath) + strlen(m_pName) + strlen(m_pExt) + 1;
 
    // Create and fill the string
-   *ppPathname = (char *) malloc(nLen);
+   *ppPathname = new char[nLen];
    strcpy(*ppPathname, pStorePath);
    strcat(*ppPathname, m_pName);
    strcat(*ppPathname, m_pExt);

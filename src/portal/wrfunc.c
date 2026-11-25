@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/portal/wrfunc.c,v 1.26 2000/02/19 13:18:56 toml Exp $
 
 // World Representation Functions
@@ -20,6 +19,8 @@
 #include <dbmem.h>   // must be last header! 
 
 
+#define MAX_FIND_LEAF_STACK 128
+
 static int FindLeaf(Location *loc)
 {
    mxs_real distance;
@@ -27,27 +28,45 @@ static int FindLeaf(Location *loc)
 
    wrBspNode *pCurNode = g_wrBspTree;
 
+   wrBspNode *stack[MAX_FIND_LEAF_STACK];
+   int depth = 0;
+   uint next;
+
    while (!wrBspIsLeaf(pCurNode)) 
    {
       if (wrBspIsReversed(pCurNode))
-         distance = -mx_dot_vec(point, &pCurNode->plane->normal) - pCurNode->plane->plane_constant;
+         distance = -mx_dot_vec(&pCurNode->plane->normal, point) - pCurNode->plane->plane_constant;
       else
-         distance = mx_dot_vec(point, &pCurNode->plane->normal) + pCurNode->plane->plane_constant;
+         distance = mx_dot_vec(&pCurNode->plane->normal, point) + pCurNode->plane->plane_constant;
 
-      if (distance < 0.0)
+      if (distance == 0.0)
       {
-         if (wrOutsideIndex(pCurNode) == WRBSP_INVALID)
-            return CELL_INVALID;
-
-         pCurNode = &g_wrBspTree[wrOutsideIndex(pCurNode)];
+         if (wrOutsideIndex(pCurNode) != WRBSP_INVALID && depth < MAX_FIND_LEAF_STACK)
+            stack[depth++] = pCurNode;
+         next = wrInsideIndex(pCurNode);
+      }
+      else if (distance < 0.0)
+      {
+         next = wrOutsideIndex(pCurNode);
+         if (next == WRBSP_INVALID)
+         {
+            if (depth == 0)
+               return CELL_INVALID;
+            next = wrOutsideIndex(stack[--depth]);
+         }
+         pCurNode = &g_wrBspTree[next];
+         continue;
       }
       else
-      {
-         if (wrInsideIndex(pCurNode) == WRBSP_INVALID)
-            return CELL_INVALID;
+         next = wrInsideIndex(pCurNode);
 
-         pCurNode = &g_wrBspTree[wrInsideIndex(pCurNode)];
+      if (next == WRBSP_INVALID)
+      {
+         if (depth == 0)
+            return CELL_INVALID;
+         next = wrOutsideIndex(stack[--depth]);
       }
+      pCurNode = &g_wrBspTree[next];
    }
    return pCurNode->cell_id;
 }
@@ -135,35 +154,103 @@ bool PortalTestInCell(int r, Location *loc)
    return TRUE;
 }
 
-#define TOO_CLOSE    0.05
-#define ADJUST_DIST  0.06
+extern BOOL g_bSmallPortalRepel;
 
-void PortalMovePointInsideCell(Location *loc)
+static void PortalMovePointInsideCellOld(Location *loc)
 {
-   mxs_vector *vec = &loc->vec;
-   int cell = CellFromLoc(loc);
-   PortalPlane *p;
-   int i,n, iter;
+   int cell;
+   PortalPlane *plane_list, *p;
+   int i, k, n;
    bool changed;
+   mxs_vector pos;
+   double tab[6];
 
-   if(cell==CELL_INVALID)
+   cell = CellFromLoc(loc);
+   if (cell == CELL_INVALID)
       return;
 
    n = WR_CELL(cell)->num_planes;
-   // check if we're very close to any planes
-   iter = 0;
-   do {
-      p = WR_CELL(cell)->plane_list;
+   plane_list = WR_CELL(cell)->plane_list;
+   tab[0] = 0.001;
+   tab[1] = 0.0005;
+   tab[2] = 0.0001;
+   tab[3] = 0.0015;
+   tab[4] = 0.00055;
+   tab[5] = 0.00015;
+   for (k=0; k < 3; ++k) {
+      pos = loc->vec;
       changed = FALSE;
+      p = plane_list;
       for (i=0; i < n; ++i,++p) {
-         double dist = PortalDistPointFromPlane(p, loc);
-         if (dist < TOO_CLOSE) {
-            mx_scale_addeq_vec(vec, &p->normal, ADJUST_DIST-dist);
+         double dist = mx_dot_vec(&p->normal, &loc->vec) + p->plane_constant;
+         if (dist < tab[k]) {
+            mx_scale_addeq_vec(&pos, &p->normal, tab[k+3]-dist);
             changed = TRUE;
          }
       }
-      ++iter;
-   } while (changed && iter < n);
+      if (!changed)
+         return;
+      p = plane_list;
+      for (i=0; i < n; ++i,++p)
+         if (mx_dot_vec(&p->normal, &pos) + p->plane_constant < tab[k])
+            goto next_k;
+      loc->vec = pos;
+      return;
+   next_k:;
+   }
+}
+
+void PortalMovePointInsideCell(Location *loc)
+{
+   int cell;
+   PortalPlane *plane_list, *p;
+   int i, k, n;
+   bool changed;
+   mxs_vector pos;
+   double tab[10];
+
+   if (g_bSmallPortalRepel) {
+      PortalMovePointInsideCellOld(loc);
+      return;
+   }
+
+   cell = CellFromLoc(loc);
+   if (cell == CELL_INVALID)
+      return;
+
+   n = WR_CELL(cell)->num_planes;
+   plane_list = WR_CELL(cell)->plane_list;
+   tab[0] = 0.05;
+   tab[1] = 0.025;
+   tab[2] = 0.0125;
+   tab[3] = 0.08;
+   tab[4] = 0.01;
+   tab[5] = 0.06;
+   tab[6] = 0.03;
+   tab[7] = 0.015;
+   tab[8] = 0.01;
+   tab[9] = 0.012;
+   for (k=0; k < 5; ++k) {
+      pos = loc->vec;
+      changed = FALSE;
+      p = plane_list;
+      for (i=0; i < n; ++i,++p) {
+         double dist = mx_dot_vec(&p->normal, &loc->vec) + p->plane_constant;
+         if (dist < tab[k]) {
+            mx_scale_addeq_vec(&pos, &p->normal, tab[k+5]-dist);
+            changed = TRUE;
+         }
+      }
+      if (!changed)
+         return;
+      p = plane_list;
+      for (i=0; i < n; ++i,++p)
+         if (mx_dot_vec(&p->normal, &pos) + p->plane_constant < tab[k])
+            goto next_k;
+      loc->vec = pos;
+      return;
+   next_k:;
+   }
 }
 
 // This is a utility function for constructing
@@ -305,12 +392,12 @@ bool portal_crosses_bbox(PortalCell *r, PortalPolygonCore *p,
 
    for (i=0; i < p->num_vertices; ++i) {
       Vertex *v = &vpool[vlist[i]];
-      if (v->x > mn->x) code &= ~1;
-      if (v->x < mx->x) code &= ~2;
-      if (v->y > mn->y) code &= ~4;
-      if (v->y < mx->y) code &= ~8;
-      if (v->z > mn->z) code &= ~16;
-      if (v->z < mx->z) code &= ~32;
+      if (v->x >= mn->x) code &= ~1;
+      if (v->x <= mx->x) code &= ~2;
+      if (v->y >= mn->y) code &= ~4;
+      if (v->y <= mx->y) code &= ~8;
+      if (v->z >= mn->z) code &= ~16;
+      if (v->z <= mx->z) code &= ~32;
    }
    if (code) // trivial reject on some side
       return FALSE;

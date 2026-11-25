@@ -9,12 +9,19 @@
 
 #include <string.h>
 
+#include <dev2d.h>
 #include <md.h>
 #include <md_.h>
 #include <r3d.h>
 #include <lg.h>
 #include <mprintf.h>
 #include <g2.h> // g2s_point
+#include <lgd3d.h>
+#include <resmtl.h>
+#include <prim.h>
+#include <primfunc.h>
+
+EXTERN int mtl_only_convert_poly(int n, r3s_phandle *vp);
 
 extern void (*g_fp_md_set_alpha_data)(int, float);
 extern void (*g_fp_md_unset_alpha_data)(void);
@@ -63,11 +70,12 @@ void md_render_pgon(mds_pgon *p)
 
    // Alpha handling
    if (mdd.use_alpha) {
-      int ofs = ((type & MD_PGON_PRIM_MASK) == MD_PGON_PRIM_TMAP) ? 3 : 2;
-
-      float trans = md_amat(mdd.model, (uchar)p->verts[ofs * p->num])->trans;
-
-      g_fp_md_set_alpha_data(trans > 0.0f, trans * mdd.alpha_scale);
+      mds_pgon_aux *aux = (mds_pgon_aux *)&p->verts[(2 + ((type & MD_PGON_PRIM_MASK) == MD_PGON_PRIM_TMAP)) * p->num];
+      mds_amat *amat = md_amat(mdd.model, aux->mat);
+      if (amat != mdd_last_amat) {
+         mdd_last_amat = amat;
+         g_fp_md_set_alpha_data(amat->trans > 0.0f, amat->trans * mdd.alpha_scale);
+      }
    }
 
    switch (type&MD_PGON_COLOR_MASK) {
@@ -88,7 +96,6 @@ void md_render_pgon(mds_pgon *p)
       case MD_PGON_PRIM_SOLID:
       {
          r3_set_polygon_context(flag | R3_PL_POLYGON);
-         r3_draw_poly(p->num,mdd_vlist);
          break;
       }
       case MD_PGON_PRIM_WIRE:
@@ -98,23 +105,44 @@ void md_render_pgon(mds_pgon *p)
             r3_draw_line(mdd_vlist[j],mdd_vlist[i]);
             j = i;
          }
-         break;
+         return;
       }
       case MD_PGON_PRIM_TMAP: 
       {   
-         for (i=0,j=2*p->num;i<p->num;++j,++i) {
-            mdd_vlist[i]->grp.u = mdd.uvs[p->verts[j]].u;
-            mdd_vlist[i]->grp.v = mdd.uvs[p->verts[j]].v;
+         grs_bitmap *bm = mdd_vtext_tab[p->data];
+         if (bm && bm->extra && (((sMaterial *)bm->extra)->flags & kMtlTileScaled)) {
+            for (i=0,j=2*p->num;i<p->num;++j,++i) {
+               mdd_vlist[i]->grp.u = mdd.uvs[p->verts[j]].u * ((sMaterial *)bm->extra)->tileScale[0];
+               mdd_vlist[i]->grp.v = mdd.uvs[p->verts[j]].v * ((sMaterial *)bm->extra)->tileScale[1];
+            }
+         } else {
+            for (i=0,j=2*p->num;i<p->num;++j,++i) {
+               mdd_vlist[i]->grp.u = mdd.uvs[p->verts[j]].u;
+               mdd_vlist[i]->grp.v = mdd.uvs[p->verts[j]].v;
+            }
          }
          // Set the requested texture map and context
-         r3_set_texture(mdd_vtext_tab[p->data]);
+         r3_set_texture(bm);
+         lgd3d_set_texture_wrapping_for_bitmap(bm);
          r3_set_polygon_context(flag | R3_PL_POLYGON | mdd_tmap_mode);
-         r3_draw_poly(p->num,mdd_vlist);
+         if (bm && bm->extra && (((sMaterial *)bm->extra)->flags & kMtlHasLayers) && r3d_using_lgd3d) {
+            int res;
+            if (((sMaterial *)bm->extra)->flags & kMtlRenderMtlOnly) {
+               int (*convert)(int n, r3s_phandle *vp) = r3d_glob.prim_tab.convert_poly;
+               r3d_glob.prim_tab.convert_poly = mtl_only_convert_poly;
+               res = r3_draw_poly(p->num, mdd_vlist);
+               r3d_glob.prim_tab.convert_poly = convert;
+            } else
+               res = r3_draw_poly(p->num, mdd_vlist);
+            if (res != CLIP_ALL)
+               lgd3d_draw_material((sMaterial *)bm->extra, r3d_last_poly_n, r3d_last_poly_vlist, NULL,
+                                   &mdd.norms[p->norm], &mdd.points[p->verts[0]]);
+            return;
+         }
          break;
       }
+      default:
+         return;
    }
-
-   if (mdd.use_alpha) {
-      g_fp_md_unset_alpha_data();
-   }
+   r3_draw_poly(p->num,mdd_vlist);
 }

@@ -99,6 +99,7 @@ EXTERN void process_config_scripts(const char* prefix);
 //
 
 EXTERN BOOL find_file_in_config_path(char* targ, char* filename, char* path_var);
+EXTERN BOOL find_movie_file(char* targ, const char* filename);
 
 #endif // __CFGTOOL_H
 

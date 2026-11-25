@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drk_bind.cpp,v 1.14 2000/02/19 13:09:06 toml Exp $
 
 //dark binds processing
@@ -28,6 +27,8 @@
 
 #include <drkmislp.h>
 #include <drkplinv.h>
+#include <questapi.h>
+#include <drk_bind.h>
 #include <drkwswd.h>
 #include <memall.h>
 #include <dbmem.h>   // must be last header! 
@@ -165,10 +166,21 @@ zoomOut( void )
   player_cam->zoom = curzoom;
 }
 
+bool EyeZoomDisabled ()
+{
+   AutoAppIPtr(QuestData);
+   if (pQuestData->Exists("DISABLE_EYE_ZOOM") && pQuestData->Get("DISABLE_EYE_ZOOM"))
+      return TRUE;
+   return FALSE;
+}
+
 static char *EyeZoomInProc (char *, char *val, BOOL)
 {
    int i, count;
    BOOL bZoomIn;
+
+   if (EyeZoomDisabled() == TRUE)
+      return NULL;
 
    if (disallow_action_and_unwind())
       return NULL;
@@ -194,6 +206,9 @@ static char *EyeZoomOutProc (char *, char *val, BOOL)
 {
    int i, count;
    BOOL bZoomIn;
+
+   if (EyeZoomDisabled() == TRUE)
+      return NULL;
 
    if (disallow_action_and_unwind())
       return NULL;
@@ -293,7 +308,7 @@ static char *JumpBlockProc (char *, char *val, BOOL)
       else {
          SetJumpState (FALSE);
          if (g_mantling)
-            BreakMantle (PlayerObject ());
+            BreakMantle (PlayerObject (), TRUE);
       }
    }
 

@@ -10,6 +10,25 @@
 #define __APPNAME_H
 #include <lg.h>
 
+#ifdef EDITOR
+#define APP_TITLE "DromEd"
+#else
+
+#ifdef SHOCK
+#define APP_TITLE "System Shock 2"
+#endif
+
+#ifdef THIEF
+#define APP_TITLE "Thief 2"
+#endif
+
+#ifdef DEEPC
+#define APP_TITLE "Deep Cover"
+#endif
+
+#endif
+
+EXTERN char g_szAppName[];
 EXTERN const char* AppName(void);
 
 #define APPNAME AppName()

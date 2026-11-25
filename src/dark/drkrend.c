@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkrend.c,v 1.30 2000/01/06 18:49:19 BFarquha Exp $
 // air specific rendering code
 
@@ -46,6 +45,8 @@
 #include <weapbow.h>   // PlayerArrow()
 #include <drkrutil.h>  // dark rendering utilities
 
+#include <doorprop.h>
+#include <render.h>
 #include <dbmem.h>     // must be last header
 
 // hold old portal render call, if we need it
@@ -53,6 +54,7 @@ static void (*next_render_call)(ObjID o, uchar *clut, ulong fragment)=NULL;
 static BOOL (*next_visible_call)(ObjID o);
 static BOOL (*next_block_call)(ObjID o1, ObjID o2);
 static void (*next_overlay_call)(void);
+static BOOL g_bDarkZCompArm;
 
 // this is at end of file
 void dark_render_object(ObjID o, uchar *clut, ulong fragment);
@@ -74,6 +76,8 @@ void dark_init_object_rend(void)
    portal_render_overlays_cback = dark_render_overlays;
 
    _darkru_attached_obj_init();
+
+   g_bDarkZCompArm = config_is_defined("dark_zcomp_arm");
 }
 
 void dark_term_object_rend(void)
@@ -184,12 +188,27 @@ static void dark_render_overlays(void)
 {
    EXTERN BOOL g_lgd3d;
    EXTERN BOOL g_zbuffer;
+   EXTERN Position portal_camera_pos;
+   double zn, zf;
+   BOOL bZCompArm = g_bDarkZCompArm;
 
-   if ((g_lgd3d)&&(g_zbuffer))
-      lgd3d_set_zcompare(FALSE);
+   if (!bZCompArm)
+   {
+      if ((g_lgd3d)&&(g_zbuffer))
+         lgd3d_set_zcompare(FALSE);
+   }
+   else if ((g_lgd3d)&&(g_zbuffer))
+   {
+      lgd3d_get_znearfar(&zn, &zf);
+      SetZNearFar(0.1, 20);
+      if (PlayerArm() != OBJ_NULL)
+         lgd3d_clear_z_rect(0, 0, fix_int(fix_ceil(fix_make(grd_canvas->bm.w, 0))), fix_int(fix_ceil(fix_make(grd_canvas->bm.h, 0))));
+   }
 
    if (PlayerArm() != OBJ_NULL)
    {
+      Location **ppLoc;
+      Location *pOldLoc;
       int nTime;
       if (PROPERTY_GET(g_pIsInvisibleProperty, PlayerObject(), &nTime))
       {
@@ -222,11 +241,25 @@ static void dark_render_overlays(void)
          }
       }
 
-      rendobj_render_object(PlayerArm(),NULL,0);
+      ppLoc = DoorGetStaticLightLocSlot(PlayerArm());
+      if (ppLoc)
+      {
+         pOldLoc = *ppLoc;
+         *ppLoc = &portal_camera_pos.loc;
+      }
+      rendobj_render_object_attached(PlayerArm(),bZCompArm);
+      if (ppLoc)
+         *ppLoc = pOldLoc;
+
+      if ((bZCompArm)&&(g_lgd3d)&&(g_zbuffer))
+      {
+         lgd3d_set_zcompare(FALSE);
+         SetZNearFar(zn, zf);
+      }
    }
 
    if (PlayerArrow() != OBJ_NULL)
-      rendobj_render_object(PlayerArrow(),NULL,0);
+      rendobj_render_object_attached(PlayerArrow(),bZCompArm);
 
    if ((g_lgd3d)&&(g_zbuffer))
       lgd3d_set_zcompare(TRUE);

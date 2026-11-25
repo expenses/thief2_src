@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/ai/aipathdb.cpp,v 1.97 2000/03/08 22:11:02 toml Exp $
 //
@@ -24,6 +23,7 @@
 #include <allocapi.h>
 #include <config.h>
 #include <cfgdbg.h>
+#include <objremap.h>
 #include <objpos.h>
 #include <objsys.h>
 #include <objlight.h>
@@ -329,17 +329,17 @@ int g_AIQualityWatch = 0;
 //
 
 #define MAX_LINKS_FROM_CELL      24
-#define MAX_VERTICES             0xfffe          // in g_AIPathDB.m_Vertices array
+#define MAX_VERTICES             0xfffffffe      // in g_AIPathDB.m_Vertices array
 
 // How many we can actually store:
-#define MAX_CELL2CELL_LINKS      0xfffe          // in g_AIPathCell2Cell array
+#define MAX_CELL2CELL_LINKS      0xfffffffe      // in g_AIPathCell2Cell array
 
 // How many we can process. We want to allow a little play, since we links get postprocessed and
 // whittled down to below MAX_CELL2CELL_LINKS:
 #define MAX_PROCESSED_CELL2CELL_LINKS 0x0001fffe
 
 
-#define MAX_CELL2VERTEX_LINKS    0xfffe          // in g_AIPathDB.m_nVertices array
+#define MAX_CELL2VERTEX_LINKS    0xfffffffe      // in g_AIPathDB.m_nVertices array
 
 #ifdef EDITOR
 const int PATH_PT_OPEN = 0;   // cell vertex is in the open
@@ -349,7 +349,12 @@ const int PATH_PT_CLIFF = 2;  // cell vertex is at the edge of a cliff
 
 cAIPathDB g_AIPathDB;
 
+// version of a pathfinding database built by an older editor (0 = current)
+int g_AIPathDBVersion;
 BOOL g_fAIPathFindInited = FALSE;
+
+#define kAIPathDBVersionTag     0x30524556   // "VER0", version in the high nibble of the last byte
+#define kAIPathDBVersionTagMask 0xf0ffffff
 
 ///////////////////////////////////////
 
@@ -573,6 +578,7 @@ void cAIPathDB::Term()
       m_FleeRegions.DestroyAll();
 
       g_fAIPathFindInited = FALSE;
+      g_AIPathDBVersion = 0;
    }
 }
 
@@ -2206,8 +2212,6 @@ static void PostProcessModifiedOkBits()
    for (cell1 = 1; cell1 <= g_AIPathDB.m_nCells; cell1++)
    {
       iFirstCell1 = g_AIPathDB.m_Cells[cell1].firstCell;
-      if (g_AIPathDB.m_Cells[cell1].wrapFlags & IDWRAP_Cell2Cell)
-         iFirstCell1 += MAX_CELL2CELL_LINKS;
 
       iCellLimit1 = iFirstCell1 + g_AIPathDB.m_Cells[cell1].cellCount;
       pCell1To2Link = 0;
@@ -2680,10 +2684,9 @@ static BOOL __fastcall AddSplitCell(tAIPathCellID origCell, sAIPathCell2VertexLi
    g_AIPathDB.m_nCells++;
 
    g_AIPathDB.m_Cells[g_AIPathDB.m_nCells].firstVertex   = (tAIPathVertexIDPacked) (g_AIPathDB.m_nCellVertices+1);
-   g_AIPathDB.m_Cells[g_AIPathDB.m_nCells].vertexCount   = (uchar) nVerts;
+   g_AIPathDB.m_Cells[g_AIPathDB.m_nCells].vertexCount   = (ushort) nVerts;
    g_AIPathDB.m_Cells[g_AIPathDB.m_nCells].plane         = g_AIPathDB.m_Cells[origCell].plane;
    g_AIPathDB.m_Cells[g_AIPathDB.m_nCells].pathFlags     = 0;
-   g_AIPathDB.m_Cells[g_AIPathDB.m_nCells].wrapFlags     = 0;
 
    g_AIPathDB.m_nCellVertices += nVerts;
 
@@ -4201,9 +4204,6 @@ void PostProcessNarrow()
 
       i = g_AIPathDB.m_Cells[cell].firstCell;
 
-      if (g_AIPathDB.m_Cells[cell].wrapFlags & IDWRAP_Cell2Cell)
-         i += MAX_CELL2CELL_LINKS;
-
       int                iLimit = i + g_AIPathDB.m_Cells[cell].cellCount;
       sAIPathCellLink *  pLink;
       mxs_vector         endA, endB;
@@ -4603,7 +4603,6 @@ static void ShrinkLinks()
    tAIPathCellID pci_1;
    int nLinkIx;
    int nNumRemovedLinks = 0;
-   BOOL bDidWrappedLink = FALSE;
 
 
 #ifdef EDITOR
@@ -4639,32 +4638,18 @@ static void ShrinkLinks()
                continue;
 
             nLinkIx = g_AIPathDB.m_Cells[pci_1].firstCell;
-            if (g_AIPathDB.m_Cells[pci_1].wrapFlags & IDWRAP_Cell2Cell)
-            {
-               bDidWrappedLink = TRUE;
-               nLinkIx += MAX_CELL2CELL_LINKS;
-            }
 
             if ((i >= nLinkIx) && (i < (nLinkIx+g_AIPathDB.m_Cells[pci_1].cellCount))) // deleted link is within range.
                g_AIPathDB.m_Cells[pci_1].cellCount--;
             else if (i < nLinkIx) // deleted link is before this one, so just decrement firstCell
             {
                g_AIPathDB.m_Cells[pci_1].firstCell--;
-               if (g_AIPathDB.m_Cells[pci_1].firstCell >= MAX_CELL2CELL_LINKS)
-               {
-                  g_AIPathDB.m_Cells[pci_1].wrapFlags |= IDWRAP_Cell2Cell; // Redundant, yes.
-                  mprintf("Resetting wrapped link @%d\n", pci_1);
-                  g_AIPathDB.m_Cells[pci_1].firstCell -= MAX_CELL2CELL_LINKS;
-               }
             }
          }
 
          i--; // compensate for loop-end autoincrement.
       }
    }
-
-   if (bDidWrappedLink)
-      mprintf("Encountered Wrapped Links!\n");
 
    mprintf("\n   ... Removed %d links\n", nNumRemovedLinks);
 
@@ -5110,16 +5095,8 @@ BOOL AIPathFindDBBuild()
             TIMER_Clear(PathLinks);
             goto done_links_error;
          }
-         else if ((g_AIPathDB.m_nLinks + 1) >= MAX_CELL2CELL_LINKS)
-         {
-            g_AIPathDB.m_Cells[pci_1].firstCell
-               = (tAIPathCell2CellLinkIDPacked)((g_AIPathDB.m_nLinks + 1)-MAX_CELL2CELL_LINKS);
-            g_AIPathDB.m_Cells[pci_1].wrapFlags |= IDWRAP_Cell2Cell;
-            mprintf("Setting wrapped link! Cell=%d\n", pci_1);
-         }
          else
          {
-            g_AIPathDB.m_Cells[pci_1].wrapFlags &= ~IDWRAP_Cell2Cell;
             g_AIPathDB.m_Cells[pci_1].firstCell
                = (tAIPathCell2CellLinkIDPacked)(g_AIPathDB.m_nLinks + 1);
          }
@@ -5404,9 +5381,12 @@ done:
 // also bump the version on the ai room database (in roomloop.cpp)
 
 static TagFileTag g_AIPathTag        = { "AIPATH" };
-static TagVersion g_AIPathTagVersion = { 3, 3 };
+static TagVersion g_AIPathTagVersion = { 3, 4 };
+// older databases, loaded through the legacy path
+static TagVersion g_AIPathTagVersion3 = { 3, 3 };
+static TagVersion g_AIPathTagVersion1 = { 2, 8 };
 
-static BOOL OpenPathTagFile(ITagFile* pTagFile)
+static __forceinline BOOL OpenPathTagFile(ITagFile* pTagFile, int *pLegacyVersion = NULL)
 {
    HRESULT result;
    TagVersion v = g_AIPathTagVersion;
@@ -5415,7 +5395,21 @@ static BOOL OpenPathTagFile(ITagFile* pTagFile)
 
    if (result == S_OK)
    {
-      if (v.major != g_AIPathTagVersion.major || v.minor != g_AIPathTagVersion.minor)
+      if (v.major == g_AIPathTagVersion.major && v.minor == g_AIPathTagVersion.minor)
+         ;
+      else if (v.major == g_AIPathTagVersion3.major && v.minor == g_AIPathTagVersion3.minor)
+      {
+         if (pLegacyVersion)
+            *pLegacyVersion = 3;
+         return TRUE;
+      }
+      else if (v.major == g_AIPathTagVersion1.major && v.minor == g_AIPathTagVersion1.minor)
+      {
+         if (pLegacyVersion)
+            *pLegacyVersion = 1;
+         return TRUE;
+      }
+      else
       {
          pTagFile->CloseBlock();
          Warning (("File contains old AI path data, data not loaded.\n"));
@@ -5432,26 +5426,368 @@ static BOOL OpenPathTagFile(ITagFile* pTagFile)
 #define ArrToMoveParm(arr) ((char *)((arr).AsPointer()))
 
 
+struct sAIPathCellLegacy // 32 bytes
+{
+   ushort firstVertex;
+   ushort firstCell;
+   ushort plane;
+   ushort next;
+   ushort bestNeighbor;
+   ushort linkFromNeighbor;
+   uchar  vertexCount;
+   BYTE   pathFlags;
+   uchar  cellCount;
+   uchar  pad;
+   cMxsVector center;
+
+   uint m_LightLevel : 4;
+   uint m_IsRamp : 1;
+   uint m_IsStair : 1;
+   uint m_StairSize : 2;
+
+   uint m_Volume : 3;
+   uint m_CeilingHeight : 3;
+   uint m_Doorway : 1;
+   uint m_Corner : 1;
+
+   uint m_CliffEdge : 1;
+   uint m_Water : 1;
+   uint pad30_2 : 6;
+
+   uint pad31 : 8;
+};
+
+struct sAIPathCellLinkLegacy // 8 bytes
+{
+   ushort dest;
+   ushort vertex_1;
+   ushort vertex_2;
+   uchar  okBits;
+   uchar  cost;
+};
+
+struct sAILinkDataLegacy // 4 bytes
+{
+   ushort id;
+   uchar  bits;
+   uchar  pad;
+};
+
+#define kAIPathLegacyMaxEntries (0xfffe)
+
+static void ClearLegacyOkBits(tAIPathOkBits *pOkBits)
+{
+   tAIPathOkBits bits = *pOkBits;
+   if (bits & kAIOK_LegacyUnused)
+      *pOkBits = bits & ~kAIOK_LegacyUnused;
+}
+
+static void ConvertLegacyCell(sAIPathCell *pCell, const sAIPathCellLegacy *pOld)
+{
+   pCell->firstVertex = pOld->firstVertex;
+   pCell->firstCell = pOld->firstCell;
+   pCell->plane = pOld->plane;
+   pCell->next = pOld->next;
+   pCell->bestNeighbor = pOld->bestNeighbor;
+   pCell->linkFromNeighbor = pOld->linkFromNeighbor;
+   pCell->vertexCount = pOld->vertexCount;
+   pCell->pathFlags = pOld->pathFlags;
+   pCell->cellCount = pOld->cellCount;
+   pCell->center = pOld->center;
+   pCell->m_LightLevel = pOld->m_LightLevel;
+   pCell->m_IsRamp = pOld->m_IsRamp;
+   pCell->m_IsStair = pOld->m_IsStair;
+   pCell->m_StairSize = pOld->m_StairSize;
+   pCell->m_Volume = pOld->m_Volume;
+   pCell->m_CeilingHeight = pOld->m_CeilingHeight;
+   pCell->m_Doorway = pOld->m_Doorway;
+   pCell->m_Corner = pOld->m_Corner;
+   pCell->m_CliffEdge = pOld->m_CliffEdge;
+   pCell->m_Water = pOld->m_Water;
+   pCell->pad30_2 = pOld->pad30_2;
+   pCell->pad31 = pOld->pad31;
+}
+
+static void AIPathFindReadLegacy(ITagFile * pTagFile, BOOL *pRehint)
+{
+   int size;
+   int i, j;
+   uint n;
+
+   LGALLOC_PUSH_CREDIT();
+
+   int versionTag = 0;
+   pTagFile->Move((char*)&versionTag, sizeof(int));
+
+   pTagFile->Move((char*)&g_AIPathDB.m_nCells, sizeof(tAIPathCellID));
+   g_AIPathDB.m_Cells.SetSize(g_AIPathDB.m_nCells+1);
+   for (n = 0; n <= g_AIPathDB.m_nCells; n++)
+   {
+      sAIPathCellLegacy oldCell;
+      pTagFile->Move((char*)&oldCell, sizeof(sAIPathCellLegacy));
+      ConvertLegacyCell(&g_AIPathDB.m_Cells[n], &oldCell);
+   }
+
+   pTagFile->Move((char*)&g_AIPathDB.m_nPlanes, sizeof(tAIPathCellID));
+   g_AIPathDB.m_Planes.SetSize(g_AIPathDB.m_nPlanes+1);
+   pTagFile->Move(ArrToMoveParm(g_AIPathDB.m_Planes), sizeof(sAIPathCellPlane) * (g_AIPathDB.m_nPlanes+1));
+
+   pTagFile->Move((char*)&g_AIPathDB.m_nVertices, sizeof(tAIPathVertexID));
+   g_AIPathDB.m_Vertices.SetSize(g_AIPathDB.m_nVertices+1);
+   pTagFile->Move(ArrToMoveParm(g_AIPathDB.m_Vertices), sizeof(sAIPathVertex) * (g_AIPathDB.m_nVertices+1));
+
+   pTagFile->Move((char*)&g_AIPathDB.m_nLinks, sizeof(tAIPathCell2CellLinkID));
+   g_AIPathDB.m_Links.SetSize(g_AIPathDB.m_nLinks+1);
+   for (n = 0; n <= g_AIPathDB.m_nLinks; n++)
+   {
+      sAIPathCellLinkLegacy oldLink;
+      pTagFile->Move((char*)&oldLink, sizeof(sAIPathCellLinkLegacy));
+      sAIPathCellLink *pLink = &g_AIPathDB.m_Links[n];
+      pLink->dest = oldLink.dest;
+      pLink->vertex_1 = oldLink.vertex_1;
+      pLink->vertex_2 = oldLink.vertex_2;
+      pLink->okBits = oldLink.okBits;
+      pLink->cost = oldLink.cost;
+      pLink->pad = 0;
+   }
+
+   pTagFile->Move((char*)&g_AIPathDB.m_nCellVertices, sizeof(tAIPathCell2VertexLinkID));
+   g_AIPathDB.m_CellVertices.SetSize(g_AIPathDB.m_nCellVertices+1);
+   pTagFile->Move(ArrToMoveParm(g_AIPathDB.m_CellVertices), sizeof(sAIPathCell2VertexLink) * (g_AIPathDB.m_nCellVertices+1));
+
+   pTagFile->Move((char*)&size, sizeof(int));
+   *pRehint = (size != gMaxObjID);
+
+   g_AIPathDB.m_nObjHints = size;
+   g_AIPathDB.m_ObjHints.SetSize(g_AIPathDB.m_nObjHints);
+   memset(g_AIPathDB.m_ObjHints, 0, sizeof(tAIPathCellID) * g_AIPathDB.m_nObjHints);
+
+   pTagFile->Move(ArrToMoveParm(g_AIPathDB.m_ObjHints), sizeof(tAIPathCellID) * size);
+   if (ObjMappingTableActive())
+   {
+      int nHints = size;
+      tAIPathCellID *pOldHints = g_AIPathDB.m_ObjHints.Detach();
+
+      g_AIPathDB.m_ObjHints.SetSize(size);
+      for (i = 0; i < size; i++)
+      {
+         ObjID mapped = ObjRemapOnLoad(i);
+         if (mapped >= nHints)
+         {
+            g_AIPathDB.m_ObjHints.Grow(mapped - nHints + 1);
+            nHints = mapped + 1;
+         }
+         g_AIPathDB.m_ObjHints[mapped] = pOldHints[i];
+      }
+      (*f_free)(pOldHints);
+   }
+
+   pTagFile->Move((char*)&g_AIPathDB.m_nCellObjMaps, sizeof(int));
+   g_AIPathDB.m_CellObjMap.SetSize(g_AIPathDB.m_nCellObjMaps);
+   pTagFile->Move(ArrToMoveParm(g_AIPathDB.m_CellObjMap), sizeof(sAIPathCellObjMap) * g_AIPathDB.m_nCellObjMaps);
+   if (ObjMappingTableActive())
+   {
+      for (i = 0; i < g_AIPathDB.m_nCellObjMaps; i++)
+         g_AIPathDB.m_CellObjMap[i].objID = ObjRemapOnLoad(g_AIPathDB.m_CellObjMap[i].objID);
+   }
+
+   for (i = 0; i < kAIZone_Num; i++)
+   {
+      g_AIPathDB.m_ZoneDatabases[i].m_CellZones.SetSize(g_AIPathDB.m_nCells+1);
+      pTagFile->Move(ArrToMoveParm(g_AIPathDB.m_ZoneDatabases[i].m_CellZones), sizeof(tAIPathZone) * (g_AIPathDB.m_nCells+1));
+      pTagFile->Move((char *)&g_AIPathDB.m_ZoneDatabases[i].m_nZones, sizeof(int));
+
+      sZoneOkBitsMap *pMap;
+      sZoneOkBitsMap  map;
+      uchar           oldOkBits;
+
+      pTagFile->Move((char *)&map.key, sizeof(long));
+      pTagFile->Move((char *)&oldOkBits, sizeof(uchar));
+
+      while (map.key != 0)
+      {
+         pMap = new sZoneOkBitsMap;
+
+         pMap->key = map.key;
+         pMap->okBits = oldOkBits;
+
+         g_AIPathDB.m_ZoneDatabases[i].m_ZonePairTable.Insert(pMap);
+
+         pTagFile->Move((char *)&map.key, sizeof(long));
+         pTagFile->Move((char *)&oldOkBits, sizeof(uchar));
+      }
+
+      if (g_AIPathDBVersion == 2 || g_AIPathDBVersion == 1)
+      {
+         for (j = 1; j < kAIZone_Num; j++)
+         {
+            g_AIPathDB.m_ZoneDatabases[j].m_CellZones.SetSize(g_AIPathDB.m_nCells+1);
+            for (n = 0; n <= g_AIPathDB.m_nCells; n++)
+               g_AIPathDB.m_ZoneDatabases[j].m_CellZones[n] = 0;
+         }
+         break;
+      }
+   }
+
+#ifndef NO_CELLDOOR_SAVELOAD
+   size = 0;
+   pTagFile->Move((char*)&size, sizeof(int));
+   g_AIPathDB.m_CellDoors.SetSize(size);
+   pTagFile->Move(ArrToMoveParm(g_AIPathDB.m_CellDoors), sizeof(sAICellDoor) * size);
+
+   for (i = 0; i < size; i++)
+   {
+      g_AIPathDB.m_CellDoors[i].door = ObjRemapOnLoad(g_AIPathDB.m_CellDoors[i].door);
+      g_AIPathDB.m_CellToDoorsTable.Insert(&g_AIPathDB.m_CellDoors[i]);
+   }
+#endif
+
+   if (g_AIPathDBVersion != 1)
+   {
+      pTagFile->Move((char *)&size, sizeof(int));
+      g_AIPathDB.m_MovableCells.SetSize(size);
+
+      for (i=0; i<size; i++)
+      {
+         pTagFile->Move((char *)&g_AIPathDB.m_MovableCells[i].movingObj, sizeof(ObjID));
+         g_AIPathDB.m_MovableCells[i].movingObj = ObjRemapOnLoad(g_AIPathDB.m_MovableCells[i].movingObj);
+         pTagFile->Move((char *)&g_AIPathDB.m_MovableCells[i].cellID, sizeof(tAIPathCellID));
+         pTagFile->Move((char *)&g_AIPathDB.m_MovableCells[i].objVec, sizeof(cMxsVector));
+
+         int waypoint_size;
+         pTagFile->Move((char *)&waypoint_size, sizeof(int));
+         g_AIPathDB.m_MovableCells[i].waypointLinkList.SetSize(waypoint_size);
+
+         for (j=0; j<waypoint_size; j++)
+         {
+            sAIWaypointLinks *pWaypointLinks = &g_AIPathDB.m_MovableCells[i].waypointLinkList[j];
+
+            pTagFile->Move((char *)&pWaypointLinks->waypointObj, sizeof(ObjID));
+            pWaypointLinks->waypointObj = ObjRemapOnLoad(pWaypointLinks->waypointObj);
+
+            int link_size;
+            pTagFile->Move((char *)&link_size, sizeof(int));
+            pWaypointLinks->linkList.SetSize(link_size);
+            for (int k = 0; k < link_size; k++)
+            {
+               sAILinkDataLegacy oldData;
+               pTagFile->Move((char *)&oldData, sizeof(sAILinkDataLegacy));
+               sAILinkData *pData = &pWaypointLinks->linkList[k];
+               pData->id = oldData.id;
+               pData->bits = oldData.bits;
+            }
+         }
+      }
+   }
+
+   if (g_AIPathDB.m_nCells >= kAIPathLegacyMaxEntries)
+   {
+      Warning (("g_AIPathDB.m_nCells is really large! Setting to 0\n"));
+      g_AIPathDB.m_nCells = 0;
+   }
+
+   if (g_AIPathDB.m_nVertices >= kAIPathLegacyMaxEntries)
+   {
+      Warning (("g_AIPathDB.m_nVertices is really large! Setting to 0\n"));
+      g_AIPathDB.m_nVertices = 0;
+   }
+
+   if (g_AIPathDB.m_nLinks >= kAIPathLegacyMaxEntries)
+   {
+      Warning (("g_AIPathDB.m_nLinks is really large! Setting to 0\n"));
+      g_AIPathDB.m_nLinks = 0;
+   }
+
+   if (g_AIPathDB.m_nCellVertices >= kAIPathLegacyMaxEntries)
+   {
+      Warning (("g_AIPathDB.m_nCellVertices is really large! Setting to 0\n"));
+      g_AIPathDB.m_nCellVertices = 0;
+   }
+
+   g_AIPathDB.m_Marks.SetSize(g_AIPathDB.m_nCells + 1);
+   memset(g_AIPathDB.m_Marks, 0, (g_AIPathDB.m_nCells + 1) * sizeof(sbool));
+   g_AIPathDB.m_BestCostToReach.SetSize(g_AIPathDB.m_nCells + 1);
+
+   if (g_AIPathDBVersion == 2 || g_AIPathDBVersion == 1)
+      g_AIPathDB.m_nNumFleeRegions = 0;
+   else
+   {
+      pTagFile->Move((char *)&g_AIPathDB.m_nNumFleeRegions, sizeof(int));
+      int nNum;
+      pTagFile->Move((char *)&nNum, sizeof(int));
+      for (i = 0; i < nNum; i++)
+      {
+         sFleeRegionData *pData;
+         pData = new sFleeRegionData;
+         pTagFile->Move((char *)pData, sizeof(sFleeRegionData));
+         pData->id = ObjRemapOnLoad(pData->id);
+         g_AIPathDB.m_FleeRegions.Insert(pData);
+      }
+   }
+
+   LGALLOC_POP_CREDIT();
+
+   if (g_AIPathDBVersion != 2 && g_AIPathDBVersion != 1)
+   {
+      float ignored;
+      pTagFile->Move((char *)&ignored, sizeof(float));
+      return;
+   }
+
+   for (n = 0; n < g_AIPathDB.m_nLinks; n++)
+   {
+      ClearLegacyOkBits(&g_AIPathDB.m_Links[n].okBits);
+   }
+
+   tHashSetHandle handle;
+   sZoneOkBitsMap *pZoneMap = g_AIPathDB.m_ZoneDatabases[kAIZone_Normal].m_ZonePairTable.GetFirst(handle);
+   while (pZoneMap != NULL)
+   {
+      ClearLegacyOkBits(&pZoneMap->okBits);
+      pZoneMap = g_AIPathDB.m_ZoneDatabases[kAIZone_Normal].m_ZonePairTable.GetNext(handle);
+   }
+
+   for (n = 0; n < g_AIPathDB.m_MovableCells.Size(); n++)
+   {
+      for (i = 0; i < (int)g_AIPathDB.m_MovableCells[n].waypointLinkList.Size(); i++)
+      {
+         sAIWaypointLinks *pWaypointLinks = &g_AIPathDB.m_MovableCells[n].waypointLinkList[i];
+         for (j = 0; j < (int)pWaypointLinks->linkList.Size(); j++)
+         {
+            ClearLegacyOkBits(&pWaypointLinks->linkList[j].bits);
+         }
+      }
+   }
+}
+
 void AIPathFindRead(ITagFile * pTagFile)
 {
    g_AIPathDB.Term();
 
+   g_AIPathDBVersion = 0;
    BOOL rehint = FALSE;
-   
-   if (!OpenPathTagFile(pTagFile))
+   if (!OpenPathTagFile(pTagFile, &g_AIPathDBVersion))
       return;
 
    pTagFile->Move((char*)&g_fAIPathFindInited, sizeof(int));
 
-   if (g_fAIPathFindInited)
+   if (g_fAIPathFindInited && g_AIPathDBVersion)
+      AIPathFindReadLegacy(pTagFile, &rehint);
+   else if (g_fAIPathFindInited)
    {
       int size;
       int i, j;
 
       LGALLOC_PUSH_CREDIT();
 
-      int obsolete;
-      pTagFile->Move((char*)&obsolete, sizeof(int));
+      int versionTag = 0;
+      pTagFile->Move((char*)&versionTag, sizeof(int));
+      if ((versionTag & kAIPathDBVersionTagMask) == kAIPathDBVersionTag)
+      {
+         g_AIPathDBVersion = (versionTag >> 24) & 0xf;
+         if (g_AIPathDBVersion > 3)
+            g_AIPathDBVersion = 0;
+      }
 
       pTagFile->Move((char*)&g_AIPathDB.m_nCells, sizeof(tAIPathCellID));
       g_AIPathDB.m_Cells.SetSize(g_AIPathDB.m_nCells+1);
@@ -5486,10 +5822,33 @@ void AIPathFindRead(ITagFile * pTagFile)
       memset(g_AIPathDB.m_ObjHints, 0, sizeof(tAIPathCellID) * g_AIPathDB.m_nObjHints);
 
       pTagFile->Move(ArrToMoveParm(g_AIPathDB.m_ObjHints), sizeof(tAIPathCellID) * size);
+      if (ObjMappingTableActive())
+      {
+         tAIPathCellID *pOldHints = g_AIPathDB.m_ObjHints.Detach();
+         int nHints = size;
+
+         g_AIPathDB.m_ObjHints.Grow(nHints);
+         for (i = 0; i < size; i++)
+         {
+            ObjID mapped = ObjRemapOnLoad(i);
+            if (mapped >= nHints)
+            {
+               g_AIPathDB.m_ObjHints.Grow(mapped - nHints + 1);
+               nHints = mapped + 1;
+            }
+            g_AIPathDB.m_ObjHints[mapped] = pOldHints[i];
+         }
+         (*f_free)(pOldHints);
+      }
 
       pTagFile->Move((char*)&g_AIPathDB.m_nCellObjMaps, sizeof(int));
       g_AIPathDB.m_CellObjMap.SetSize(g_AIPathDB.m_nCellObjMaps);
       pTagFile->Move(ArrToMoveParm(g_AIPathDB.m_CellObjMap), sizeof(sAIPathCellObjMap) * g_AIPathDB.m_nCellObjMaps);
+      if (ObjMappingTableActive())
+      {
+         for (i = 0; i < g_AIPathDB.m_nCellObjMaps; i++)
+            g_AIPathDB.m_CellObjMap[i].objID = ObjRemapOnLoad(g_AIPathDB.m_CellObjMap[i].objID);
+      }
 
       // New for 3.2, multiple pathfinding zones:
       for (i = 0; i < kAIZone_Num; i++)
@@ -5525,7 +5884,10 @@ void AIPathFindRead(ITagFile * pTagFile)
       pTagFile->Move(ArrToMoveParm(g_AIPathDB.m_CellDoors), sizeof(sAICellDoor) * size);
 
       for (i = 0; i < size; i++)
+      {
+         g_AIPathDB.m_CellDoors[i].door = ObjRemapOnLoad(g_AIPathDB.m_CellDoors[i].door);
          g_AIPathDB.m_CellToDoorsTable.Insert(&g_AIPathDB.m_CellDoors[i]);
+      }
 #endif
 
       pTagFile->Move((char *)&size, sizeof(int));
@@ -5534,6 +5896,7 @@ void AIPathFindRead(ITagFile * pTagFile)
       for (i=0; i<size; i++)
       {
          pTagFile->Move((char *)&g_AIPathDB.m_MovableCells[i].movingObj, sizeof(ObjID));
+         g_AIPathDB.m_MovableCells[i].movingObj = ObjRemapOnLoad(g_AIPathDB.m_MovableCells[i].movingObj);
          pTagFile->Move((char *)&g_AIPathDB.m_MovableCells[i].cellID, sizeof(tAIPathCellID));
          pTagFile->Move((char *)&g_AIPathDB.m_MovableCells[i].objVec, sizeof(cMxsVector));
 
@@ -5546,6 +5909,7 @@ void AIPathFindRead(ITagFile * pTagFile)
             sAIWaypointLinks *pWaypointLinks = &g_AIPathDB.m_MovableCells[i].waypointLinkList[j];
 
             pTagFile->Move((char *)&pWaypointLinks->waypointObj, sizeof(ObjID));
+            pWaypointLinks->waypointObj = ObjRemapOnLoad(pWaypointLinks->waypointObj);
 
             int link_size;
             pTagFile->Move((char *)&link_size, sizeof(int));
@@ -5591,6 +5955,7 @@ void AIPathFindRead(ITagFile * pTagFile)
          sFleeRegionData *pData;
          pData = new sFleeRegionData;
          pTagFile->Move((char *)pData, sizeof(sFleeRegionData));
+         pData->id = ObjRemapOnLoad(pData->id);
          g_AIPathDB.m_FleeRegions.Insert(pData);
       }
 
@@ -5633,8 +5998,10 @@ void AIPathFindWrite(ITagFile * pTagFile)
 
    if (g_fAIPathFindInited)
    {
-      int obsolete;
-      pTagFile->Move((char*)&obsolete, sizeof(int));
+      int versionTag = 0;
+      if (g_AIPathDBVersion)
+         versionTag = (g_AIPathDBVersion << 24) | kAIPathDBVersionTag;
+      pTagFile->Move((char*)&versionTag, sizeof(int));
 
       if (g_AIPathDB.m_nCells >= MAX_CELLS)
       {
@@ -5765,7 +6132,7 @@ void AIPathFindWrite(ITagFile * pTagFile)
 
 
       // New for 3.1, store Large Door Size.
-      float ignored;
+      float ignored = 0;
       pTagFile->Move((char *)&ignored, sizeof(float));
 
    }

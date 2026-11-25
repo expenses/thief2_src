@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/framewrk/gameapp.c,v 1.47 2000/02/19 13:16:38 toml Exp $
 
 #include <string.h>
@@ -107,7 +106,10 @@ void quit_game(void)
 
 static void screen_dump(char *str)
 {
-   SetScreenDump(str); 
+   if (str)
+      SetScreenDump(str);
+   else
+      SetScreenDump("");
 }
 
 

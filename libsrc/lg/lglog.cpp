@@ -41,7 +41,7 @@
 #endif
 
 #define kMaxPath            260
-#define kLogScratchBufLen   1024
+#define kLogScratchBufLen   2048
 
 ///////////////////////////////////////
 
@@ -63,11 +63,10 @@ int __Debug_False = 0;
 
 static FILE *hLogFile;
 
-const int kDebugIndentTextLen = 2;
+const int kDebugIndentTextLen = 3;
 const int kMaxIndent = 250;
 const int kMaxIndentSpaces = kDebugIndentTextLen * kMaxIndent;
 
-static const char * pszOptionsIniFileName = "lg.ini";
 static const char * pszDebugSection = "DebugOptions";
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -122,27 +121,16 @@ sLGLog::sLGLog()
     char szDevIniFile[kMaxPath + 1];
     char szDefualtLog[kMaxPath + 1];
 
-    ::GetModuleFileName(GetModuleHandle(0), szDefualtLog, kMaxPath);
+    ::GetModuleFileName(GetModuleHandle(0), szDevIniFile, kMaxPath);
+    char * pExeName = strrchr(szDevIniFile, '\\');
+    pExeName = pExeName ? pExeName + 1 : szDevIniFile;
+    sprintf(szDefualtLog, ".\\%s", pExeName);
     char * pEndPath = strrchr(szDefualtLog, '.');
     if (pEndPath)
         *pEndPath = 0;
     strcat(szDefualtLog, ".log");
 
-    // Load options from .ini file, checking for lg.ini in CWD, then Windows directory
-    strcpy(szDevIniFile, szDefualtLog);
-    pEndPath = strrchr(szDevIniFile, '\\');
-    if (pEndPath)
-        *pEndPath = 0;
-    else
-        szDevIniFile[0] = 0;
-
-    strcat(szDevIniFile, "\\");
-    strcat(szDevIniFile, pszOptionsIniFileName);
-
-    if (!FileExists(szDevIniFile))
-        {
-        strcpy(szDevIniFile, pszOptionsIniFileName);
-        }
+    strcpy(szDevIniFile, ".\\lg.ini");
 
     fFlags = (GetPrivateProfileInt(pszDebugSection, "LogDestinations", 0, szDevIniFile) & kLogToAll);
     fFlags |= (GetPrivateProfileInt(pszDebugSection, "LogTimeStamp", FALSE, szDevIniFile)) ? kLogDisplayTime : 0;
@@ -250,20 +238,15 @@ void LGAPI _LogDefaultLogger(const char *pszMessage, const char *pszFile, unsign
         pszFile = "";
 
     // Pick an approptiate log string
-    static const char * pszDefDbgMsg = "%12s(%4u): %s%s\n";
-    static const char * pszTimedDbgMsg = "%12s(%4u): %s%-80s [%7u, %7u]\n";
+    static const char * pszDefDbgMsg = ": %s%s\n";
+    static const char * pszTimedDbgMsg = ": %s%-80s [%7u, %7u]\n";
     const char * pszDbgMsg = (g_Log.fFlags & kLogDisplayTime) ? pszTimedDbgMsg : pszDefDbgMsg;
 
-    // Trim out any path from the file name
-    const char * pszTrimmedFile = pszFile;
-    if ((pszTrimmedFile = strrchr(pszFile, '\\')) != 0)
-        pszTrimmedFile++;
-    else
-        pszTrimmedFile = pszFile;
+    strrchr(pszFile, '\\');
 
     // Figure the timing values, if appropriate
-    unsigned long ulTimeSinceStart;
-    unsigned long ulTimeSinceLast;
+    unsigned long ulTimeSinceStart = 0;
+    unsigned long ulTimeSinceLast = 0;
 
 #if defined(_WIN32)
     if (g_Log.fFlags & kLogDisplayTime)
@@ -281,7 +264,7 @@ void LGAPI _LogDefaultLogger(const char *pszMessage, const char *pszFile, unsign
     // Make the string
     char szBuf[kLogScratchBufLen];
     szBuf[0] = 0;
-    snprintf(szBuf, sizeof(szBuf)-1, pszDbgMsg, pszTrimmedFile, uLine, GetIndentString(), pszMessage, ulTimeSinceStart, ulTimeSinceLast);
+    snprintf(szBuf, sizeof(szBuf)-1, pszDbgMsg, GetIndentString(), pszMessage, ulTimeSinceStart, ulTimeSinceLast);
 
 #if defined(_WIN32)
     // Perform the specified outputs.  First to debugger...
@@ -294,7 +277,15 @@ void LGAPI _LogDefaultLogger(const char *pszMessage, const char *pszFile, unsign
         {
         if (!hLogFile)
             {
-            hLogFile = fopen(g_Log.szName, "w");
+            const char * pszCmdLine = GetCommandLine();
+            if (!pszCmdLine || !strstr(pszCmdLine, "debrieffmsel"))
+                hLogFile = fopen(g_Log.szName, "w");
+            else
+                {
+                hLogFile = fopen(g_Log.szName, "a");
+                if (hLogFile)
+                    fprintf(hLogFile, "\n\n==========================================\nPROCESS RESTARTED TO RETURN TO FM SELECTOR\n==========================================\n\n");
+                }
             if (!hLogFile)
                 {
                 g_Log.szName[0] = 0;
@@ -317,16 +308,14 @@ void LGAPI _LogDefaultLogger(const char *pszMessage, const char *pszFile, unsign
         if (pszMonoOutput && (g_Log.fFlags & kLogDisableMonoIndent))
             {
             pszMonoOutput++;
-            while (*pszMonoOutput && isspace(*pszMonoOutput))
+            while (*pszMonoOutput && isspace((uchar)*pszMonoOutput))
                 pszMonoOutput++;
             }
 
         if (pszMonoOutput)
             {
             pszMonoOutput++;
-            pszMonoOutput[78] = '\n';
-            pszMonoOutput[79] = 0;
-            mprintf(pszMonoOutput);
+            mprintf("LOG: %s", pszMonoOutput);
             }
         }
 
@@ -357,7 +346,7 @@ void LGAPI _LogWriteMsgFileLine(const char *m, const char *f, unsigned l)
 
 ///////////////////////////////////////
 
-int LGAPI _LogWriteMsg(const char * m)
+void LGAPI _LogWriteMsg(const char * m)
     {
     if (g_Log.pfnLogger)
        {
@@ -365,7 +354,6 @@ int LGAPI _LogWriteMsg(const char * m)
        (*g_Log.pfnLogger)(m, 0, 0);
        g_Log.Unlock();
        }
-    return 1; // Is this being used? (toml 04-30-96)
     }
 
 ///////////////////////////////////////

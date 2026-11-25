@@ -337,6 +337,166 @@ int r3_raw_clip_polygon(int n, r3s_phandle *src, r3s_phandle **dest)
    return n;
 }
 
+extern r3s_global_context portal_saved_glob;
+extern float portal_saved_near_plane;
+
+static void r3_project_block_saved(int n, r3s_point *p)
+{
+   double w = 1.0 / p->p.z;
+   float xclip, yclip;
+   int code;
+
+   p->grp.sx = (int)((p->p.x * w) + portal_saved_glob.x_off);
+   p->grp.sy = (int)((p->p.y * w) + portal_saved_glob.y_off);
+   p->grp.w = w;
+
+   xclip = portal_saved_glob.x_clip * p->p.z;
+   yclip = portal_saved_glob.y_clip * p->p.z;
+
+   code = 0;
+   if (p->p.z < r3d_state.cur_con->clip.near_plane)
+      code = R3C_BEHIND;
+   if (p->p.x < -xclip)
+      code |= R3C_OFF_LEFT;
+   if (p->p.x > xclip)
+      code |= R3C_OFF_RIGHT;
+   if (p->p.y < -yclip)
+      code |= R3C_OFF_TOP;
+   if (p->p.y > yclip)
+      code |= R3C_OFF_BOTTOM;
+   p->ccodes = code;
+}
+
+int r3_clip_quad_saved(r3s_global_context *glob, r3s_phandle *src, r3s_phandle **dest)
+{
+   int i, code, c_or, j, k, last_code, n = 4;
+   r3s_phandle *out;
+   r3s_context con;
+
+   r3s_context *save_con;
+   float save_x_clip;
+   float save_y_clip;
+   void (*save_project)(int n, r3s_point p[]);
+
+   if (r3_code_polygon_fast(n, src)) {
+      if (r3_ccodes_and)
+         return 0;
+
+      save_con = r3d_state.cur_con;
+      save_x_clip = r3d_glob.x_clip;
+      save_y_clip = r3d_glob.y_clip;
+      save_project = r3d_glob.xform_tab.project_block;
+      r3d_state.cur_con = &con;
+      r3d_glob.x_clip = glob->x_clip;
+      r3d_glob.y_clip = glob->y_clip;
+      r3d_glob.x_off = glob->x_off;
+      con.clip.near_plane = portal_saved_near_plane;
+      r3d_glob.y_off = glob->y_off;
+      con.clip.clip_flags = 0;
+      r3d_glob.xform_tab.project_block = r3_project_block_saved;
+      r3_next_point = clippt;
+      c_or = r3_ccodes_or;
+
+      if (c_or & R3C_OFF_LEFT) {
+         c_or = 0; j = n-1; k=0; last_code = src[j]->ccodes;
+         out = clip1;
+         for (i=0; i < n; ++i) {
+            code = src[i]->ccodes;
+            if ((code ^ last_code) & R3C_OFF_LEFT) {
+               out[k] = r3_clip_left(src[i], src[j]);
+               c_or |= out[k++]->ccodes;
+            }
+            if (!(code & R3C_OFF_LEFT))
+               out[k++] = src[i], c_or |= code;
+            j = i;
+            last_code = code;
+         }
+         src = out;
+         n = k;
+      }
+
+      if (c_or & R3C_OFF_RIGHT) {
+         c_or = 0; j = n-1; k=0; last_code = src[j]->ccodes;
+         out = ((src == clip1) ? clip2 : clip1);
+         for (i=0; i < n; ++i) {
+            code = src[i]->ccodes;
+            if ((code ^ last_code) & R3C_OFF_RIGHT) {
+               out[k] = r3_clip_right(src[i], src[j]);
+               c_or |= out[k++]->ccodes;
+            }
+            if (!(code & R3C_OFF_RIGHT))
+               out[k++] = src[i], c_or |= code;
+            j = i;
+            last_code = code;
+         }
+         src = out;
+         n = k;
+      }
+
+      if (c_or & R3C_OFF_TOP) {
+         c_or = 0; j = n-1; k=0; last_code = src[j]->ccodes;
+         out = ((src == clip1) ? clip2 : clip1);
+         for (i=0; i < n; ++i) {
+            code = src[i]->ccodes;
+            if ((code ^ last_code) & R3C_OFF_TOP) {
+               out[k] = r3_clip_top(src[i], src[j]);
+               c_or |= out[k++]->ccodes;
+            }
+            if (!(code & R3C_OFF_TOP))
+               out[k++] = src[i], c_or |= code;
+            j = i;
+            last_code = code;
+         }
+         src = out;
+         n = k;
+      }
+
+      if (c_or & R3C_OFF_BOTTOM) {
+         c_or = 0; j = n-1; k=0; last_code = src[j]->ccodes;
+         out = ((src == clip1) ? clip2 : clip1);
+         for (i=0; i < n; ++i) {
+            code = src[i]->ccodes;
+            if ((code ^ last_code) & R3C_OFF_BOTTOM) {
+               out[k] = r3_clip_bottom(src[i], src[j]);
+               c_or |= out[k++]->ccodes;
+            }
+            if (!(code & R3C_OFF_BOTTOM))
+               out[k++] = src[i], c_or |= code;
+            j = i;
+            last_code = code;
+         }
+         src = out;
+         n = k;
+      }
+
+      if (c_or & R3C_BEHIND) {
+         c_or = 0; j = n-1; k=0; last_code = src[j]->ccodes;
+         out = ((src == clip1) ? clip2 : clip1);
+         for (i=0; i < n; ++i) {
+            code = src[i]->ccodes;
+            if ((code ^ last_code) & R3C_BEHIND) {
+               out[k] = r3_clip_behind(src[i], src[j]);
+               c_or |= out[k++]->ccodes;
+            }
+            if (!(code & R3C_BEHIND))
+               out[k++] = src[i], c_or |= code;
+            j = i;
+            last_code = code;
+         }
+         src = out;
+         n = k;
+      }
+
+      r3d_glob.x_clip = save_x_clip;
+      r3d_glob.y_clip = save_y_clip;
+      r3d_glob.xform_tab.project_block = save_project;
+      r3d_state.cur_con = save_con;
+   }
+
+   *dest = src;
+   return n;
+}
+
 bool r3_clip_line(r3s_phandle *src,r3s_phandle **dest)
 {
    r3s_phandle *out;
@@ -542,7 +702,7 @@ r3s_point *r3_clip_left(r3s_point *p, r3s_point *q)
    r3s_point *pt = (r3s_point *) (r3_next_point++);
    if (p->ccodes & R3C_OFF_LEFT) swap(p,q);
 
-   r3_clip_frac = (PX + PZ*r3d_glob.x_clip) / (PX - QX + (PZ - QZ) * r3d_glob.x_clip);
+   r3_clip_frac = (PX + PZ*r3d_glob.x_clip) / ((PZ - QZ) * r3d_glob.x_clip + PX - QX);
 
    pt->p.y = PY + r3_clip_frac * (QY - PY);
    pt->p.z = PZ + r3_clip_frac * (QZ - PZ);
@@ -552,6 +712,7 @@ r3s_point *r3_clip_left(r3s_point *p, r3s_point *q)
    iz = pt->p.z * r3d_glob.x_clip;
    jz = pt->p.z * r3d_glob.y_clip;
    pt->ccodes = CODE_RIGHT(pt) | CODE_TOP(pt) | CODE_BOTTOM(pt) | CODE_BEHIND(pt);
+   pt->ccodes &= p->ccodes | q->ccodes;
    return pt;
 }
 
@@ -568,6 +729,7 @@ r3s_point *r3_clip_right(r3s_point *p, r3s_point *q)
    r3_intersect(p, q);
    jz = pt->p.z * r3d_glob.y_clip;
    pt->ccodes = CODE_TOP(pt) | CODE_BOTTOM(pt) | CODE_BEHIND(pt);
+   pt->ccodes &= p->ccodes | q->ccodes;
    return pt;
 }
 
@@ -584,6 +746,7 @@ r3s_point *r3_clip_top(r3s_point *p, r3s_point *q)
    r3_intersect(p, q);
    jz = pt->p.z * r3d_glob.y_clip;
    pt->ccodes = CODE_BOTTOM(pt) | CODE_BEHIND(pt);
+   pt->ccodes &= p->ccodes | q->ccodes;
    return pt;
 }
 
@@ -599,6 +762,7 @@ r3s_point *r3_clip_bottom(r3s_point *p, r3s_point *q)
 
    r3_intersect(p, q);
    pt->ccodes = CODE_BEHIND(pt);
+   pt->ccodes &= p->ccodes | q->ccodes;
    return pt;
 }
 

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sound/songutil.cpp,v 1.13 2000/02/29 17:44:44 patmac Exp $
 
 #include <songutil.h>
@@ -67,6 +66,8 @@ static cFileVar<sThemeSaveLoad,&gThemeVarDesc> sgThemeSaveLoad;
 static TagVersion SongMementoVersion = {1, 0};
 static TagFileTag SongMementoTag = {"SNGMEMENTO"};
 
+static BOOL sgSongPlaying;
+
 //
 // Exported functions.
 //
@@ -100,6 +101,7 @@ void SongUtilInit (ISndMixer* pSndMixer)
    MissionSongInit();
 
    sgDisabled = FALSE;
+   sgSongPlaying = FALSE;
    /*
 #ifdef EDITOR
    SongEd_Init (sgpSongPlayer);
@@ -168,6 +170,7 @@ void SongUtilLoad (const char* pFilename)
    {
       sgpSongPlayer->SetSong (pSong);
       pSong->Release();
+      sgSongPlaying = FALSE;
    }
    else
    {
@@ -187,6 +190,7 @@ void SongUtilPlay ()
    {
       sgpSongPlayer->StartPlaying();
       sgpSongPlayer->SetTheme( sgThemeSaveLoad.themeName );
+      sgSongPlaying = TRUE;
    }
 }
 
@@ -200,6 +204,7 @@ void SongUtilStop ()
 
    if( !sgDisabled )
       sgpSongPlayer->StopPlaying();
+   sgSongPlaying = FALSE;
 }
 
 void SongUtilPause ()
@@ -211,7 +216,15 @@ void SongUtilPause ()
    }
 
    if( !sgDisabled )
-      sgpSongPlayer->PausePlaying();
+   {
+      if (sgSongPlaying)
+         sgpSongPlayer->PausePlaying();
+   }
+   else if (sgSongPlaying)
+   {
+      sgpSongPlayer->StopPlaying();
+      sgSongPlaying = FALSE;
+   }
 }
 
 void SongUtilResume ()
@@ -223,7 +236,15 @@ void SongUtilResume ()
    }
 
    if( !sgDisabled )
-      sgpSongPlayer->ResumePlaying();
+   {
+      if (sgSongPlaying)
+         sgpSongPlayer->ResumePlaying();
+   }
+   else if (sgSongPlaying)
+   {
+      sgpSongPlayer->StopPlaying();
+      sgSongPlaying = FALSE;
+   }
 }
 
 void SongUtilSetVolume (int vol)

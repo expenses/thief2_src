@@ -15,6 +15,7 @@
 
 #include <property.h>
 #include <parttype.h>
+#include <linktype.h>
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -37,10 +38,51 @@ typedef struct
 
 ////////////////////////////////////////////////////////////////////////////////
 
+enum eDetailAttachType
+{
+   kDAT_object,
+   kDAT_vhot,
+   kDAT_joint,
+   kDAT_submodel,
+   kDAT_subobject,
+   kDAT_transparent_decal,
+};
+
+enum eDetailAttachFlags
+{
+   kDAF_NoAutoDelete = 0x01,
+   kDAF_NoJointRot   = 0x02,
+};
+
+typedef struct
+{
+   uchar type;
+   uchar joint;
+   ushort vhot_or_sub;
+   mxs_vector rel_pos;
+   mxs_angvec rel_rot;
+   uchar flags;
+   uchar pad;
+   ulong decal_plane_norm;
+   float decal_plane_dist;
+} sDetailAttachLinkData;
+
+#define kDecalNormXShift 16
+#define kDecalNormYShift 6
+#define kDecalNormXYMask 0xffc0
+#define kDecalNormZMask  0xfffc
+#define kDecalNormZShift 4
+#define kDecalNormScale  (1.0 / 16384)
+
+////////////////////////////////////////////////////////////////////////////////
+
 #define PROP_PARTICLE_GROUP_NAME       "ParticleGroup"
 #define PROP_PARTICLE_LAUNCH_INFO_NAME "PGLaunchInfo"
 
 #define LINK_PARTICLE_ATTACHMENT_NAME  "ParticleAttachement"
+#define LINK_DETAIL_ATTACHMENT_NAME    "DetailAttachement"
+
+#define kDetailAttachBitsetSize 256
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -76,7 +118,18 @@ EXTERN void ParticleGroupRefreshLinks();
 EXTERN ParticleGroup *ObjGetParticleGroup(ObjID obj);
 EXTERN void ObjSetParticleGroup(ObjID obj, ParticleGroup *pg);
 EXTERN void ObjGetParticleAttachment(ObjID obj, ObjID *attach_obj, sParticleAttachLinkData **data);
+EXTERN LinkID ObjGetDetailAttachment(ObjID obj, ObjID *attach_obj, sDetailAttachLinkData **data);
+EXTERN void ObjGetDetailAttachments(ObjID obj, ObjID *objs, sDetailAttachLinkData **datas, int *count);
+EXTERN void ObjGetAttachedParticleGroups(ObjID obj, ObjID *objs, int *count);
+EXTERN void ObjGetParticleAttachedGroups(ObjID obj, ObjID *objs, int *count);
+EXTERN void DetailAttachRebuildBitsets(void);
+EXTERN void ObjUpdateDetailAttachments(ObjID obj);
+EXTERN IRelation *detail_attach_rel;
+EXTERN ulong detail_attach_objs[kDetailAttachBitsetSize];
+EXTERN ulong detail_decal_objs[kDetailAttachBitsetSize];
 EXTERN ParticleLaunchInfo *ObjGetParticleGroupLaunchInfo(ObjID obj);
+
+EXTERN BOOL DetailAttachCalcRelTransform(ObjID child, ObjID parent, sDetailAttachLinkData *data);
 
 EXTERN BOOL ObjIsParticleGroup(ObjID obj);
 

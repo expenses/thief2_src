@@ -282,6 +282,8 @@ void r3_set_zoom(mxs_real zoom)
 {
    TEST_STATE("r3_set_zoom");
 
+   if (grd_wide_hfov && (grd_mode_info[grd_mode].flags & GRM_IS_WIDE))
+      zoom *= (4.0 / 3.0) / gr_mode_aspect(grd_mode);
    cx.zoom = zoom;
    _r3_recalc_csp();
    _r3_recalc_world_pyr();

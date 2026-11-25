@@ -18,29 +18,28 @@ void cDefaultStorageFactory::EnumerateTypes(tStoreEnumTypeCallback callback, voi
 IStore* cDefaultStorageFactory::CreateStore(IStore* pParent, const char* pName, const char* pExt)
 {
 	BOOL needsData;
-	IStore* pStore;
+	IStore* pStore = NULL;
 	IStoreHierarchy* pHier;
 
-	if (strcmp(pExt, "zip") == 0)
-		needsData = TRUE;
-	else
+	if (strcmp(pExt, "zip") != 0)
 	{
 		pStore = new cDirectoryStorage(pName);
 		needsData = FALSE;
 	}
+	else
+		needsData = TRUE;
 
 	if (pParent)
 	{
-		IStoreHierarchy* pParentHier;
-		if (FAILED(pParent->QueryInterface(IID_IStoreHierarchy, ((void**)(&pParentHier)))))
+		if (FAILED(pParent->QueryInterface(IID_IStoreHierarchy, ((void**)(&pHier)))))
 		{
 #line 51
 			CriticalMsg("Couldn't QI a StoreHierarchy!");
 			pStore->Release();
 			return NULL;
 		}
-		pParentHier->RegisterSubstorage(pStore, pStore->GetName());
-		pParentHier->Release();
+		pHier->RegisterSubstorage(pStore, pStore->GetName());
+		pHier->Release();
 		if (needsData)
 		{
 			IStoreStream* pDataStream = pParent->OpenStream(pName, 0);

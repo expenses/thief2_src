@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/objmodel.c,v 1.52 2000/02/13 20:10:37 adurant Exp $
 // this module deals with loading, freeing, and texture managing of
 // renderer models.
@@ -48,6 +47,11 @@
    #include<tmgr.h>
 #endif
 
+EXTERN int g_nMipmapMode;
+EXTERN int g_bForce32BitTextures;
+EXTERN uchar *g_pResImagePal;
+EXTERN BOOL g_bLegacy32BitTxtPal;
+
 ISearchPath *MDModelPath;
 ISearchPath *MDModelTexturesPath;
 ISearchPath *MeshModelPath;
@@ -76,6 +80,7 @@ typedef struct ModelHandle
    short type;
    bool used;         // cant this be a flags field with the above, or something
    uchar replace_idx; // index into the replace list array
+   ulong tex_flags;
 } ModelHandle;
 
 // for each REPL model, here is the list of which TNum IDX's to replace
@@ -125,7 +130,7 @@ static grs_bitmap *g_pDummyObjTmap;
 
 //////////////
 // lets do some managing of the ReplaceList
-static void init_replace_list(void)
+void init_replace_list(void)
 {
    memset(g_aReplaceList,REPL_LIST_UNUSED,MAX_REPL_MODELS*MAX_REPL_TXT);
 }
@@ -188,11 +193,48 @@ static void _objm_pal_callback(uchar *pal, uchar *bitmap)
 static IRes * _do_raw_load(ISearchPath *pPath, char *pName)
 {
    IResMan *pResMan = AppGetObj(IResMan);
-   IRes *pRes = IResMan_Bind(pResMan, pName, RESTYPE_IMAGE, pPath, NULL, 0);
+   IRes *pRes = IResMan_Bind(pResMan, pName, RESTYPE_IMAGE, pPath, NULL, RES_BIND_IMAGE_FLAGS);
    SafeRelease(pResMan);
    if (pRes)
-      IRes_Lock(pRes);
+   {
+      if (g_nMipmapMode)
+      {
+         uchar *pOldPal = g_pResImagePal;
+         grs_bitmap *pbm;
+
+         if (g_bLegacy32BitTxtPal && g_bForce32BitTextures)
+         {
+            IStore *pCanonStore = IRes_GetCanonStore(pRes);
+            if (!stricmp(IStore_GetName(pCanonStore), TXT_PATH_8))
+               g_pResImagePal = palmgr_get_pal(0);
+            SafeRelease(pCanonStore);
+         }
+         pbm = (grs_bitmap *) IRes_Lock(pRes);
+         if (pbm)
+            pbm->flags |= BMF_MIPMAP;
+         g_pResImagePal = pOldPal;
+      }
+      else
+         IRes_Lock(pRes);
+   }
    return pRes;
+}
+
+static IRes * _do_image_model_load(ISearchPath *pPath, char *pName)
+{
+   if (g_bImageTypePrio)
+   {
+      char *pExt = strrchr(pName, '.');
+      if (pExt)
+      {
+         IResMan *pResMan = AppGetObj(IResMan);
+         IResType *pType = COMCall1(pResMan, GetResType, RESTYPE_IMAGE);
+         SafeRelease(pResMan);
+         if (!IResType_IsLegalExt(pType, pExt))
+            return NULL;
+      }
+   }
+   return _do_raw_load(pPath, pName);
 }
 
 #ifndef SHIP
@@ -207,12 +249,25 @@ static BOOL using_portal_models = FALSE;
 static IRes * (*_txm_load)(ISearchPath *pPath, char *pName)=_do_raw_load;
 
 
+static __declspec(noinline) ulong _anim_txt_check_load_game_pal(IRes *pRes, char *pCanonPath)
+{
+   ulong flags;
+   uchar *pOldPal = g_pResImagePal;
+
+   g_pResImagePal = palmgr_get_pal(0);
+   flags = ectsAnimTxtCheckLoad(pRes, using_portal_models, pCanonPath, NULL);
+   g_pResImagePal = pOldPal;
+   return flags;
+}
+
 // @TBD: We don't appear to be using objName. Should we remove it?
-static void common_texture_load(ModelHandle *mh, ISearchPath *pPath, 
+static __declspec(noinline) void common_texture_load(ModelHandle *mh, ISearchPath *pPath, 
                                 char *name, int idx, char *objName)
 {  // these need to be turned into portal textures, really
    IRes *pRes;
    char *pCanonPath;
+   BOOL bPalettized = FALSE;
+   BOOL bLegacyPal = FALSE;
 
    // we want to go ahead and load the replace texture too
    // so it can be seen if the props arent set, so fall through
@@ -239,34 +294,58 @@ static void common_texture_load(ModelHandle *mh, ISearchPath *pPath,
       // If the bottom of the storage's path matches TXT_PATH_16, then
       // we need it:
       if (!stricmp(IStore_GetName(pCanonStore), TXT_PATH_16)) {
-         // Okay. Get the palette...
-         IResMan *pResMan = AppGetObj(IResMan);
-         IRes *pPallRes = IResMan_Retype(pResMan, pRes, RESTYPE_PALETTE, 0);
-         if (pPallRes) {
-            void *pPall = IRes_Lock(pPallRes);
-            grs_bitmap *pbm = (grs_bitmap *) IRes_Lock(pRes);
-            {
-               uchar b = pbm->align;
-               pbm->align = palmgr_alloc_pal(pPall);
+         grs_bitmap *pbm = (grs_bitmap *) IRes_Lock(pRes);
+         if (pbm) {
+            if (pbm->type > BMT_FLAT8)
+               IRes_Unlock(pRes);
+            else {
+               // Okay. Get the palette...
+               IResMan *pResMan = AppGetObj(IResMan);
+               IRes *pPallRes = IResMan_Retype(pResMan, pRes, RESTYPE_PALETTE, 0);
+               if (pPallRes) {
+                  void *pPall = IRes_Lock(pPallRes);
+                  uchar b = pbm->align;
+                  pbm->align = palmgr_alloc_pal(pPall);
 #ifdef DBG_ON
-               if ((pbm->align==0) && (config_is_defined("wastedpalettes")))
-                 mprintf("Object %s uses txt16, but is in game palette for %s.\n",objName,name);
+                  if ((pbm->align==0) && (config_is_defined("wastedpalettes")))
+                    mprintf("Object %s uses txt16, but is in game palette for %s.\n",objName,name);
 #endif
-               if( b != pbm->align )
-                  if( (g_tmgr!=NULL)&&(pbm->flags&BMF_LOADED)){
-                     lgd3d_unload_texture(pbm);
-                     lgd3d_load_texture(pbm);
-                  }
+                  if( b != pbm->align )
+                     if( (g_tmgr!=NULL)&&(pbm->flags&BMF_LOADED)){
+                        lgd3d_unload_texture(pbm);
+                        lgd3d_load_texture(pbm);
+                     }
+                  IRes_Unlock(pPallRes);
+                  // We're done with the palette; the palette manager will now
+                  // take charge of it. So we can drop it from memory.
+                  IRes_Drop(pPallRes);
+                  SafeRelease(pPallRes);
+               }
+               IRes_Unlock(pRes);
+               SafeRelease(pResMan);
             }
-            //pbm->align = palmgr_alloc_pal(pPall);
-            IRes_Unlock(pRes);
-            IRes_Unlock(pPallRes);
-            // We're done with the palette; the palette manager will now
-            // take charge of it. So we can drop it from memory.
-            IRes_Drop(pPallRes);
-            SafeRelease(pPallRes);
          }
-         SafeRelease(pResMan);
+      }
+      else if (g_bLegacy32BitTxtPal && g_bForce32BitTextures)
+         bLegacyPal = TRUE;
+      SafeRelease(pCanonStore);
+   }
+   else if (g_bLegacy32BitTxtPal && g_bForce32BitTextures)
+      bLegacyPal = TRUE;
+
+   if (bLegacyPal) {
+      IStore *pCanonStore = IRes_GetCanonStore(pRes);
+      if (!stricmp(IStore_GetName(pCanonStore), TXT_PATH_8)) {
+         uchar *pOldPal = g_pResImagePal;
+         grs_bitmap *pbm;
+
+         g_pResImagePal = palmgr_get_pal(0);
+         pbm = (grs_bitmap *) IRes_Lock(pRes);
+         if (pbm) {
+            bPalettized = (pbm->type <= BMT_FLAT8);
+            IRes_Unlock(pRes);
+         }
+         g_pResImagePal = pOldPal;
       }
       SafeRelease(pCanonStore);
    }
@@ -274,7 +353,10 @@ static void common_texture_load(ModelHandle *mh, ISearchPath *pPath,
    // Now, check whether this is an animated texture, and load up the
    // frames if so:
    IRes_GetCanonPath(pRes, &pCanonPath);
-   ectsAnimTxtCheckLoad(pRes, using_portal_models, pCanonPath, NULL);
+   if (bPalettized)
+      mh->tex_flags |= _anim_txt_check_load_game_pal(pRes, pCanonPath);
+   else
+      mh->tex_flags |= ectsAnimTxtCheckLoad(pRes, using_portal_models, pCanonPath, NULL);
    if (pCanonPath)
       Free(pCanonPath);
 }
@@ -354,6 +436,8 @@ static void MdTextureLoad(ModelHandle *mh, char *objName)
          common_texture_load(mh, MDModelTexturesPath, 
                              mat_list[i].name, j++, objName);
    mh->numtex = j;
+   if (md_has_alpha(m))
+      mh->tex_flags |= OBJMODEL_TEX_ALPHA_BLENDED;
 
    IRes_Unlock(mh->mhandle);
 }
@@ -397,6 +481,19 @@ static void MeshTextureLoad(ModelHandle *mh, char *objName)
    else
        Warning(("MeshTextureLoad: Model with bad version. (Obj #s)\n", objName ));
 
+   if (!(mh->tex_flags & OBJMODEL_TEX_ALPHA_BLENDED) && m->version == MM_CUR_VER)
+   {
+      int n = m->smatrs;
+      mms_smatr *pMat = mm_smatr_list(m);
+
+      for (i = 0; i < n; ++i)
+         if (pMat[i].dwCaps & kUseAlpha)
+         {
+            mh->tex_flags |= OBJMODEL_TEX_ALPHA_BLENDED;
+            break;
+         }
+   }
+
    IRes_Unlock(mh->mhandle);
 }
 
@@ -405,6 +502,7 @@ static void MeshTextureLoad(ModelHandle *mh, char *objName)
 static void BitmapTextureLoad(ModelHandle *mh, char *objName)
 {
    IRes *temp_load[MAX_BITMAP_FRAMES];
+   char *pFormat = "%.6s%02d";
    int i, sz;
 
    mh->texptr = temp_load;
@@ -412,14 +510,27 @@ static void BitmapTextureLoad(ModelHandle *mh, char *objName)
    for (i=0; i < MAX_BITMAP_FRAMES; ++i)
    {
       char name[256];
-      sprintf(name, "%.6s%02d", objName, i);
+      sprintf(name, pFormat, objName, i);
       common_texture_load(mh, BitmapTexturesPath, 
                           name, i, objName);
       if (temp_load[i] == NULL)
-         if (i == 0) // illegal to fail to find first one, but okay for the rest:
+      {
+         if (i == 0)
+         {
+            if (strlen(objName) > 6)
+            {
+               pFormat = "%.28s%02d";
+               sprintf(name, pFormat, objName, i);
+               common_texture_load(mh, BitmapTexturesPath, 
+                                   name, i, objName);
+               if (temp_load[i] != NULL)
+                  continue;
+            }
             Warning(("Couldn't load bitmap texture %s\n", name));
-         else
-            break;
+            i = 1;
+         }
+         break;
+      }
    }
    set_silent_load(FALSE);
    mh->numtex = i;
@@ -547,7 +658,7 @@ static void FreeTextures(ModelHandle *mh)
       else
       {
          grs_bitmap *bm=(grs_bitmap *) IRes_Lock(h);
-         if (bm->align!=0)
+         if (bm && bm->align!=0)
             palmgr_release_slot(bm->align);
          IRes_Unlock(h);     // We need to double-unlock, because we have a lock from
          IRes_Unlock(h);     //    common_textures_load and the lock to get bm right above
@@ -559,6 +670,7 @@ static void FreeTextures(ModelHandle *mh)
    mh->texptr = NULL;
    mh->numtex = 0;
    mh->used = FALSE;
+   mh->tex_flags = 0;
 }
 
 // lock textures
@@ -576,6 +688,7 @@ static void InitModelHandle(ModelHandle *mh)
    mh->refs = 0;
    mh->used = FALSE;
    mh->replace_idx= 0;
+   mh->tex_flags = 0;
 }
 
 static BOOL FreeModel(int idx, BOOL drop)
@@ -614,6 +727,7 @@ static BOOL FreeModel(int idx, BOOL drop)
             {
                g_aFXHandle[i].set = FALSE;
                g_aModelHandles[idx].used = FALSE;
+               g_aModelHandles[idx].tex_flags = 0;
             }
       }
       _clear_replace_idx(mh->replace_idx);
@@ -949,11 +1063,7 @@ static BOOL LoadFXOrModel(char *objName, int idx)
    pResMan = AppGetObj(IResMan);
 
    if (has_prefix(objName, "fx_s")) {
-      pRes = IResMan_Bind(pResMan,
-                          objName + strlen("fx_s_"),
-                          RESTYPE_IMAGE,
-                          FXPath,
-                          NULL, 0);
+      pRes = _do_image_model_load(FXPath, objName + strlen("fx_s_"));
       if (pRes) {
          g_aModelHandles[idx].type = OM_TYPE_SPARK;
          goto found_model_type;
@@ -966,7 +1076,7 @@ static BOOL LoadFXOrModel(char *objName, int idx)
       goto found_model_type;
    }
 
-   pRes = IResMan_Bind(pResMan, objName, RESTYPE_IMAGE, BitmapPath, NULL, 0);
+   pRes = _do_image_model_load(BitmapPath, objName);
    if (pRes) {
       g_aModelHandles[idx].type = OM_TYPE_BITMAP;
       goto found_model_type;
@@ -1217,6 +1327,36 @@ int objmodelGetModelType(int idx)
 // ACK
 
 // returns a pointer to the model.  user needs to know how to cast it
+ulong objmodelGetTexFlags(int idx, ObjID obj)
+{
+   ModelHandle *mh;
+   IRes **ppRep;
+   ulong flags;
+   uchar rep;
+   int i;
+
+   if ((uint)idx > MAX_OBJMODELS - 1 || !g_aModelHandles[idx].used)
+      return 0;
+   mh = &g_aModelHandles[idx];
+   rep = mh->replace_idx;
+   if (!rep || !obj)
+      return mh->tex_flags;
+   flags = mh->tex_flags;
+   ppRep = ObjTxtReplaceForObj(obj);
+   if (ppRep)
+   {
+      char *pList = g_aReplaceList[rep];
+      for (i = 0; i < MAX_REPL_TXT; i++, ppRep++)
+         if (pList[i] != REPL_LIST_UNUSED && *ppRep)
+         {
+            grs_bitmap *bm = (grs_bitmap *) IRes_DataPeek(*ppRep);
+            if (bm)
+               flags |= ectsAnimBitmapAlpha(bm);
+         }
+   }
+   return flags;
+}
+
 void *objmodelGetModel(int idx)
 {
    if (!IS_VALID_MH_INDEX(idx) || !g_aModelHandles[idx].used)
@@ -1334,7 +1474,7 @@ void objmodelSetupMeshTextures(ObjID obj, void *model, int idx)
                for( i = 0; i < MAX_REPL_TXT; i++ ) 
                {
                    if( (g_aReplaceList[rep_idx][i] != REPL_LIST_UNUSED ) && RepTextures[i] )
-                       mats[ hateful_back_mapping[ g_aReplaceList[rep_idx][i] ] ].handle 
+                       pOlMat[ hateful_back_mapping[ g_aReplaceList[rep_idx][i] ] ].handle 
                        = (ulong) IRes_DataPeek( RepTextures[i] );
                }
            }
@@ -1356,6 +1496,8 @@ r3s_texture objmodelSetupBitmapTexture(int idx, int frame)
    IRes *pRes;
 
    pRes = g_aModelHandles[idx].texptr[frame];
+   if (!pRes)
+      return NULL;
    tex = (r3s_texture) IRes_Lock(pRes);
 
    return tex;
@@ -1364,7 +1506,8 @@ r3s_texture objmodelSetupBitmapTexture(int idx, int frame)
 void objmodelReleaseBitmapTexture(int idx, int frame)
 {
    IRes *pRes = g_aModelHandles[idx].texptr[frame];
-   IRes_Unlock(pRes);
+   if (pRes)
+      IRes_Unlock(pRes);
 }
 
 int objmodelBitmapNumFrames(int idx)

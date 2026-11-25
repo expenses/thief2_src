@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/litprop.cpp,v 1.58 2000/01/27 20:03:44 BFarquha Exp $
 
 /* ----- /-/-/-/-/-/-/-/-/ <<< (((((( /\ )))))) >>> \-\-\-\-\-\-\-\-\ ----- *\
@@ -51,9 +50,15 @@
 
 #include <iobjsys.h>
 
+#include <proplist.h>
+#include <playrobj.h>
+#include <aiprcore.h>
+#include <appagg.h>
 #include <litprop.h>
+#include <lbalpha.h>
 #include <litprops.h>
 #include <litdbg.h>
+#include <objslit.h>
 
 #include <dbmem.h>      // must be last header
 
@@ -293,7 +298,7 @@ static sFieldDesc anim_light_fields [] =
    { "inner radius (0 for none)",
      kFieldTypeFloat, FieldLocation(sAnimLightProp, inner_radius) },
    { "quad lit",
-     kFieldTypeBool, FieldLocation(sLightProp, quad) },
+     kFieldTypeBool, FieldLocation(sAnimLightProp, quad) },
 
    { "offset from object", kFieldTypeVector,
      FieldLocation(sAnimLightProp, offset), kFieldFlagNone },
@@ -304,6 +309,8 @@ static sFieldDesc anim_light_fields [] =
      FieldLocation(sAnimLightProp, animation.countdown_ms), kFieldFlagNone },
    { "inactive", kFieldTypeBool,
      FieldLocation(sAnimLightProp, animation.inactive), kFieldFlagNone },
+   { "Dynamic Light", kFieldTypeBool,
+     FieldLocation(sAnimLightProp, dynamic), kFieldFlagNone },
 };
 
 
@@ -477,6 +484,29 @@ BOOL ObjLightGetBrightness(ObjID obj, float *brightness)
    }
 }
 
+void ObjColorSet(ObjID obj, float hue, float saturation)
+{
+   ColorInfo color;
+   color.hue = hue;
+   color.saturation = saturation;
+   g_ColorProp->Set(obj, &color);
+}
+
+BOOL ObjColorIsSimplyRelevant(ObjID obj)
+{
+   return g_ColorProp->IsSimplyRelevant(obj);
+}
+
+BOOL ObjColorIsRelevant(ObjID obj)
+{
+   return g_ColorProp->IsRelevant(obj);
+}
+
+BOOL ObjIsLightRelevant(ObjID obj)
+{
+   return g_LightProp->IsRelevant(obj) || g_AnimLightProp->IsRelevant(obj);
+}
+
 BOOL ObjColorGet(ObjID obj, float *hue, float *saturation)
 {
    ColorInfo *color;
@@ -506,13 +536,12 @@ BOOL ObjAnimLightGetBrightness(ObjID obj, float *brightness)
 }
 
 // ummm, this now just slams loc to ZeroVec, since really, what else would you want
+EXTERN mds_parm *getRendParms(ObjID obj, mds_model *m);
+
 EXTERN BOOL FindVhotLocation(mxs_vector *loc, ObjID obj, int vhot)
 {
    mxs_vector scale;
    int idx;
-
-   // i guess we are disallowing parameterized lights, then?
-   mds_parm parms[] = { 0, 0, 0, 0, 0, 0, 0, 0 };
 
    ObjPos *pos = ObjPosGet(obj);
 
@@ -536,6 +565,8 @@ EXTERN BOOL FindVhotLocation(mxs_vector *loc, ObjID obj, int vhot)
       {
          mds_model *model = (mds_model *) objmodelGetModel(idx);
 
+         mds_parm *parms = getRendParms(obj, model);
+
          r3_start_frame();
          md_eval_vhots(model, parms);
          r3_end_frame();
@@ -545,7 +576,7 @@ EXTERN BOOL FindVhotLocation(mxs_vector *loc, ObjID obj, int vhot)
          int i = model->vhots;
          while (i--) {
             if (vh->id == vhot) {
-               *loc = vh->v;
+               *loc = mdd_vhot_tab[vh->id];
                bRetVal = TRUE;
                break;
             }
@@ -579,6 +610,78 @@ EXTERN BOOL FindVhotLocation(mxs_vector *loc, ObjID obj, int vhot)
    mx_addeq_vec(loc, &pos->loc.vec);
 
    return bRetVal;
+}
+
+BOOL ObjGetVhotTrans(mxs_trans *trans, ObjID obj, int vhot, BOOL world)
+{
+   int idx;
+   BOOL found = FALSE;
+
+   if (ObjGetModelNumber(obj, &idx) && objmodelGetModelType(idx) == OM_TYPE_MD)
+   {
+      mds_model *model = (mds_model *) objmodelGetModel(idx);
+      mds_parm *parms = getRendParms(obj, model);
+      mxs_trans local;
+      mxs_trans *dst = world ? &local : trans;
+      mxs_vector scale;
+
+      found = md_get_vhot_trans_object(model, vhot, parms, dst);
+      if (!found)
+         return found;
+
+      if (ObjGetScale(obj, &scale))
+      {
+         dst->vec.x *= scale.x;
+         dst->vec.y *= scale.y;
+         dst->vec.z *= scale.z;
+      }
+
+      if (world)
+      {
+         ObjPos *pos = ObjPosGet(obj);
+         mxs_trans obj_trans;
+         mx_ang2mat(&obj_trans.mat, &pos->fac);
+         obj_trans.vec = pos->loc.vec;
+         mx_mul_trans(trans, &obj_trans, &local);
+      }
+   }
+   return found;
+}
+
+BOOL ObjGetSubobjTrans(mxs_trans *trans, ObjID obj, int subobj, BOOL world)
+{
+   int idx;
+   BOOL found = FALSE;
+
+   if (ObjGetModelNumber(obj, &idx) && objmodelGetModelType(idx) == OM_TYPE_MD)
+   {
+      mds_model *model = (mds_model *) objmodelGetModel(idx);
+      mds_parm *parms = getRendParms(obj, model);
+      mxs_trans local;
+      mxs_trans *dst = world ? &local : trans;
+      mxs_vector scale;
+
+      found = md_get_subobj_trans_object(model, subobj, parms, dst);
+      if (!found)
+         return found;
+
+      if (ObjGetScale(obj, &scale))
+      {
+         dst->vec.x *= scale.x;
+         dst->vec.y *= scale.y;
+         dst->vec.z *= scale.z;
+      }
+
+      if (world)
+      {
+         ObjPos *pos = ObjPosGet(obj);
+         mxs_trans obj_trans;
+         mx_ang2mat(&obj_trans.mat, &pos->fac);
+         obj_trans.vec = pos->loc.vec;
+         mx_mul_trans(trans, &obj_trans, &local);
+      }
+   }
+   return found;
 }
 
 /* ----- /-/-/-/-/-/-/-/-/ <<< (((((( /\ )))))) >>> \-\-\-\-\-\-\-\-\ ----- *\
@@ -1047,7 +1150,9 @@ void ObjAnimLightFrameUpdate(long time_change)
          }
          watch_light_mprint(obj,("AnimUpdate %d ref %d\n",obj,anim_light->animation.refresh));
       }
-      if (anim_light->animation.refresh)
+      if (anim_light->dynamic)
+         ObjSetSelfLit(obj, (int)anim_light->animation.brightness);
+      else if (anim_light->animation.refresh)
          AnimLightFlagCells(&anim_light->animation,obj);   //zb
 
       // would be nice to not set unless we changed something
@@ -1071,7 +1176,65 @@ void ObjAnimLightReset(void)
       if (OBJ_IS_ABSTRACT(obj))
          continue;
       g_AnimLightProp->Get(obj, &anim_light);
-      AnimLightFlagCells(&anim_light->animation,obj);//zb
+      if (!anim_light->dynamic)
+         AnimLightFlagCells(&anim_light->animation,obj);//zb
    }
    g_AnimLightProp->IterStop(&iter);
+}
+
+////////////////////////////////////////////////////////////
+// LIGHT-BASED ALPHA PROPERTY
+//
+
+static sPropertyDesc g_LightBasedAlphaDesc =
+{
+   "LBAlpha",
+   0,           // flags
+   NULL,        // constraints
+   1, 0,        // version
+   { "Renderer", "Light-based transparency" },
+};
+
+static sFieldDesc g_aLightBasedAlphaFields[] =
+{
+   { "Active", kFieldTypeBool, FieldLocation(cLightBasedAlpha, active) },
+   { "Min alpha", kFieldTypeFloat, FieldLocation(cLightBasedAlpha, minAlpha) },
+   { "Max alpha", kFieldTypeFloat, FieldLocation(cLightBasedAlpha, maxAlpha) },
+   { "Light level (0-100) for min", kFieldTypeInt, FieldLocation(cLightBasedAlpha, minLight) },
+   { "Light level (0-100) for max", kFieldTypeInt, FieldLocation(cLightBasedAlpha, maxLight) },
+};
+
+static sStructDesc g_LightBasedAlphaStructDesc = StructDescBuild(cLightBasedAlpha, kStructFlagNone, g_aLightBasedAlphaFields);
+
+typedef cListPropertyStore<cNoZeroDataOps<cLightBasedAlpha> > cLightBasedAlphaStore;
+
+typedef cSpecificProperty<ILightBasedAlphaProperty, &IID_ILightBasedAlphaProperty, cLightBasedAlpha *, cLightBasedAlphaStore> cBaseLightBasedAlphaProperty;
+
+class cLightBasedAlphaProperty : public cBaseLightBasedAlphaProperty
+{
+public:
+   cLightBasedAlphaProperty(const sPropertyDesc *desc)
+      : cBaseLightBasedAlphaProperty(desc)
+   {
+   }
+
+   STANDARD_DESCRIBE_TYPE(cLightBasedAlphaProperty);
+
+   void OnListenMsg(ePropertyListenMsg type, ObjID obj, uPropListenerValue val)
+   {
+      cBaseLightBasedAlphaProperty::OnListenMsg(type, obj, val);
+      if ((type & kListenPropUnset) && obj > 0 && !IsAPlayer(obj) && g_pAIVisibilityProperty)
+         g_pAIVisibilityProperty->Delete(obj);
+   }
+};
+
+ILightBasedAlphaProperty *g_pLightBasedAlphaProp = NULL;
+
+__declspec(noinline) ILightBasedAlphaProperty *CreateLightBasedAlphaProperty(void)
+{
+   {
+      AutoAppIPtr_(StructDescTools, pTools);
+      pTools->Register(&g_LightBasedAlphaStructDesc);
+   }
+   return new cLightBasedAlphaProperty(&g_LightBasedAlphaDesc);
 }

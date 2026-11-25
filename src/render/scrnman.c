@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 
 /*
  * $Source: r:/t2repos/thief2/src/render/scrnman.c,v $
@@ -46,6 +45,7 @@
 //zb SS2 patch only!
 #include <lgSS2P.h>
 #include <memall.h>
+#include <hw2dapi.h>
 #include <dbmem.h>   // must be last header! 
 
 
@@ -57,6 +57,7 @@ BOOL g_zbuffer;
 BOOL g_zbuffer_toggle = TRUE;
 EXTERN BOOL g_lgd3d;
 BOOL g_null_raster = FALSE;
+BOOL g_bScrnForceSetRes;
 
 static ScrnMode _cur_res = -1;
 
@@ -64,7 +65,7 @@ static ScrnCallBack _curback = NULL;
 static int _data = 0;
 static grs_canvas *_off_screen = NULL;
 static grs_canvas *_draw_canv = NULL; 
-static bool _in_frame = FALSE;
+bool _in_frame = FALSE;
 
 ScrnMode ScrnFindModeFlags(short w, short h, ubyte depth,ulong flags)
 {
@@ -114,6 +115,8 @@ int ScrnSetDisplay(int kind, int flags, GUID *DD)
    IDisplayDevice *pDispDev = AppGetObj(IDisplayDevice);
    BOOL different_dd = FALSE;
    EXTERN BOOL g_no_dx6;
+   EXTERN int g_nForceDisplayClose;
+   BOOL force_close = FALSE;
    BOOL last_flip = try_flip;
 
    GET_KIND(pDispDev, (eDisplayDeviceKind *)&dispKind, &dispFlags, &curDD);
@@ -127,38 +130,51 @@ int ScrnSetDisplay(int kind, int flags, GUID *DD)
    if (different_dd && DD && curDD)
       different_dd = !IsEqualGUID(DD,curDD);
 
+   if (g_bScrnForceSetRes) {
+      different_dd = TRUE;
+      g_bScrnForceSetRes = FALSE;
+      force_close = TRUE;
+   }
+
    if (g_no_dx6) {
       kind = kDispDebug;
       DD = NULL;
       flags &= kDispStrictMonitors;
    }
 
-
    try_flip = flags & kDispAttemptFlippable;
 
    // Always attempt flippable! set flipping for real after setting mode!
    flags |= kDispAttemptFlippable;
 
-   if (!different_dd && kind == dispKind)
-      // add attempt3d if is was there before...
-      flags |= (kDispAttempt3D & dispFlags);
-
-   if (different_dd || kind != dispKind || flags != dispFlags) 
+   if (UseD3DDisplay() && config_is_defined("single_display_mode") && !different_dd && kind == dispKind)
    {
-      ConfigSpew("set_display_spew", ("Changing display to %d flags 0x%X\n", kind, flags)); 
+      if (flags != dispFlags)
+      {
+         SET_KIND(pDispDev, kind, flags, DD);
+         changed = TRUE;
+      }
+      else
+         changed = last_flip != try_flip;
+   }
+   else if (!different_dd && kind == dispKind && flags == dispFlags)
+      changed = last_flip != try_flip;
+   else
+   {
+      ConfigSpew("set_display_spew", ("Changing display to %d flags 0x%X\n", kind, flags));
       ScrnUnsetRes();
+      if (force_close)
+         g_nForceDisplayClose++;
       gr_close();
+      if (force_close)
+         g_nForceDisplayClose--;
       SET_KIND(pDispDev, kind, flags, DD);
       gr_init();
       grd_mode = -1;
       changed = TRUE;
-   } else
-      changed = last_flip != try_flip;
+   }
 
    SafeRelease(pDispDev);
-
-
-   // return old diplay kind
    return changed;
 }
 
@@ -190,7 +206,7 @@ static void make_draw_canvas(void)
       _off_screen = NULL;
    }
 
-   if (!g_page_flip && (disp_kind == kDispFullScreen))
+   if (!g_page_flip && (disp_kind == kDispFullScreen) && !g_pHW2D)
    {    // FullScreen, not page flipping...
       _off_screen = gr_alloc_canvas(grd_bm.type,grd_bm.w,grd_bm.h); // Was always BMT_FLAT8
       _draw_canv = _off_screen; 
@@ -297,7 +313,7 @@ BOOL ScrnSetRes(ScrnMode mode,ulong flags)
    // so we compare against both!
    // This will break horribly if we ever gr_set_mode() elsewhere...
 
-   if (grd_mode != -1) // make sure we haven't closed display device...
+   if (!g_bScrnForceSetRes && grd_mode != -1) // make sure we haven't closed display device...
       if ((last_mode == new_mode) || (grd_mode == new_mode)) {
 
          if (try_flip == g_page_flip)
@@ -313,11 +329,12 @@ BOOL ScrnSetRes(ScrnMode mode,ulong flags)
          // Couldn't do it, fall through to old way...
       }
 
+   g_bScrnForceSetRes = FALSE;
    ScrnUnsetRes();
 
    ConfigSpew("set_res_spew",
       ("calling gr_set_mode with mode %i, flags %i\n", new_mode, flags&0xff));
-   if (gr_set_mode(new_mode,flags & 0xFF) == -1) // failure
+   if (gr_set_mode(new_mode,flags & (0xff | GR_SET_MODE_NO_CHECK)) == -1) // failure
       goto ScrnSetResDone;
 
    // we want to save last_mode, not grd_mode, so we can compare later
@@ -469,6 +486,10 @@ BOOL ScrnInit3d(void)
 #else # !USE_HARDWARE3D
 BOOL ScrnInit3d(void)
 {
+   portal_multitexture = FALSE;
+   g_zbuffer = FALSE;
+   g_table_fog = TRUE;
+
    if (g_lgd3d)
    {
       int num_devices = lgd3d_enumerate_devices();
@@ -480,7 +501,7 @@ BOOL ScrnInit3d(void)
       }
 
       if ((g_lgd3d_device_index > num_devices)||(g_lgd3d_device_index < 0))
-         g_lgd3d_device_index = num_devices-1;
+         g_lgd3d_device_index = 0;
 
       info = lgd3d_get_device_info(g_lgd3d_device_index);
 
@@ -493,6 +514,9 @@ BOOL ScrnInit3d(void)
       // check our lightmap method.
       info->flags |= LGD3DF_MULTITEXTURE_COLOR;
 
+      if (config_is_defined("disable_table_fog"))
+         g_table_fog_toggle = FALSE;
+
       // try to do zbuffering if the user turned it on
       if (g_zbuffer_toggle)
          info->flags |= LGD3DF_ZBUFFER;
@@ -504,38 +528,13 @@ BOOL ScrnInit3d(void)
       else
         info->flags &= ~LGD3DF_TABLE_FOG;
 
-#ifndef SHIP
-      {
-         int spew = 0;
-         config_get_int("lgd3d_spew", &spew);
-
-         if (spew)
-            info->flags |= LGD3DF_SPEW;
-         else
-            info->flags &= ~LGD3DF_SPEW;
-
-      }
-
-      if (config_is_defined("fail_lgd3d_init"))
-         return FALSE;
-
-      if( config_is_defined("force_two_passes") )
-         info->flags &= ~LGD3DF_MULTI_TEXTURING;
-#endif
-
       info->flags |= LGD3DF_DITHER | LGD3DF_MODULATEALPHA; //zb :
 
-
-
-
-
+      if (config_is_nonzero("disable_d3d_dither"))
+         info->flags &= ~LGD3DF_DITHER;
 
       //zb SS2 patch only!
       b_SS2_UseSageTexManager = (config_is_defined("safe_texture_manager"));
-
-      
-
-
 
       // note that flags may be changed during this call, so we check afterwards
       if (lgd3d_init(info) == FALSE)
@@ -563,14 +562,20 @@ BOOL ScrnInit3d(void)
 
       g_table_fog = (info->flags & LGD3DF_TABLE_FOG) != 0;
 
+      if (config_is_defined("fog_mode_exp"))
+         lgd3d_use_linear_table_fog(FALSE);
+      else
+         lgd3d_use_linear_table_fog(TRUE);
+
       if (!g_null_raster)
          r3_use_lgd3d();
    }
+   else
+      r3_use_g2();
 #ifdef RGB_LIGHTING
    portal_setup_light_masks();
 #endif
    return TRUE;
-
 }
 #endif
 
@@ -615,7 +620,11 @@ void ScrnClear(void)
    if (have_canv)
    {
       pDisp = AppGetObj(IDisplayDevice); 
-      IDisplayDevice_Lock(pDisp); 
+      if (IDisplayDevice_Lock(pDisp) == E_FAIL)
+      {
+         SafeRelease(pDisp);
+         return;
+      }
       gr_push_canvas(grd_visible_canvas);
       gr_clear(0);
       gr_pop_canvas();
@@ -648,7 +657,11 @@ void ScrnBlacken(void)
    if (have_canv)
    {
       pDisp = AppGetObj(IDisplayDevice); 
-      IDisplayDevice_Lock(pDisp); 
+      if (IDisplayDevice_Lock(pDisp) == E_FAIL)
+      {
+         SafeRelease(pDisp);
+         return;
+      }
    }
    
    // we don't want to change the palette, because we want to remember
@@ -709,11 +722,15 @@ void compose_cursor(int cmd)
 }
 
 
+static int g_nScrnEndFrame = 0;
+
 // blit or page flip, transparently, woo woo.
 void ScrnEndFrame(void)
 {
+   g_nScrnEndFrame++;
    ScrnForceUpdate();
-   
+   g_nScrnEndFrame--;
+
    _in_frame = FALSE;
    _end_shell();
 }
@@ -741,7 +758,11 @@ void ScrnForceUpdateRect(Rect *r)
 
    if (_off_screen)
    {
-      IDisplayDevice_Lock(disp);
+      if (IDisplayDevice_Lock(disp) == E_FAIL)
+      {
+         SafeRelease(disp);
+         return;
+      }
 
       MouseLock++;
       compose_cursor(CURSOR_DRAW);
@@ -764,6 +785,8 @@ void ScrnForceUpdateRect(Rect *r)
 
 
    IDisplayDevice_FlushRect(disp, r->ul.x, r->ul.y, r->lr.x, r->lr.y);
+   if (!g_nScrnEndFrame)
+      IDisplayDevice_StatHTrace(disp);
 
    
 

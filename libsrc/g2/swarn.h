@@ -10,6 +10,9 @@
 
 #ifndef __SWARN_H
 #define __SWARN_H
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include <dev2d.h>
 
 #ifdef gr_warn
@@ -19,4 +22,7 @@
 extern int gr_scale_warn(grs_bitmap *bm, int x, int y, int w, int h);
 #define gr_warn gr_scale_warn
 
+#ifdef __cplusplus
+}
+#endif
 #endif

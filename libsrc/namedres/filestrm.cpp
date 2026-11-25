@@ -7,6 +7,7 @@
 
 #include <io.h>
 #include <cstdio>
+#include <lg_file.h>
 
 ///////////////////////////////////////////////////////////////////////////////
 //
@@ -60,21 +61,23 @@ cFileStream::~cFileStream()
 {
 	if (m_pFile)
 	{
+#ifndef SHIP
 		char* pName;
 		GetName(&pName);
 
 #line 55
 		CriticalMsg1("Destroying stream %s that was not fully closed!", pName);
 #line 45
-		Free(pName);
-		fclose(m_pFile);
+		operator delete(pName);
+#endif
+		lg_fclose(m_pFile);
 		m_pFile = NULL;
 	}
 	if (m_pStorage)
 	{
 		m_pStorage->Release();
-		m_pStorage = NULL;
 	}
+	m_pStorage = NULL;
 
 	if (m_pFileSpec)
 	{
@@ -96,14 +99,14 @@ void cFileStream::SetName(const char* pName)
 		m_pFileSpec = NULL;
 	}
 
-	if (!m_pStorage)
-		m_pFileSpec = new cFileSpec(pName);
-	else
+	if (m_pStorage)
 	{
 		cFilePath path(m_pStorage->GetFullPathName());
 
 		m_pFileSpec = new cFileSpec(path, pName);
 	}
+	else
+		m_pFileSpec = new cFileSpec(pName);
 }
 ///////////////////////////////////////
 BOOL cFileStream::Open()
@@ -114,19 +117,21 @@ BOOL cFileStream::Open()
 		return TRUE;
 	}
 
-	if (!m_pFileSpec)
-		return FALSE;
+	if (m_pFileSpec)
+	{
+		char* pFileName;
+		GetName(&pFileName);
 
-	char* pFileName;
-	GetName(&pFileName);
-
-	m_pFile = fopen(pFileName, "rb");
-	Free(pFileName);
-	if (!m_pFile)
-		return FALSE;
-	m_nLastPos = 0;
-	++m_nOpenCount;
-	return TRUE;
+		m_pFile = lg_fopen(pFileName, "rb");
+		free(pFileName);
+		if (m_pFile)
+		{
+			m_nLastPos = 0;
+			++m_nOpenCount;
+			return TRUE;
+		}
+	}
+	return FALSE;
 }
 
 void cFileStream::Close()
@@ -137,7 +142,7 @@ void cFileStream::Close()
 
 	if (m_nOpenCount == 0)
 	{
-		fclose(m_pFile);
+		lg_fclose(m_pFile);
 		m_pFile = NULL;
 	}
 }
@@ -156,15 +161,16 @@ BOOL cFileStream::SetPos(long nPos)
 		return FALSE;
 
 	m_nLastPos = nPos;
-	return fseek(m_pFile, nPos, 0) == 0;
+	int nRet = fseek(m_pFile->fp, nPos, 0);
+	return nRet == 0;
 }
 
 long cFileStream::GetPos()
 {
-	if (!m_pFile)
-		return 0;
+	if (m_pFile)
+		return m_nLastPos;
 
-	return m_nLastPos;
+	return 0;
 }
 
 long cFileStream::ReadAbs(long nStartPos, long nEndPos, char* pBuf)
@@ -172,10 +178,10 @@ long cFileStream::ReadAbs(long nStartPos, long nEndPos, char* pBuf)
 	if (!m_pFile)
 		return -1;
 
-	if (m_nLastPos != nStartPos && fseek(m_pFile, nStartPos, 0))
+	if (m_nLastPos != nStartPos && fseek(m_pFile->fp, nStartPos, 0))
 		return -1;
 
-	size_t pos = fread(pBuf, 1u, nEndPos - nStartPos + 1, m_pFile);
+	size_t pos = lg_fread(pBuf, 1u, nEndPos - nStartPos + 1, m_pFile);
 	m_nLastPos = nStartPos + pos;
 
 	return pos;
@@ -186,22 +192,22 @@ long cFileStream::ReadAbs(long nStartPos, long nEndPos, char* pBuf)
 long cFileStream::GetSize()
 {
 	if (m_pFile)
-		return filelength(fileno(m_pFile));
+		return lg_filelength(m_pFile->id);
 
 	if (m_pFileSpec)
 	{
 		char* pFileName;
 		GetName(&pFileName);
 
-		m_pFile = fopen(pFileName, "rb");
+		m_pFile = lg_fopen(pFileName, "rb");
 
-		Free(pFileName);
+		operator delete(pFileName);
 
 		if (!m_pFile)
 			return -1;
 
-		long nSize = filelength(fileno(m_pFile));
-		fclose(m_pFile);
+		long nSize = lg_filelength(m_pFile->id);
+		lg_fclose(m_pFile);
 
 		return nSize;
 	}
@@ -216,7 +222,7 @@ long cFileStream::Read(long nNumBytes, char* pBuf)
 	if (!m_pFile || nNumBytes < 1)
 		return -1;
 
-	size_t pos = fread(pBuf, 1, nNumBytes, m_pFile);
+	size_t pos = lg_fread(pBuf, 1, nNumBytes, m_pFile);
 	m_nLastPos += pos;
 
 	return pos;
@@ -231,7 +237,7 @@ int16 cFileStream::Getc()
 
 	++m_nLastPos;
 
-	return fgetc(m_pFile);
+	return lg_fgetc(m_pFile);
 }
 
 ///////////////////////////////////////
@@ -239,15 +245,15 @@ int16 cFileStream::Getc()
 void cFileStream::ReadBlocks(void* pBuf, long nSize, tStoreStreamBlockCallback callback, void* pCallbackData)
 {
 	int bDone = 0;
-	int nBlockIx = 0;
 	long nRead;
 
 	if (!m_pFile)
 		return;
 
+	int nBlockIx = 0;
 	do
 	{
-		nRead = fread(pBuf, 1u, nSize, m_pFile);
+		nRead = lg_fread(pBuf, 1u, nSize, m_pFile);
 		if (nRead < nSize)
 			bDone = 1;
 

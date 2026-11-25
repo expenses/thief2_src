@@ -19,6 +19,7 @@ static sExtMap extMaps[] =
   { ".cel", kPalCEL },
   { ".gif", kPalGIF },
   { ".bmp", kPalBMP },
+  { ".png", kPalPNG },
   { NULL }
 }; 
 
@@ -81,15 +82,11 @@ BOOL STDMETHODCALLTYPE cPaletteResourceType::IsLegalExt(const char* pExt)
 
 IRes* STDMETHODCALLTYPE cPaletteResourceType::CreateRes(IStore* pStore, const char* pName, const char* pExt, IResMemOverride** ppResMem)
 {
-	ePalKind kind;
 	for (sExtMap* p = extMaps; p->ext; ++p)
 		if (stricmp(pExt, p->ext) == 0)
-		{
-			kind = p->kind;
-			break;
-		}
+			return new cPaletteResource(pStore, pName, this, p->kind);
 
-	return new cPaletteResource(pStore, pName, this, kind);
+	return NULL;
 }
 
 IResType* MakePaletteResourceType()

@@ -25,7 +25,7 @@ int g2pt16_mask=0; // are we 16 bit?
 int g2pt_dither=0;
 int g2pt_preload;
 fix g2pt_light, g2pt_dlight, g2pt_toggle;
-uchar g2pt_buffer[16], g2pt_lit_buffer[16];
+uchar g2pt_buffer[32], g2pt_lit_buffer[16];
 fix g2pt_step_table[2];
 int g2pt_row_table[65];
 
@@ -260,7 +260,6 @@ static void g2ptmap_unlit16(grs_bitmap *bm)
 
    if (bm->type == BMT_FLAT8) {
       pixpal = (void *)grd_pal16_list[bm->align];
-      AssertMsg(pixpal, "g2ptmap_unlit16: Trying to use NULL palette!\n");
 
       g2pt_func_8 = g2pt_unlit_8_asm;
       g2pt_unlit_8_setup(bm);
@@ -275,6 +274,22 @@ static void g2ptmap_unlit16(grs_bitmap *bm)
          g2pt_func_n = g2pt816_unlit_n_asm;
          g2pt816_unlit_n_setup(bm);
       }
+   } else if (bm->type == BMT_FLAT32) {
+      pixpal = (void *)grd_pal16_list[bm->align];
+
+      g2pt_func_8 = g2pt32_unlit_8_asm;
+      g2pt32_unlit_8_setup(bm);
+
+      if (bm->flags & BMF_TRANS) {
+         g2pt_unlit_8_chain = g2pt832_transp_8_asm;
+         g2pt_func_n = g2pt832_transp_n_asm;
+         g2pt32_unlit_n_setup(bm);
+         g2pt_transp_n_chain = g2pt32_unlit_n_asm;
+      } else {
+         g2pt_unlit_8_chain = g2pt_pal832_8_asm;
+         g2pt_func_n = g2pt832_unlit_n_asm;
+         g2pt832_unlit_n_setup(bm);
+      }
    } else {
       g2pt_func_n = g2pt16_unlit_n_asm;
       g2pt_func_8 = g2pt16_unlit_8_asm;
@@ -287,19 +302,12 @@ static void g2ptmap_unlit16(grs_bitmap *bm)
 
 static void g2ptmap_lit16(grs_bitmap *bm)
 {
+   g2pt_func_n = g2pt16_lit_n_asm;
    g2pt_func_8 = g2pt16_lit_8_asm;
    g2pt_func_perspective_core = g2pt_lit_perspective_core_asm;
    g2pt_lit_8_chain = g2pt16_generic_8_asm;
 
-   if (g2pt_clut) {
-      g2pt_clut_8_chain = g2pt16_generic_8_asm;
-      g2pt_lit_8_chain = g2pt16_clut_8_asm;
-      g2pt_func_n = g2pt16_lit_clut_n_asm;
-      g2pt16_lit_clut_n_setup(bm);
-   } else {
-      g2pt_func_n = g2pt16_lit_n_asm;
-      g2pt16_lit_n_setup(bm);
-   }
+   g2pt16_lit_n_setup(bm);
    g2pt16_lit_8_setup(bm);
 
    g2pt_func_perspective_run  = g2pt_lit_perspective_run_asm;
@@ -408,10 +416,7 @@ void g2ptmap_setup_lit16(grs_bitmap *bm)
    g2d_pp.v_scale = bm->h * 65536.0;
    g2d_pp.poly_func = g2pt_lit_perspective_poly;
 
-   if (gr_get_fill_type()==FILL_CLUT)
-      g2pt_clut = (uchar *)gr_get_fill_parm();
-   else
-      g2pt_clut = NULL;
+   g2pt_clut = NULL;
 
    g2ptmap_lit16(bm);
 }

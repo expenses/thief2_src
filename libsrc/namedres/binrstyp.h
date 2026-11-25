@@ -19,6 +19,8 @@
 #include <comtools.h>
 
 #define RESTYPE_BINARY "Binary"
+#define RESTYPE_RAWTEXT "RawText"
+#define RESTYPE_SUBTITLES "Subtitles"
 
 F_DECLARE_INTERFACE(IResType);
 
@@ -31,6 +33,8 @@ F_DECLARE_INTERFACE(IResType);
 // generally need not do so.
 //
 EXTERN IResType *MakeBinaryResourceType();
+EXTERN IResType *MakeRawTextResourceType();
+EXTERN IResType *MakeSubtitleResourceType();
 
 #endif
 

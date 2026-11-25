@@ -65,6 +65,7 @@ do if (g_tmgr) g_tmgr->load_texture(bm); while (0)
 #define lgd3d_unload_texture(bm) \
 do if (g_tmgr) g_tmgr->unload_texture(bm); while (0)
 extern void lgd3d_set_pal(uint start, uint n, uchar *pal);
+extern void lgd3d_set_lightmap_scale(int scale);
 extern void lgd3d_set_pal_slot(uint start, uint n, uchar *pal, int slot);
 extern void lgd3d_get_texture_bitmask(grs_rgb_bitmask *bitmask);
 extern void lgd3d_set_texture_clut(uchar *clut);
@@ -74,6 +75,7 @@ extern void lgd3d_set_fog_color(int r, int g, int b); // 0..255
 extern void lgd3d_set_fog_enable(BOOL enable);
 extern void lgd3d_set_fog_density(float density);
 extern void lgd3d_set_alpha(float alpha);             // 0.0 <= alpha <= 1.0
+extern float lgd3d_get_alpha(void);
 extern void lgd3d_set_blend(BOOL do_blend);
 extern void lgd3d_blend_multiply(int blend_mode);
 enum {
@@ -99,6 +101,8 @@ extern int lgd3d_lit_trifan(int n, r3s_point **vpl);
 extern int lgd3d_poly(int n, r3s_point **vpl);
 extern int lgd3d_spoly(int n, r3s_point **vpl);
 extern int lgd3d_g2upoly(int n, g2s_point **vpl);
+extern int lgd3d_g2tex_poly(int n, g2s_point **vpl, int alpha);
+extern int lgd3d_g2tex_clip_poly(int n, g2s_point **vpl, int alpha);
 extern int lgd3d_g2poly(int n, g2s_point **vpl);
 extern int lgd3d_g2utrifan(int n, g2s_point **vpl);
 extern int lgd3d_g2trifan(int n, g2s_point **vpl);
@@ -117,6 +121,7 @@ extern void lgd3d_set_chromakey(int red, int green, int blue);
 extern void lgd3d_set_alpha_pal(ushort *pal);
 extern void lgd3d_blit();
 extern void lgd3d_clear(int color_index);
+extern void lgd3d_flush(void);
 
 #ifdef __cplusplus
 }

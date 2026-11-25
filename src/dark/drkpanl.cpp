@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkpanl.cpp,v 1.15 1999/11/02 15:55:08 BODISAFA Exp $
 #include <appagg.h>
 #include <drkpanl.h>
@@ -113,12 +112,18 @@ bool cDarkPanel::region_cb(uiEvent *ev, Region *reg, void *data)
 {
    cDarkPanel* us = (cDarkPanel*)data; 
    if (ev->type == UI_EVENT_KBD_COOKED)
-      switch(ev->subtype ^ KB_FLAG_DOWN)
+   {
+      if ((ev->subtype ^ KB_FLAG_DOWN) != KEY_ESC)
       {
-         case KEY_ESC:
-            us->OnEscapeKey(); 
+         if (ev->subtype != KEY_ESC && us->OnKey(ev))
             return TRUE; 
       }
+      else
+      {
+         us->OnEscapeKey(); 
+         return TRUE; 
+      }
+   }
    return FALSE;
 }
 
@@ -173,8 +178,16 @@ void cDarkPanel::InitUI()
    // Re-sort the rects according to enum/cfg vars
    for (i = 0; i < num_rects; i++)
    {
-      int idx = (i < cnt) ? map[i] : i; 
-      mRects[i] = tmpRects[idx]; 
+      uint idx = (i < cnt) ? map[i] : i; 
+      if (idx >= tmpRects.Size())
+      {
+         mRects[i].ul.y = 0;
+         mRects[i].ul.x = 0;
+         mRects[i].lr.y = 64;
+         mRects[i].lr.x = 64;
+      }
+      else
+         mRects[i] = tmpRects[idx]; 
    }
 
    if (!mpFontRes)
@@ -356,7 +369,6 @@ void cDarkPanel::SetResPath(const char* path)
    sprintf(p,"%s\\%s",(const char*)mResPath,panel_name); 
    delete [] (char*)pdesc.pal; 
    pdesc.pal = p;  // from our desc 
-   mpPanelMode->SetDescription(&pdesc); 
 
    char backname[32];
    sprintf(backname,"%sb",panel_name);
@@ -365,6 +377,17 @@ void cDarkPanel::SetResPath(const char* path)
       bg = FetchUIImage(panel_name,mResPath); 
    }
 
+   if (bg)
+   {
+      grs_bitmap* bm = (grs_bitmap*)bg->Lock();
+      if (bm)
+      {
+         if ((bm->type == BMT_FLAT16 || bm->type == BMT_FLAT24 || bm->type == BMT_FLAT32) && !(*(ushort *)&bm->exflags & BMF_MIPMAP))
+            pdesc.pal = NULL;
+         bg->Unlock();
+      }
+   }
+   mpPanelMode->SetDescription(&pdesc); 
    mpPanelMode->SetImage(kPanelBG,bg);
    SafeRelease(bg); 
 }

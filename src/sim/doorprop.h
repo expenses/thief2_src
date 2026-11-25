@@ -67,10 +67,13 @@ struct sRotDoorProp : public sDoorProp
 
    mxs_angvec base_closed_facing;
    mxs_angvec base_open_facing;
+
+   mxs_real lean_sound_blocking;
 };
 
 struct sTransDoorProp : public sDoorProp
 {
+   mxs_real lean_sound_blocking;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -121,6 +124,16 @@ EXTERN sDoorProp *GetDoorProperty(int o_id);
 
 EXTERN IRotDoorProperty   *g_pRotDoorProperty;
 EXTERN ITransDoorProperty *g_pTransDoorProperty;
+
+// doors flagged with this are lit from their closed position
+F_DECLARE_INTERFACE(IBoolProperty);
+EXTERN IBoolProperty *g_pDoorStaticLightProp;
+EXTERN void DoorStaticLightPropInit(void);
+EXTERN void DoorStaticLightBuild(void);
+EXTERN void DoorStaticLightReset(void);
+EXTERN void DoorStaticLightTerm(void);
+EXTERN struct Location *DoorGetStaticLightLoc(ObjID obj);
+EXTERN struct Location **DoorGetStaticLightLocSlot(ObjID obj);
 
 ////////////////////////////////////////////////////////////////////////////////
 

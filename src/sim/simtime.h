@@ -36,6 +36,7 @@ EXTERN tSimTime GetSimTime(void);
 //
 
 EXTERN tSimTime GetSimFrameTime(void);
+EXTERN tSimTime gRealFrameTicks;
 
 //
 // Set the time since sim start.  Some clients may react strangely if this

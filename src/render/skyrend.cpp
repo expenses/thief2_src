@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/render/skyrend.cpp,v 1.11 2000/02/19 12:35:46 toml Exp $
 
 #include <skyrend.h>
@@ -59,8 +58,7 @@ static ISkyObject *(RenderedComponents[])=
 void SkyRendererAppInit()
 {
    int i = 0;
- 
-   int cfgval;
+   int cfgval = 0;
    config_get_int("enhanced_sky",&cfgval);
    bUIOptionEnhancedSky = (cfgval==1);
 
@@ -123,9 +121,6 @@ void SkyRendererRender()
    // lgd3d_zclear();
    //
    // So do this instead:
-   sScrnMode Mode;
-   ScrnModeGet(&Mode);
-   lgd3d_clear_z_rect(0, 0, Mode.w, Mode.h);
 
    while (RenderedComponents[i])
    {

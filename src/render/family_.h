@@ -12,7 +12,7 @@
 
 //////////////////
 // types and such for the family controls
-#define MAX_FAMILIES 16
+#define MAX_FAMILIES 32
 #define FAM_NAME_LEN 24
 
 typedef struct {

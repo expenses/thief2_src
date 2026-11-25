@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/sound/ambprop.cpp,v 1.13 1999/05/26 12:18:55 JON Exp $
 // ambient sound wackiness for Dark
 // initial hacked version, sorry
@@ -184,4 +183,27 @@ void ambSetFlags(int idx, int flags)
       snd->flags=flags;
       g_pAmbientProp->Set(obj,snd);
    }
+}
+
+EXTERN BOOL g_bDark1;
+
+void AmbSoundPropClearDark1Music(void)
+{
+   if (!g_bDark1)
+      return;
+
+   sPropertyObjIter iter;
+   ObjID obj;
+   AmbientSound *pAmb;
+
+   g_pAmbientProp->IterStart(&iter);
+   while (g_pAmbientProp->IterNext(&iter, &obj))
+   {
+      if (g_pAmbientProp->Get(obj, &pAmb) && (pAmb->flags & AMBFLG_S_MUSIC))
+      {
+         pAmb->flags &= ~AMBFLG_S_MUSIC;
+         g_pAmbientProp->Set(obj, pAmb);
+      }
+   }
+   g_pAmbientProp->IterStop(&iter);
 }

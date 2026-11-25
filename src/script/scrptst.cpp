@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/script/scrptst.cpp,v 1.6 1998/10/05 17:27:51 mahk Exp $
 
 /* --<<= --/-/-/-/-/-/-/ <<< ((( ((( /\ ))) ))) >>> \-\-\-\-\-\-\-- =>>-- *\
@@ -73,6 +72,35 @@ void ScriptStateLoad(ITagFile *pFile)
     && found_version.minor == g_TagVersion.minor) {
       AutoAppIPtr(ScriptMan);
       pScriptMan->SaveLoad(SaveLoadTagFile, pFile, TRUE);
+
+      ITagFile_CloseBlock(pFile);
+   }
+}
+
+
+void ScriptStateSaveAlt(ITagFile *pFile)
+{
+   HRESULT result = ITagFile_OpenBlock(pFile, &g_TagFileTag, &g_TagVersion);
+
+   if (result == S_OK) {
+      AutoAppIPtr(ScriptMan);
+      pScriptMan->SaveLoad(SaveLoadTagFile, pFile, -1);
+
+      ITagFile_CloseBlock(pFile);
+   }
+}
+
+
+void ScriptStateLoadAlt(ITagFile *pFile)
+{
+   TagVersion found_version = g_TagVersion;
+   HRESULT result = ITagFile_OpenBlock(pFile, &g_TagFileTag, &found_version);
+
+   if (result == S_OK
+    && found_version.major == g_TagVersion.major
+    && found_version.minor == g_TagVersion.minor) {
+      AutoAppIPtr(ScriptMan);
+      pScriptMan->SaveLoad(SaveLoadTagFile, pFile, 2);
 
       ITagFile_CloseBlock(pFile);
    }

@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/ui/uigame.cpp,v 1.16 1999/05/27 12:56:05 mahk Exp $
 #include <uigame.h>
 #include <appagg.h>
@@ -37,7 +36,7 @@ guiStyle* uiGameStyle()
 static char* strip_trailing(char* arg)
 {
    char* s = arg + strlen(arg) - 1; 
-   for (; s >= arg && isspace(*s); s--)
+   for (; s >= arg && isspace((uchar)*s); s--)
       *s = '\0'; 
 
    return arg; 
@@ -56,13 +55,44 @@ static BOOL cfg_get_lang(const char* var, char* buf, int buflen)
    return config_get_raw(var,buf,buflen); 
 }
 
+static BOOL cfg_get_fm_lang(const char* var, char* buf, int buflen)
+{
+   char lang[64]; 
+   if (config_get_raw("fm_language",lang,sizeof(lang)))
+   {
+      char langvar[256];
+      sprintf(langvar,"%s_%s",lang,var); 
+      if (config_get_raw(langvar,buf,buflen))
+         return TRUE; 
+   }
+   return FALSE;
+}
+
 void GameInitGUI(void)
 {
    AutoAppIPtr(ResMan); 
    char buf[256] = "default\\font";
+   BOOL bForced = config_is_nonzero("fm_language_forced");
+   if (bForced && cfg_get_fm_lang("gui_font",buf,sizeof(buf)))
+   {
+      strip_trailing(buf);
+      gGUIFont = pResMan->Bind(buf,RESTYPE_FONT,NULL); 
+      if (gGUIFont)
+      {
+         LGadSetDefaultFont(gGUIFont); 
+         metaSndInit("game");
+         return;
+      }
+      strcpy(buf,"default\\font");
+   }
    cfg_get_lang("gui_font",buf,sizeof(buf)); 
    strip_trailing(buf);
    gGUIFont = pResMan->Bind(buf,RESTYPE_FONT,NULL); 
+   if (!gGUIFont && !bForced && cfg_get_fm_lang("gui_font",buf,sizeof(buf)))
+   {
+      strip_trailing(buf);
+      gGUIFont = pResMan->Bind(buf,RESTYPE_FONT,NULL); 
+   }
    AssertMsg(gGUIFont,"Cannot find GUI font"); 
    LGadSetDefaultFont(gGUIFont); 
    metaSndInit("game");
@@ -196,12 +226,35 @@ static void load_style_fonts(const char* prefix,guiStyle* style,const char* relp
       char var[256];
       sprintf(var,"%s%s",prefix,font_cfg_vars[i]); 
       char font[256]; 
+      IRes *pFont;
+      BOOL bForced = config_is_nonzero("fm_language_forced");
+      if (bForced && cfg_get_fm_lang(var,font,sizeof(font))
+          && (pFont = pResMan->Bind(strip_trailing(font),RESTYPE_FONT,NULL,relpath)) != NULL)
+      {
+         SafeRelease(style->fonts[i]); 
+         style->fonts[i] = pFont;
+         continue;
+      }
       if (cfg_get_lang(var,font,sizeof(font)))
       {
          ConfigSpew("font_load_spew",("Loading %s for %s\n",font,var)); 
          SafeRelease(style->fonts[i]); 
          style->fonts[i] = pResMan->Bind(strip_trailing(font),RESTYPE_FONT,NULL,relpath);
+         if (!style->fonts[i] && !bForced && cfg_get_fm_lang(var,font,sizeof(font))
+             && (pFont = pResMan->Bind(strip_trailing(font),RESTYPE_FONT,NULL,relpath)) != NULL)
+         {
+            SafeRelease(style->fonts[i]); 
+            style->fonts[i] = pFont;
+            continue;
+         }
       } 
+      else if (!bForced && cfg_get_fm_lang(var,font,sizeof(font))
+          && (pFont = pResMan->Bind(strip_trailing(font),RESTYPE_FONT,NULL,relpath)) != NULL)
+      {
+         SafeRelease(style->fonts[i]); 
+         style->fonts[i] = pFont;
+         continue;
+      }
       if (!style->fonts[i] && gGUIFont)
       {
          ConfigSpew("font_load_spew",("Using default for %s\n",var)); 
@@ -234,7 +287,6 @@ void uiGameProtectStyle(const guiStyle* style)
    for (int i = 0; i < StyleNumColors; i++)
    {
       int color = guiScreenColor(style->colors[i]);
-      gr_contrast_protect_range(color,color,TRUE); 
    }
 }
 

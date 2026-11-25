@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/dark/drkgame.cpp,v 1.106 2000/03/09 16:16:14 toml Exp $
 // dark specific game features
 
@@ -120,6 +119,8 @@
 
 #include <drkcmbat.h>
 #include <drkmsg.h>
+#include <version.h>
+#include <uigame.h>
 
 #include <culpable.h>
 
@@ -274,6 +275,9 @@ static int key_handler_id;
 // Game mode initialization
 //
 
+extern BOOL g_bWRVersionFailed;
+#define VERSION_FAILED_MSG_TIMEOUT 0x7fffffff
+
 void dark_start_gamemode(BOOL resuming)
 {
    LGadRoot* root = LGadCurrentRoot();
@@ -297,6 +301,17 @@ void dark_start_gamemode(BOOL resuming)
    if (gScrnLoopSetModeFailed)
    {
       DarkMessage(FetchUIString("misc","set_mode_failed")); 
+   }
+
+   if (g_bWRVersionFailed)
+   {
+      cStr msg = FetchUIString("misc", "version_failed", "strings");
+      if (msg.IsEmpty())
+         msg = "This mission requires a newer game version, your current version is %d.%d.";
+      char buf[512];
+      const Version *v = AppVersion();
+      sprintf(buf, msg, v->num.major, v->num.minor);
+      DarkMessageParams(buf, VERSION_FAILED_MSG_TIMEOUT, uiRGB(0xff, 0x80, 0x00));
    }
 }
 
@@ -612,9 +627,13 @@ static void gamescreen_cb(sScrnMode* mode)
       mode->valid_fields |= kScrnModeFlagsValid;
    }
 
-   mode->bitdepth = 16; // always 16 bit
-
-   mode->valid_fields |= kScrnModeBitDepthValid; 
+   if (config_is_nonzero("force_32bit"))
+   {
+      mode->valid_fields |= kScrnModeBitDepthValid;
+      mode->bitdepth = 32;
+   }
+   else if (mode->valid_fields & kScrnModeBitDepthValid)
+      mode->valid_fields &= ~kScrnModeBitDepthValid;
 
 }
 
@@ -659,6 +678,16 @@ void DarkToolsInit(void)
 //////////////////////////////////////////////////////////////
 // ONE-TIME APP INIT/TERM
 //
+
+IBoolProperty *g_pBlockFrobProp = NULL;
+
+static sPropertyDesc block_frob_desc =
+{
+   "BlockFrob",
+   0, // flags
+   NULL, 0, 0, // constraints, version
+   { "Inventory", "Block Frob?" },
+};
 
 void dark_init_game(void)
 {
@@ -731,6 +760,7 @@ void dark_init_game(void)
    MapSourceInfoInit();
    DarkAutomapInit(); 
    LoadoutInit(); 
+   g_pBlockFrobProp = CreateBoolProperty(&block_frob_desc, kPropertyImplDense);
    DarkDifficultyInit(); 
    DarkMessageInit(); 
    DarkAIInit();

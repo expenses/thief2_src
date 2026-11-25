@@ -11,9 +11,13 @@
 #ifndef _CAMOVL_H_
 #define _CAMOVL_H_
 
+#include <objtype.h>
+
 EXTERN void CameraOverlayInit();
 EXTERN void CameraOverlayTerm();
 EXTERN void CameraOverlayOnFrame();
 EXTERN void CameraOverlayRender(BOOL bIsScreenLocked);
+EXTERN BOOL CameraOverlayRenderProp(ObjID obj);
+EXTERN void CameraOverlayCameraSwitch();
 
 #endif

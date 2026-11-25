@@ -34,6 +34,7 @@ extern void flat16_upix16();
 extern void flat16_upix16_expose();
 extern void flat16_upix24();
 extern void flat16_upix24_expose();
+extern void flat16_upix32_expose();
 
 extern void flat16_lpix8();
 extern void flat16_lpix8_expose();
@@ -41,6 +42,7 @@ extern void flat16_lpix16();
 extern void flat16_lpix16_expose();
 extern void flat16_lpix24();
 extern void flat16_lpix24_expose();
+extern void flat32_lpix32_expose();
 
 extern void flat16_uhline();
 extern void flat16_uhline_expose();

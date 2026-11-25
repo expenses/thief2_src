@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 ///////////////////////////////////////////////////////////////////////////////
 // $Header: r:/t2repos/thief2/src/dark/drkwbow.cpp,v 1.34 2000/03/03 18:15:34 patmac Exp $
 //
@@ -31,6 +30,7 @@
 #include <weapon.h>
 #include <weapcb.h>
 #include <drkwbow.h>
+#include <drk_bind.h>
 #include <drkcret.h>
 #include <simtime.h>
 #include <crjoint.h>
@@ -180,7 +180,10 @@ void BowModeEnterCallback(int mode, void *data)
    }
 
    // hack - query if the bow_zoom config is on
-   zoom_active = (BOOL) atoi( g_pInputBinder->ProcessCmd ("echo $bow_zoom") );
+   if (EyeZoomDisabled() == TRUE)
+      zoom_active = TRUE;
+   else
+      zoom_active = (BOOL) atoi( g_pInputBinder->ProcessCmd ("echo $bow_zoom") );
 }
 
 void BowModeExitCallback(int mode, void *data)
@@ -386,6 +389,14 @@ BOOL UnEquipBow()
 
    if (GetWeaponObjID(PlayerObject())==GetArrowArchetype())
       UnSetWeapon(PlayerObject());
+
+   if (PlayerGetMode() == kPlayerModeBodyCarry)
+   {
+      if (gBowWeaponInfo.equipped)
+         return TRUE;
+      gBowWeaponInfo.unequip_pending = FALSE;
+      return TRUE;
+   }
 
    // Tell the cerebellum to switch modes
    PlayerSwitchMode(kPlayerModeUnarmed);
@@ -810,6 +821,7 @@ static BOOL ArrowCreate()
       // attach arrow to player arm
       sCreatureAttachInfo attachInfo;
 
+      memset(&attachInfo, 0, offsetof(sCreatureAttachInfo, weapon));
       attachInfo.joint = kCJ_RWrist;
       attachInfo.is_weapon = FALSE;
       attachInfo.weapon = kCrWeap_Invalid;
@@ -837,6 +849,7 @@ static void ArrowPull(float power)
 
    attachInfo.joint = kCJ_RWrist;
    attachInfo.is_weapon = FALSE;
+   attachInfo.rot_mode = kCrAttachRotDefault;
    attachInfo.weapon = kCrWeap_Invalid;
 
    mx_interpolate_vec(&attachInfo.relTrans.vec,&g_WristRelStart,&g_WristRelEnd,power);

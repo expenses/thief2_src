@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 // $Header: r:/t2repos/thief2/src/engfeat/contain.cpp,v 1.26 2000/01/13 13:17:37 adurant Exp $
 
 // COM fun
@@ -72,6 +71,28 @@ protected:
 
 #define _ContainGetQuery(iter) ((ILinkQuery *)(iter->dont_use))
 #define _ContainSetQuery(iter,val) iter->dont_use=(void *)val
+
+static void * gpContainIterFreeList = NULL;
+
+static sContainIter *ContainIterAlloc(void)
+{
+   void ** p;
+   if (gpContainIterFreeList)
+   {
+      p = (void **) gpContainIterFreeList;
+      gpContainIterFreeList = *p;
+      return (sContainIter *) (p + 1);
+   }
+   p = (void **) (*f_malloc)(sizeof(sContainIter) + sizeof(void *));
+   return (sContainIter *) (p + 1);
+}
+
+static void ContainIterFree(sContainIter *pIter)
+{
+   void ** pNode = (void **) pIter - 1;
+   *pNode = gpContainIterFreeList;
+   gpContainIterFreeList = pNode;
+}
 
 //////////////////////////////
 // system initialization
@@ -255,11 +276,11 @@ public:
 
       // check for existing containment, just to be defensive
       // now actually add the damn link
-      pRelContains->AddFull(container,containee,&type);
+      LinkID id = pRelContains->AddFull(container,containee,&type);
 
       // listener will send message
 
-      return(S_OK);
+      return id ? S_OK : S_FALSE;
    }
 
    // Remove containee from container
@@ -654,7 +675,7 @@ public:
    // setup an iteration from min->max on container
    STDMETHOD_(sContainIter *,IterStartType)(ObjID container, eContainType min_type, eContainType max_type)
    {
-      sContainIter *pIter=new sContainIter; 
+      sContainIter *pIter=ContainIterAlloc(); 
       ILinkQuery *painful=pRelContains->Query(container,LINKOBJ_WILDCARD);
       pIter->min=min_type;
       pIter->max=max_type;
@@ -689,7 +710,7 @@ public:
 
    STDMETHOD_(sContainIter *,IterStartInheritsType)(ObjID container, eContainType min_type, eContainType max_type)
      {
-       sContainIter *pIter=new sContainIter;
+       sContainIter *pIter=ContainIterAlloc();
        ILinkQuery *painful=QueryInheritedLinksSingleUncached(pRelContains,container,LINKOBJ_WILDCARD);
        pIter->min=min_type;
        pIter->max=max_type;
@@ -746,7 +767,7 @@ public:
       ILinkQuery *painful=_ContainGetQuery(pIter);
       //if (!pIter->finished) Warning(("Called ContainIterEnd before finished\n"));
       SafeRelease(painful);
-      delete pIter; 
+      ContainIterFree(pIter); 
    }
 
    STDMETHOD(DatabaseMessage)(ulong msg, IUnknown* file)

@@ -12,6 +12,7 @@
 #include <io.h>
 
 #include <lg.h>
+#include <lg_file.h>
 #include <dynfunc.h>
 
 #include <pkzip.h>
@@ -196,7 +197,7 @@ unsigned int __cdecl PkExplodeRead(char *buf, unsigned int *size, void *param)
         else if (targetReadSize < kMinReadSize)
             targetReadSize = kMinReadSize;
 
-        actualReadSize = read(pExplodeInfo->fdSource, pExplodeInfo->pReadBuf, targetReadSize);
+        actualReadSize = lg_read(pExplodeInfo->fdSource, pExplodeInfo->pReadBuf, targetReadSize);
 
         pExplodeInfo->pSource         = pExplodeInfo->pReadBuf;
         pExplodeInfo->pSourceLimit    = pExplodeInfo->pSource + actualReadSize;

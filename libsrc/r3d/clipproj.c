@@ -26,9 +26,6 @@ extern float r3d_fast_z;
 void r3_projectspace_code_points(int n, r3s_point *src)
 {
    uchar *cur, *last;
-   mxs_real near_limit = r3d_fast_z*256;
-   fix w = fix_make(cur_canv->bm.w,0);
-   fix h = fix_make(cur_canv->bm.h,0);
 
    TEST_IN_BLOCK("r3_projectspace_code_points");
 
@@ -42,16 +39,7 @@ void r3_projectspace_code_points(int n, r3s_point *src)
       
       cur += r3d_glob.cur_stride;
 
-      if (z > near_limit) {  // hardly ever happens, sigh
-         // fast clipping, requires z > 0 and sx,sy didn't overflow
-         if (p->grp.sx < 0) code = R3C_OFF_LEFT;
-         else if (p->grp.sx > w) code = R3C_OFF_RIGHT;
-         else code = 0;
-
-         if (p->grp.sy < 0) code |= R3C_OFF_TOP;
-         else if (p->grp.sy > h) code |= R3C_OFF_BOTTOM;
-      } else {
-         // slow clipping (need two multiplies)
+      {
          mxs_real iz = z * r3d_glob.x_clip;
          mxs_real jz = z * r3d_glob.y_clip;
          code = (z < r3d_near_plane) ? R3C_BEHIND : 0;

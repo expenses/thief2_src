@@ -48,6 +48,10 @@ void* cPaletteResource::LoadData(ulong* pSize, ulong* pTimestamp, IResMemOverrid
 	case kPalTGA:
 		pData = ResTgaReadPalette(pStream, pResMem);
 		break;
+	case kPalPNG:
+	case kPalUnused6:
+		pData = NULL;
+		break;
 	default:
 		break;
 	}
@@ -66,49 +70,35 @@ void* cPaletteResource::LoadData(ulong* pSize, ulong* pTimestamp, IResMemOverrid
 
 int cPaletteResource::ExtractPartial(const long nStart, const long nEnd, void* pBuf)
 {
-	long nNumToRead = 0;
-	bool bLocked = false;
+	long nNumToRead;
+	BOOL bLocked = FALSE;
+	cAutoResThreadLock lock;
+	long nSize;
 
-	if (pBuf)
+	void* pData = m_pResMan->FindResource(this, &nSize);
+	if (!pData || !nSize)
 	{
-		cAutoResThreadLock lock;
-		long nSize;
-
-		void* pData = m_pResMan->FindResource(this, &nSize);
-		if (!pData || !nSize)
-		{
-			pData = m_pResMan->LockResource(this);
-			if (pData)
-			{
-				bLocked = true;
-				nSize = m_pResMan->GetResourceSize(this);
-			}
-			else
-				return 0;
-		}
-
-		if (nEnd >= nSize)
-		{
-			nNumToRead = nSize - nStart;
-
-		}
-		else
-		{
-			nNumToRead = nEnd - nStart + 1;
-
-		}
-		memmove(pBuf, (char*)pData + nStart, nNumToRead);
-		if (bLocked)
-			m_pResMan->UnlockResource(this);
-
-		return nNumToRead;
+		pData = m_pResMan->LockResource(this);
+		if (!pData)
+			return 0;
+		bLocked = TRUE;
+		nSize = m_pResMan->GetResourceSize(this);
 	}
-	return 0;
+
+	if (nEnd < nSize)
+		nNumToRead = nEnd - nStart + 1;
+	else
+		nNumToRead = nSize - nStart;
+	memmove(pBuf, (char*)pData + nStart, nNumToRead);
+	if (bLocked)
+		m_pResMan->UnlockResource(this);
+
+	return nNumToRead;
 }
 
 void cPaletteResource::ExtractBlocks(void* pBuf, const long nSize, tResBlockCallback callback, void* pCallbackData)
 {
-	bool bLocked = false;
+	BOOL bLocked = FALSE;
 	long nIx = 0;
 	long nRemain;
 
@@ -116,13 +106,13 @@ void cPaletteResource::ExtractBlocks(void* pBuf, const long nSize, tResBlockCall
 
 	void* pData = m_pResMan->FindResource(this, &nRemain);
 
-	if (!pData || !nSize)
+	if (!nSize || !pData)
 	{
 		pData = m_pResMan->LockResource(this);
 		if (!pData)
 			return;
 
-		bLocked = true;
+		bLocked = TRUE;
 
 		nRemain = m_pResMan->GetResourceSize(this);
 	}
@@ -132,7 +122,7 @@ void cPaletteResource::ExtractBlocks(void* pBuf, const long nSize, tResBlockCall
 		long nMove = (nRemain < nSize) ? nRemain : nSize;
 		memmove(pBuf, pData, nMove);
 
-		callback(this, pBuf, nMove, nIx++, pCallbackData);
+		callback(this, pBuf, nMove, ++nIx, pCallbackData);
 
 		pData = static_cast<char*>(pData) + nMove;
 		nRemain -= nMove;

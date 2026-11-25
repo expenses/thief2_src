@@ -158,7 +158,7 @@ int ResWrite(Id id)
 
 //  If compound, write out reftable without compression
 
-   lseek(prf->fd, prf->pedit->currDataOffset, SEEK_SET);
+   lg_lseek(prf->fd, prf->pedit->currDataOffset, SEEK_SET);
    p = (uchar *) prd->ptr;
    sizeTable = 0;
    size = prd->size;
@@ -166,7 +166,7 @@ int ResWrite(Id id)
    {
       sizeTable = REFTABLESIZE(((RefTable *) p)->numRefs);
       old_retval = retval;
-      retval += write(prf->fd, p, sizeTable);
+      retval += lg_write(prf->fd, p, sizeTable);
       if (old_retval + sizeTable != retval)
       {
          Warning(("ResWrite ID %x (RDF_COMPOUND) only wrote %d bytes instead of %d!\n", id, retval - old_retval, sizeTable));
@@ -199,7 +199,7 @@ int ResWrite(Id id)
       {
          pDirEntry->csize = sizeTable + compsize;
          old_retval = retval;
-         retval += write(prf->fd, pcompbuff, compsize);
+         retval += lg_write(prf->fd, pcompbuff, compsize);
          if (old_retval + compsize != retval)
          {
             Warning(("ResWrite ID %x (RDF_LZW | RDF_PKZIP) only wrote %d bytes instead of %d!\n", id, retval - old_retval, compsize));
@@ -216,7 +216,7 @@ int ResWrite(Id id)
    {
       pDirEntry->csize = prd->size;
       old_retval = retval;
-      retval += write(prf->fd, p, size);
+      retval += lg_write(prf->fd, p, size);
       if (old_retval + size != retval)
       {
          Warning(("ResWrite ID %x (uncompressed) only wrote %d bytes instead of %d!\n", id, retval - old_retval, size));
@@ -230,7 +230,7 @@ int ResWrite(Id id)
    if (padBytes)
    {
       old_retval = retval;
-      retval += write(prf->fd, pad, padBytes);
+      retval += lg_write(prf->fd, pad, padBytes);
       if (old_retval + padBytes != retval)
       {
          Warning(("ResWrite ID %x (pad) only wrote %d bytes instead of %d!\n", id, retval - old_retval, padBytes));
@@ -238,7 +238,7 @@ int ResWrite(Id id)
       }
    }
 
-   if (tell(prf->fd) & 3)
+   if (lg_tell(prf->fd) & 3)
       Warning(("ResWrite: misaligned writing!\n"));
 
 //  Advance dir num entries, current data offset
@@ -356,7 +356,7 @@ long ResPack(int filenum)
 //  Set new current data offset
 
    prf->pedit->currDataOffset = dataWrite;
-   lseek(prf->fd, dataWrite, SEEK_SET);
+   lg_lseek(prf->fd, dataWrite, SEEK_SET);
    prf->pedit->flags &= ~RFF_NEEDSPACK;
 
 //  Truncate file to just header & data (will be extended later when
@@ -390,10 +390,10 @@ static void ResCopyBytes(int fd, long writePos, long readPos, long size)
    while (size > 0)
    {
       sizeCopy = min(SIZE_RESCOPY, size);
-      lseek(fd, readPos, SEEK_SET);
-      read(fd, buff, sizeCopy);
-      lseek(fd, writePos, SEEK_SET);
-      write(fd, buff, sizeCopy);
+      lg_lseek(fd, readPos, SEEK_SET);
+      lg_read(fd, buff, sizeCopy);
+      lg_lseek(fd, writePos, SEEK_SET);
+      lg_write(fd, buff, sizeCopy);
       readPos += sizeCopy;
       writePos += sizeCopy;
       size -= sizeCopy;

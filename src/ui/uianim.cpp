@@ -3,7 +3,6 @@
 1996,1997,1998,1999,2000 Unpublished Work.
 */
 
-#line 1
 
 #include <cursors.h>
 #include <dev2d.h>
@@ -15,6 +14,8 @@
 #include <resistr.h>
 #include <strrstyp.h>
 #include <imgrstyp.h>
+#include <palrstyp.h>
+#include <imgdds.h>
 
 #include <uianim.h>
 #include <memall.h>
@@ -104,7 +105,7 @@ void sUiAnimElem::Update(float dt)
 }
 
 
-void cUiAnim::InitUI()
+void cUiAnim::InitUI(const char *pal)
 {
    // Get the string resource
    char name[256];
@@ -140,10 +141,24 @@ void cUiAnim::InitUI()
       }
 
       // We have one, create it
+      uchar *pSavedPal = g_pResImagePal;
+      IRes *pPalRes = NULL;
+      if (pal && *pal && (mFlags & kAnimLock))
+      {
+         pPalRes = pResMan->Bind(pal,RESTYPE_PALETTE,NULL,NULL);
+         if (pPalRes)
+            g_pResImagePal = (uchar*)pPalRes->Lock();
+      }
       mAnims.Append(new sUiAnimElem(strres,lname,mUiAnimResPath,mFlags));
+      g_pResImagePal = pSavedPal;
+      if (pPalRes)
+      {
+         pPalRes->Unlock();
+         pPalRes->Release();
+      }
    }
 
-   strres->Unlock();
+   strres->StringUnlock("list");
    res->Release();
    pResMan->Release();
 
